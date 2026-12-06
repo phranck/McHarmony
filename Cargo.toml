@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mcharmony-protocol"]
+members = ["crates/mcharmony-protocol", "crates/mcharmony"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,7 +11,10 @@ repository = "https://github.com/phranck/McHarmony"
 
 [workspace.dependencies]
 hidapi = "2.6.7"
+iced = "0.14.0"
+sys-locale = "0.3.2"
 thiserror = "2.0.21"
+mcharmony-protocol = { path = "crates/mcharmony-protocol" }
 
 [workspace.lints.rust]
 missing_docs = "warn"

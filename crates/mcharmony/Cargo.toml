@@ -1,0 +1,16 @@
+[package]
+name = "mcharmony"
+description = "Programs a Logitech Harmony Touch from the desktop, without an account and without the internet."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+iced.workspace = true
+mcharmony-protocol.workspace = true
+sys-locale.workspace = true
+
+[lints]
+workspace = true

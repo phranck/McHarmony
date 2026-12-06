@@ -12,7 +12,15 @@ McHarmony programs a Logitech Harmony Touch remote from a desktop app on macOS a
 
 ## Status
 
-McHarmony is at its start, and nothing in it runs yet. The protocol the remote speaks over USB is described in [docs/protocol/HARMONY-TOUCH-PROTOCOL.md](docs/protocol/HARMONY-TOUCH-PROTOCOL.md). The work is planned in the [issues](https://github.com/phranck/McHarmony/issues).
+McHarmony is at its start. Its window shows the model and firmware version of a connected Harmony Touch, or says that no remote is connected. It only reads from the remote so far. The protocol the remote speaks over USB is described in [docs/protocol/HARMONY-TOUCH-PROTOCOL.md](docs/protocol/HARMONY-TOUCH-PROTOCOL.md). The work is planned in the [issues](https://github.com/phranck/McHarmony/issues).
+
+## Building
+
+McHarmony needs the Rust release that `rust-toolchain.toml` names, which `rustup` installs on the first build. On Linux it also needs the udev headers, which Debian and Ubuntu ship as `libudev-dev`.
+
+```bash
+cargo run --release -p mcharmony
+```
 
 ## Supported remotes
 
