@@ -1,0 +1,12 @@
+# Build output
+/target/
+
+# The shared agent setup is tracked, even where a global ignore file leaves out `.claude/`.
+!/.claude/
+
+# Agent files that are personal or change per session
+/.claude/settings.local.json
+/.claude/worktrees/
+
+# macOS
+.DS_Store

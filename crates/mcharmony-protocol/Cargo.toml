@@ -1,0 +1,15 @@
+[package]
+name = "mcharmony-protocol"
+description = "The USB protocol of the Logitech Harmony Touch: frames, handshake and file reads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hidapi.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
