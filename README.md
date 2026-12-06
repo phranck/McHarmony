@@ -1,0 +1,27 @@
+<div align="center">
+
+[![license](https://img.shields.io/github/license/phranck/McHarmony?style=flat&color=b266e6&label=license)](https://layered.mit-license.org)
+[![last commit](https://img.shields.io/github/last-commit/phranck/McHarmony?style=flat&color=6986ff&label=last%20commit)](https://github.com/phranck/McHarmony/commits/main)
+[![open issues](https://img.shields.io/github/issues/phranck/McHarmony?style=flat&color=15c0ea&label=open%20issues)](https://github.com/phranck/McHarmony/issues)
+
+</div>
+
+# McHarmony
+
+McHarmony programs a Logitech Harmony Touch remote from a desktop app on macOS and Linux. It needs no Logitech account and no internet connection. The remote talks to McHarmony over USB, and McHarmony answers every request the remote would otherwise send to Logitech's servers.
+
+## Status
+
+McHarmony is at its start, and nothing in it runs yet. The protocol the remote speaks over USB is described in [docs/protocol/HARMONY-TOUCH-PROTOCOL.md](docs/protocol/HARMONY-TOUCH-PROTOCOL.md). The work is planned in the [issues](https://github.com/phranck/McHarmony/issues).
+
+## Supported remotes
+
+The Harmony Touch, USB id `046d:c12b`, is the first and for now the only remote McHarmony supports.
+
+## Trademarks
+
+Logitech and Harmony are trademarks of Logitech. McHarmony is not affiliated with or endorsed by Logitech.
+
+## License
+
+This repository has been published under the [MIT](https://layered.mit-license.org) license.
