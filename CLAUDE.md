@@ -1,0 +1,58 @@
+# McHarmony
+
+McHarmony programs a Logitech Harmony Touch from a desktop app on macOS and Linux, without a Logitech account and without the internet. It is written in Rust. These conventions apply to everyone who works on it, with or without a coding agent.
+
+## Layout
+
+| Path | What it holds |
+|------|---------------|
+| `crates/mcharmony-protocol` | The library crate: the MH frame codec, the USB HID transport, the handshake, file reads and `/sys/sysinfo`. It has no user interface. |
+| `crates/mcharmony` | The app binary: the iced window, the watcher that follows plugging and unplugging, and the English and German texts. |
+| `docs/protocol/HARMONY-TOUCH-PROTOCOL.md` | The USB protocol as far as it is known. It is the reference for every frame the code sends. |
+| `rust-toolchain.toml` | The exact Rust release that local builds and CI use. |
+
+## Gates
+
+Every change passes these three commands, locally and in CI on macOS and Linux.
+
+```bash
+cargo fmt --all --check
+```
+
+```bash
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+```bash
+cargo test --workspace
+```
+
+Clippy runs with the pedantic group, and the workspace lints require a documentation comment on every item, private ones included. A gate is never weakened to let code through.
+
+On Linux, `hidapi` needs the udev headers to build, which Debian and Ubuntu ship as `libudev-dev`.
+
+## Rules for a real remote
+
+A Harmony Touch is somebody's daily remote, so the code and every test run on hardware follow these rules.
+
+- Allowed without asking the owner: the handshake, file reads and read-only hlapi requests.
+- Only with the owner's OK for that run: a reverse or full sync, any configuration write, `configChanged`, a language change.
+- Never: a reboot (`FF FF <sequence> 01 01 00`), a factory reset, a write to `/tde/enable`, a firmware update, binding the remote to an account.
+- A backup is saved before every write.
+- The remote's serial number and the account it is bound to (email, user name, account id, remote id) are masked in every log, test fixture, issue and commit.
+
+Tests never need a remote. The protocol crate tests against a fake remote in `crates/mcharmony-protocol/src/fake.rs`, and the app tests its update function without a screen.
+
+## Conventions
+
+- Everything written into the repository is in American English: code, comments, documentation, commit messages, issues and pull requests.
+- Prose uses no em-dashes or en-dashes. Write complete sentences instead.
+- Every text the window shows comes from `crates/mcharmony/src/texts.rs`. A new text is added to the English and the German table in the same change. Both tables are values of the `Texts` struct, so a table that lacks the text does not compile.
+- Logic lives outside the view. `App::update` and `App::content` decide what the window shows, and `App::view` only lays it out.
+- No magic numbers or strings. Every value with a meaning is a named constant with a documentation comment.
+- Commit subjects start with `Feat:`, `Fix:`, `Refactor:`, `Test:`, `Docs:` or `Chore:`. Work happens on a branch named `issue/<number>-<description>` and reaches `main` through a pull request.
+- The plan lives in the GitHub issues and the project board, not in files.
+
+## Agent setup
+
+`.claude/settings.json` holds the shared agent settings and is tracked. Personal and per-session files stay out of the repository: `.claude/settings.local.json` and `.claude/worktrees/` through `.gitignore`, and anything local to one machine through `.git/info/exclude`.
