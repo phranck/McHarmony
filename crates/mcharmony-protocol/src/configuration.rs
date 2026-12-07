@@ -389,6 +389,7 @@ mod tests {
 
     use super::*;
     use crate::fake::FakeRemote;
+    use crate::fixtures::{TOUCH_INDEX, TOUCH_INDEX_JSON_FILES, TOUCH_PRODUCTION_MODE_ANSWER};
     use crate::frame::{Command, READ_MODE, RefusalCode, WRITE_MODE};
     use crate::hlapi::HLAPI_PATH;
 
@@ -561,13 +562,44 @@ mod tests {
         assert_eq!(flag_opens(&session), CLEARED_OPENS);
     }
 
+    /// A read of the index the measured Touch sent requests every JSON resource it lists, in the
+    /// order of their names and without the images, and returns each file as the answer carried
+    /// it. The index's answer is long enough that the remote numbers its data packets past 127.
+    #[test]
+    fn reads_every_json_resource_of_the_touch_index() {
+        let file_name = |request: &str| {
+            request
+                .strip_prefix(&file_request(RESOURCES_PATH, ""))
+                .expect("a file request")
+                .to_owned()
+        };
+        let mut session = flag_session(FakeRemote::default(), move |request| {
+            let name = file_name(request);
+            let content = if name == INDEX_FILE {
+                TOUCH_INDEX.to_owned()
+            } else {
+                json!({ "File": name }).to_string()
+            };
+            format!(
+                "Response,{}",
+                json!({"errorCode": "200", RESULT_KEY: content})
+            )
+        });
+        let files = read_with_flag(&mut session, &AtomicBool::new(false), |_| {}).unwrap();
+        let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names[0], INDEX_FILE);
+        assert_eq!(names[1..], TOUCH_INDEX_JSON_FILES);
+        assert_eq!(files[0].content, TOUCH_INDEX);
+        assert_eq!(flag_opens(&session), CLEARED_OPENS);
+    }
+
     /// A file request the remote refuses ends the read, and the flag is still cleared and read
     /// back.
     #[test]
     fn clears_the_flag_when_a_file_request_fails() {
         let mut session = flag_session(FakeRemote::default(), |request| {
             if request.ends_with("Settings.json") {
-                format!("Response,{}", json!({"errorCode": PRODUCTION_MODE_CODE}))
+                TOUCH_PRODUCTION_MODE_ANSWER.to_owned()
             } else {
                 answer_with_file(request)
             }
