@@ -3,8 +3,8 @@
 //! [`App::update`] and [`App::content`] hold the logic and run in tests without a screen.
 //! [`App::view`] only lays out what [`App::content`] decided.
 
-use iced::widget::{column, container, image, responsive, row, text};
-use iced::{Element, Event, Fill, Subscription, Task, event, window};
+use iced::widget::{Space, column, container, image, responsive, row, stack, text};
+use iced::{Color, Element, Event, Fill, Padding, Subscription, Task, Theme, event, window};
 
 use crate::picture::{Picture, Pictures};
 use crate::texts::{Language, Texts};
@@ -19,6 +19,10 @@ const SPACING: f32 = 12.0;
 /// Space in logical pixels between the window's edge and its content, and between the picture of
 /// the remote and the rows beside it.
 const PADDING: f32 = 24.0;
+
+/// Color the window draws behind the transparent display area of a remote's picture: a screen
+/// that is switched off, black in light and dark mode alike.
+const SCREEN_OFF_COLOR: Color = Color::BLACK;
 
 /// Device pixels per logical pixel until the window reports its own. 1 picks the smallest render
 /// that suits the window, and the first report replaces it before the picture matters.
@@ -115,18 +119,38 @@ impl App {
     }
 
     /// Lays out [`App::content`]. A notice sits in the middle of the window. A connected remote's
-    /// picture fills the window's height on the left, scaling with the window, and its rows sit
-    /// beside it.
+    /// picture sits at the window's left edge and fills its height, scaling with the window, with
+    /// the screen drawn behind its display area. The rows sit beside it.
     #[must_use]
     pub fn view(&self) -> Element<'_, Message> {
         match self.content() {
             Content::Notice(notice) => container(text(notice).size(TEXT_SIZE)).center(Fill).into(),
             Content::Remote { picture, rows } => {
                 let picture = responsive(move |slot| {
-                    image(self.pictures.handle(picture, slot, self.scale_factor))
-                        .width(Fill)
-                        .height(Fill)
-                        .into()
+                    let placement = picture.placement(slot);
+                    let screen = container(
+                        Space::new()
+                            .width(placement.display.width)
+                            .height(placement.display.height),
+                    )
+                    .style(|_theme: &Theme| {
+                        container::Style::default().background(SCREEN_OFF_COLOR)
+                    });
+                    let screen = container(screen).padding(Padding {
+                        top: placement.display.y,
+                        left: placement.display.x,
+                        ..Padding::ZERO
+                    });
+                    let remote = image(self.pictures.handle(picture, slot, self.scale_factor))
+                        .width(placement.size.width)
+                        .height(placement.size.height);
+                    container(
+                        stack![screen, remote]
+                            .width(placement.size.width)
+                            .height(placement.size.height),
+                    )
+                    .center_y(Fill)
+                    .into()
                 });
                 let rows = column(rows.into_iter().map(|(label, value)| {
                     row![text(label).size(TEXT_SIZE), text(value).size(TEXT_SIZE)]
