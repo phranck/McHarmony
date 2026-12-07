@@ -7,6 +7,15 @@
 
 use iced::widget::svg;
 
+/// Expands to the path of the duotone file of the Phosphor icon `$name`, such as `devices`,
+/// relative to this source file. The folder and the weight's file suffix are written here once,
+/// and every icon file goes through it.
+macro_rules! duotone_file {
+    ($name:literal) => {
+        concat!("../assets/icons/phosphor/", $name, "-duotone.svg")
+    };
+}
+
 /// An icon the window draws, named after its Phosphor icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -30,16 +39,16 @@ impl Icon {
     /// Returns the SVG file of the icon, as the binary holds it.
     fn file(self) -> &'static [u8] {
         match self {
-            Self::Devices => include_bytes!("../assets/icons/phosphor/devices-duotone.svg"),
-            Self::Play => include_bytes!("../assets/icons/phosphor/play-duotone.svg"),
-            Self::Info => include_bytes!("../assets/icons/phosphor/info-duotone.svg"),
+            Self::Devices => include_bytes!(duotone_file!("devices")),
+            Self::Play => include_bytes!(duotone_file!("play")),
+            Self::Info => include_bytes!(duotone_file!("info")),
             Self::ListBullets => {
-                include_bytes!("../assets/icons/phosphor/list-bullets-duotone.svg")
+                include_bytes!(duotone_file!("list-bullets"))
             }
-            Self::Keyboard => include_bytes!("../assets/icons/phosphor/keyboard-duotone.svg"),
-            Self::HandTap => include_bytes!("../assets/icons/phosphor/hand-tap-duotone.svg"),
+            Self::Keyboard => include_bytes!(duotone_file!("keyboard")),
+            Self::HandTap => include_bytes!(duotone_file!("hand-tap")),
             Self::HandSwipeRight => {
-                include_bytes!("../assets/icons/phosphor/hand-swipe-right-duotone.svg")
+                include_bytes!(duotone_file!("hand-swipe-right"))
             }
         }
     }

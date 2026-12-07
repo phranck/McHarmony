@@ -27,14 +27,22 @@ pub const CONTROL_LABEL: Font = Font {
     ..BODY
 };
 
+/// Expands to the path of the Barlow file `$file`, relative to this source file. The folder is
+/// written here once, and every `include_bytes!` of a Barlow file goes through it.
+macro_rules! barlow_file {
+    ($file:literal) => {
+        concat!("../assets/fonts/barlow/", $file)
+    };
+}
+
 /// The file of Barlow Regular, the weight of [`BODY`].
-const REGULAR_FILE: &[u8] = include_bytes!("../assets/fonts/barlow/Barlow-Regular.ttf");
+const REGULAR_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-Regular.ttf"));
 
 /// The file of Barlow in semibold, `Barlow-SemiBold.ttf`, the weight of [`CONTROL_LABEL`].
-const SEMIBOLD_FILE: &[u8] = include_bytes!("../assets/fonts/barlow/Barlow-SemiBold.ttf");
+const SEMIBOLD_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-SemiBold.ttf"));
 
 /// The file of Barlow Bold, the weight of [`TITLE`].
-const BOLD_FILE: &[u8] = include_bytes!("../assets/fonts/barlow/Barlow-Bold.ttf");
+const BOLD_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-Bold.ttf"));
 
 /// The font files the window loads at start. A weight the window asks for without its file here
 /// is drawn by a fallback font.
