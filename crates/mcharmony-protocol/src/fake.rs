@@ -9,9 +9,9 @@ use std::time::Duration;
 use crate::error::TransportError;
 use crate::frame::{
     BURST_COUNT_EXTRA, COMMAND_OFFSET, Command, DATA_PACKET_HEADER, DATA_PACKET_PAYLOAD,
-    DONE_PACKET, MAX_BURST_PACKETS, PARAMETER_COUNT_OFFSET, Parameter, REFUSAL_SEQUENCE,
-    REMOTE_FLAG, REPORT_SIZE, RefusalCode, SEQUENCE_MASK, SEQUENCE_OFFSET, SERVICE, Value,
-    decode_parameters, encode_command,
+    DONE_PACKET, DONE_PACKET_COUNT, MAX_BURST_PACKETS, PARAMETER_COUNT_OFFSET, Parameter,
+    REFUSAL_SEQUENCE, REMOTE_FLAG, REPORT_SIZE, RefusalCode, SEQUENCE_MASK, SEQUENCE_OFFSET,
+    SERVICE, Value, WRITE_MODE, decode_parameters, encode_command,
 };
 use crate::hlapi::HLAPI_PATH;
 use crate::sequence::following;
@@ -20,9 +20,6 @@ use crate::transport::{Report, Transport};
 /// Number of parameters an open for writing holds: the path, the mode and the size. The frame
 /// declares fewer, see `session::OPEN_FOR_WRITE_DECLARED_PARAMETERS`.
 const OPEN_FOR_WRITE_PARAMETERS: u8 = 3;
-
-/// Mode string of an open for writing.
-const WRITE_MODE: &str = "W";
 
 /// Pads `frame` with zeros to a full report, as it goes onto the wire.
 pub fn padded(frame: &[u8]) -> Vec<u8> {
@@ -300,7 +297,8 @@ impl FakeRemote {
     }
 
     /// Records a write burst announcement. The count must name every data packet the announced
-    /// size needs, plus [`BURST_COUNT_EXTRA`], plus one where a [`DONE_PACKET`] follows.
+    /// size needs, plus [`BURST_COUNT_EXTRA`], plus [`DONE_PACKET_COUNT`] where a
+    /// [`DONE_PACKET`] follows.
     fn begin_write_burst(&mut self, parameters: &[Value], sequence: u8) {
         let file = self
             .writing
@@ -315,7 +313,7 @@ impl FakeRemote {
         let packets = file.size.div_ceil(DATA_PACKET_PAYLOAD) + BURST_COUNT_EXTRA;
         file.expects_done_packet = match count {
             plain if plain == packets => false,
-            done if done == packets + 1 => true,
+            done if done == packets + DONE_PACKET_COUNT => true,
             other => panic!("write burst announces {other} packets for {packets}"),
         };
         file.next_sequence = Some(following(sequence));

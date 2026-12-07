@@ -1,15 +1,16 @@
-//! A session with the remote: the handshake, then file reads.
+//! A session with the remote: the handshake, then file reads and writes.
 //!
-//! The steps follow `docs/protocol/HARMONY-TOUCH-PROTOCOL.md`, sections "Handshake" and
-//! "Reading a file", and the write framing of section "The hlapi channel". A session writes only
-//! the files its callers name, and the crate's callers write nothing but hlapi requests.
+//! The steps follow `docs/protocol/HARMONY-TOUCH-PROTOCOL.md`, sections "Handshake",
+//! "Reading a file" and "Writing a file". A session writes only the files its callers name, and
+//! the crate's callers write nothing but hlapi requests.
 
 use std::time::Duration;
 
 use crate::error::Error;
 use crate::frame::{
-    Answer, BURST_COUNT_EXTRA, Command, DATA_PACKET_PAYLOAD, DONE_PACKET, DataPacket,
-    MAX_BURST_PACKETS, Parameter, encode_command, encode_command_declaring, encode_data_packet,
+    Answer, BURST_COUNT_EXTRA, Command, DATA_PACKET_PAYLOAD, DONE_PACKET, DONE_PACKET_COUNT,
+    DataPacket, MAX_BURST_PACKETS, Parameter, READ_MODE, WRITE_MODE, encode_command,
+    encode_command_declaring, encode_data_packet,
 };
 use crate::sequence::{SequenceCounter, following};
 use crate::sysinfo::{SYSINFO_PATH, SysInfo};
@@ -34,12 +35,6 @@ const WAKE_ARGUMENT: u8 = 0x00;
 /// Parameter of the control command that resets the file system state.
 const RESET_FILE_SYSTEM: u8 = 0x66;
 
-/// Mode string that opens a file for reading.
-const READ_MODE: &str = "R";
-
-/// Mode string that opens a file for writing.
-const WRITE_MODE: &str = "W";
-
 /// The parameter count an open for writing declares, although the path, the mode and the size
 /// follow. The probe and Logitech's templates for `/sys/hlapi` declare two, and the Touch
 /// answered that form. libconcord declares three.
@@ -47,14 +42,11 @@ const OPEN_FOR_WRITE_DECLARED_PARAMETERS: u8 = 2;
 
 /// Most data packets a [`BurstEnd::Plain`] burst holds, because its packet count, which adds
 /// [`BURST_COUNT_EXTRA`], is a one-byte number.
-pub(crate) const PLAIN_BURST_MAX_PACKETS: usize = u8::MAX as usize - BURST_COUNT_EXTRA;
+const PLAIN_BURST_MAX_PACKETS: usize = u8::MAX as usize - BURST_COUNT_EXTRA;
 
 /// Most data packets a [`BurstEnd::DonePacket`] burst holds, the chunk size of Logitech's
 /// `postresponse` template.
-pub(crate) const POSTED_BURST_MAX_PACKETS: usize = 500;
-
-/// What the packet count of a [`BurstEnd::DonePacket`] burst adds for the done packet.
-const DONE_PACKET_COUNT: usize = 1;
+const POSTED_BURST_MAX_PACKETS: usize = 500;
 
 /// How the one write burst of a file the host writes is counted and ended. Logitech's desktop
 /// app uses both forms on `/sys/hlapi`.
@@ -72,7 +64,7 @@ pub(crate) enum BurstEnd {
     DonePacket,
 }
 
-/// A handshaken connection to the remote that reads files over a [`Transport`].
+/// A handshaken connection to the remote that reads and writes files over a [`Transport`].
 #[derive(Debug)]
 pub(crate) struct Session<T: Transport> {
     /// The connection the reports travel over.
@@ -100,6 +92,18 @@ impl<T: Transport> Session<T> {
         };
         session.handshake()?;
         Ok(session)
+    }
+
+    /// Runs the handshake over `transport`, reads `/sys/sysinfo`, and returns the session with
+    /// what the remote reported.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Session::connect`] and [`Session::read_sysinfo`].
+    pub(crate) fn identify(transport: T) -> Result<(Self, SysInfo), Error> {
+        let mut session = Self::connect(transport)?;
+        let sysinfo = session.read_sysinfo()?;
+        Ok((session, sysinfo))
     }
 
     /// Returns the transport, so that tests can look at what was sent.
@@ -176,10 +180,7 @@ impl<T: Transport> Session<T> {
             &[Parameter::Text(path), Parameter::Text(READ_MODE)],
         )?;
         let numbers = opened.numbers()?;
-        let handle = numbers
-            .first()
-            .and_then(|handle| u8::try_from(*handle).ok())
-            .ok_or(Error::MalformedAnswer)?;
+        let handle = handle_of(&numbers)?;
         let content = match numbers[..] {
             [_, size] => usize::try_from(size)
                 .map_err(|_| Error::MalformedAnswer)
@@ -217,13 +218,10 @@ impl<T: Transport> Session<T> {
                 .min(MAX_BURST_PACKETS);
             let announced =
                 u8::try_from(needed + BURST_COUNT_EXTRA).map_err(|_| Error::MalformedAnswer)?;
-            let burst_sequence = self.sequence.take();
-            let frame = encode_command(
+            let burst_sequence = self.send(
                 Command::ReadBurst,
-                burst_sequence,
                 &[Parameter::Byte(handle), Parameter::Byte(announced)],
             )?;
-            self.transport.send(&frame).map_err(Error::Transport)?;
             let report = self.receive_within(timeout, Command::ReadBurst)?;
             let packets =
                 match Answer::parse(&report, Command::ReadBurst, burst_sequence)?.numbers()?[..] {
@@ -292,24 +290,19 @@ impl<T: Transport> Session<T> {
             BurstEnd::Plain | BurstEnd::DonePacket => return Err(too_long()),
         };
         let size = u32::try_from(content.len()).map_err(|_| too_long())?;
-        let sequence = self.sequence.take();
-        let frame = encode_command_declaring(
-            Command::Open,
-            sequence,
-            OPEN_FOR_WRITE_DECLARED_PARAMETERS,
-            &[
-                Parameter::Text(path),
-                Parameter::Text(WRITE_MODE),
-                Parameter::Word(size),
-            ],
-        )?;
-        self.transport.send(&frame).map_err(Error::Transport)?;
-        let report = self.receive_within(timeout, Command::Open)?;
-        let handle = Answer::parse(&report, Command::Open, sequence)?
-            .numbers()?
-            .first()
-            .and_then(|handle| u8::try_from(*handle).ok())
-            .ok_or(Error::MalformedAnswer)?;
+        let opened = self.request_encoded(timeout, Command::Open, |sequence| {
+            encode_command_declaring(
+                Command::Open,
+                sequence,
+                OPEN_FOR_WRITE_DECLARED_PARAMETERS,
+                &[
+                    Parameter::Text(path),
+                    Parameter::Text(WRITE_MODE),
+                    Parameter::Word(size),
+                ],
+            )
+        })?;
+        let handle = handle_of(&opened.numbers()?)?;
         let written = self.write_burst(handle, content, count, end, timeout);
         let closed = self.request_within(timeout, Command::Close, &[Parameter::Byte(handle)]);
         written?;
@@ -356,14 +349,32 @@ impl<T: Transport> Session<T> {
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`Session::send`], [`Session::receive_within`] and [`Answer::parse`].
+    /// As [`Session::request_encoded`].
     fn request_within(
         &mut self,
         timeout: Duration,
         command: Command,
         parameters: &[Parameter<'_>],
     ) -> Result<Answer, Error> {
-        let sequence = self.send(command, parameters)?;
+        self.request_encoded(timeout, command, |sequence| {
+            encode_command(command, sequence, parameters)
+        })
+    }
+
+    /// Sends the frame `encode` builds for the next sequence number and returns the checked
+    /// answer to `command`, waiting up to `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Session::send_encoded`], [`Session::receive_within`] and
+    /// [`Answer::parse`].
+    fn request_encoded(
+        &mut self,
+        timeout: Duration,
+        command: Command,
+        encode: impl FnOnce(u8) -> Result<Vec<u8>, Error>,
+    ) -> Result<Answer, Error> {
+        let sequence = self.send_encoded(encode)?;
         let report = self.receive_within(timeout, command)?;
         Answer::parse(&report, command, sequence)
     }
@@ -372,10 +383,23 @@ impl<T: Transport> Session<T> {
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`encode_command`] and [`Error::Transport`].
+    /// As [`Session::send_encoded`].
     fn send(&mut self, command: Command, parameters: &[Parameter<'_>]) -> Result<u8, Error> {
+        self.send_encoded(|sequence| encode_command(command, sequence, parameters))
+    }
+
+    /// Takes the next sequence number, sends the frame `encode` builds for it, and returns that
+    /// number.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `encode` and [`Error::Transport`].
+    fn send_encoded(
+        &mut self,
+        encode: impl FnOnce(u8) -> Result<Vec<u8>, Error>,
+    ) -> Result<u8, Error> {
         let sequence = self.sequence.take();
-        let frame = encode_command(command, sequence, parameters)?;
+        let frame = encode(sequence)?;
         self.transport.send(&frame).map_err(Error::Transport)?;
         Ok(sequence)
     }
@@ -394,6 +418,18 @@ impl<T: Transport> Session<T> {
     }
 }
 
+/// Returns the handle that an open answer with the parameters `numbers` names first.
+///
+/// # Errors
+///
+/// Returns [`Error::MalformedAnswer`] when the answer names no handle or one beyond a byte.
+fn handle_of(numbers: &[u32]) -> Result<u8, Error> {
+    numbers
+        .first()
+        .and_then(|handle| u8::try_from(*handle).ok())
+        .ok_or(Error::MalformedAnswer)
+}
+
 #[cfg(test)]
 mod hardware_tests;
 
@@ -401,8 +437,8 @@ mod hardware_tests;
 mod tests {
     use super::*;
     use crate::fake::{FakeRemote, padded};
-    use crate::fixtures::{TOUCH_FIRMWARE, touch_sysinfo};
-    use crate::frame::{DONE_PACKET, RefusalCode};
+    use crate::fixtures::{TOUCH_FIRMWARE, TOUCH_PROVISION_INFO_REQUEST, touch_sysinfo};
+    use crate::frame::RefusalCode;
     use crate::hlapi::HLAPI_PATH;
     use crate::sysinfo::Model;
 
@@ -567,9 +603,6 @@ mod tests {
         );
     }
 
-    /// The hlapi request the throwaway probe wrote on the real Touch, 56 bytes long.
-    const PROVISION_INFO_REQUEST: &str = "vnd.logitech.setup/vnd.logitech.account?getprovisioninfo";
-
     /// Writing a request sends the frames the probe sent on the real Touch: an open that
     /// declares two parameters and carries the size, a burst counting one data packet plus one,
     /// the data packet with the host's next sequence number, and the close.
@@ -579,7 +612,7 @@ mod tests {
         session
             .write_file(
                 HLAPI_PATH,
-                PROVISION_INFO_REQUEST.as_bytes(),
+                TOUCH_PROVISION_INFO_REQUEST.as_bytes(),
                 BurstEnd::Plain,
                 ANSWER_TIMEOUT,
             )
@@ -588,7 +621,7 @@ mod tests {
         open.extend_from_slice(HLAPI_PATH.as_bytes());
         open.extend_from_slice(&[0x00, 0x80, b'W', 0x00, 0x04, 0x00, 0x00, 0x00, 0x38]);
         let mut data = vec![0x05, 0x38];
-        data.extend_from_slice(PROVISION_INFO_REQUEST.as_bytes());
+        data.extend_from_slice(TOUCH_PROVISION_INFO_REQUEST.as_bytes());
         assert_eq!(
             session.transport().sent[HANDSHAKE_FRAMES..],
             [
@@ -602,7 +635,7 @@ mod tests {
             session.transport().written,
             [(
                 HLAPI_PATH.to_owned(),
-                PROVISION_INFO_REQUEST.as_bytes().to_vec()
+                TOUCH_PROVISION_INFO_REQUEST.as_bytes().to_vec()
             )]
         );
     }
@@ -641,7 +674,7 @@ mod tests {
         let mut session = Session::connect(FakeRemote::default().ignoring_writes()).unwrap();
         let result = session.write_file(
             HLAPI_PATH,
-            PROVISION_INFO_REQUEST.as_bytes(),
+            TOUCH_PROVISION_INFO_REQUEST.as_bytes(),
             BurstEnd::Plain,
             ANSWER_TIMEOUT,
         );

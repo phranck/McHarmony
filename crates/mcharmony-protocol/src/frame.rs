@@ -76,6 +76,16 @@ const WORD_WIDTH: u8 = 4;
 /// sends the same packet after the data of a configuration write.
 pub(crate) const DONE_PACKET: u8 = 0x7E;
 
+/// What the packet count of a burst ended by a [`DONE_PACKET`] adds for that packet, on top of
+/// [`BURST_COUNT_EXTRA`].
+pub(crate) const DONE_PACKET_COUNT: usize = 1;
+
+/// Mode string of [`Command::Open`] that opens a file for reading.
+pub(crate) const READ_MODE: &str = "R";
+
+/// Mode string of [`Command::Open`] that opens a file for writing.
+pub(crate) const WRITE_MODE: &str = "W";
+
 /// Largest number of bytes a numeric parameter may hold, so that it fits a `u32`.
 const MAX_NUMBER_WIDTH: usize = WORD_WIDTH as usize;
 
@@ -97,12 +107,13 @@ const TOO_MANY_OPEN_FILES_CODE: u8 = 0x0D;
 pub enum Command {
     /// `0x00`, sent only during the handshake.
     Handshake = 0x00,
-    /// `0x01`, opens a file. Parameters: the path, the mode `R` or `W`, and for `W` the size. The
-    /// answer carries the handle and the file size.
+    /// `0x01`, opens a file. Parameters: the path, the mode `R` for reading or `W` for
+    /// writing, and for `W` the size. The answer to an open for reading carries the handle and the
+    /// file size, the answer to an open for writing the handle only.
     Open = 0x01,
     /// `0x03`, announces a burst of data packets the host writes to an open file. Parameters: the
     /// handle and the number of packets in the burst, counted as one plus the data packets, and
-    /// one more when a [`DONE_PACKET`] ends the burst. The remote answers once the burst is
+    /// one more when a done packet `7E` ends the burst. The remote answers once the burst is
     /// complete.
     WriteBurst = 0x03,
     /// `0x04`, lets the remote send a burst of data packets of an open file. Parameters: the
@@ -242,14 +253,12 @@ pub(crate) fn encode_command_declaring(
 ///
 /// Returns [`Error::FrameTooLong`] when `payload` is longer than [`DATA_PACKET_PAYLOAD`].
 pub(crate) fn encode_data_packet(sequence: u8, payload: &[u8]) -> Result<Vec<u8>, Error> {
-    if payload.len() > DATA_PACKET_PAYLOAD {
-        return Err(Error::FrameTooLong {
+    let length = u8::try_from(payload.len())
+        .ok()
+        .filter(|length| usize::from(*length) <= DATA_PACKET_PAYLOAD)
+        .ok_or(Error::FrameTooLong {
             length: DATA_PACKET_HEADER + payload.len(),
-        });
-    }
-    let length = u8::try_from(payload.len()).map_err(|_| Error::FrameTooLong {
-        length: DATA_PACKET_HEADER + payload.len(),
-    })?;
+        })?;
     let mut packet = Vec::with_capacity(DATA_PACKET_HEADER + payload.len());
     packet.push(sequence);
     packet.push(length);

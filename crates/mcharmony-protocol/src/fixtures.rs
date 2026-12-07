@@ -6,6 +6,20 @@ use crate::sysinfo::{Model, SysInfo};
 /// The firmware version of the Touch the protocol was measured on.
 pub const TOUCH_FIRMWARE: &str = "4.15.330";
 
+/// The hlapi request the probe wrote to the measured Touch, which the Touch answered. It is 56
+/// bytes long, so it fits into one data packet.
+pub const TOUCH_PROVISION_INFO_REQUEST: &str =
+    "vnd.logitech.setup/vnd.logitech.account?getprovisioninfo";
+
+/// The measured Touch's answer to `vnd.logitech.setup/vnd.logitech.syncRemoteChanges`, exactly as
+/// it arrived. It holds no account data.
+pub const TOUCH_REVERSE_SYNC_ANSWER: &str = r#"Response,{"errorMessage":"OK","mime":"vnd.logitech.setup\/vnd.logitech.syncRemoteChanges","result":null,"errorCode":"200"}"#;
+
+/// The measured Touch's answer to a proxy read that held `proxy://Finished` only, exactly as it
+/// arrived: the request list is a JSON text inside `result`, every `/` is written `\/`, and the
+/// verb is `POST`. It holds no account data.
+pub const TOUCH_FINISHED_POLL_ANSWER: &str = r#"Response,{"errorMessage":"OK","mime":"vnd.logitech.proxy\/vnd.logitech.request?read","result":"{\"requests\":[{\"verb\":\"POST\",\"uri\":\"proxy:\\\/\\\/Finished\"}]}","errorCode":"200"}"#;
+
 /// Returns the system information of the measured Touch.
 #[must_use]
 pub fn touch() -> SysInfo {

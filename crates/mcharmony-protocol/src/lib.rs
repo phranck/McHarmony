@@ -5,8 +5,8 @@
 //! describes them. Its public interface is [`is_connected`] and [`identify`], which send nothing
 //! but the handshake and file reads, and [`capture_reverse_sync`], which also runs a reverse sync
 //! and writes nothing to the remote but hlapi requests. Frames, transports and sessions stay
-//! inside the crate. The `fixtures` feature adds
-//! the `fixtures` module, what the measured Touch reported, for the tests of other crates.
+//! inside the crate. The `fixtures` feature adds the `fixtures` module, what the measured Touch
+//! reported, for the tests of other crates.
 
 mod capture;
 mod error;
@@ -50,7 +50,15 @@ pub fn is_connected(api: &HidApi) -> bool {
 /// Returns [`Error::NotConnected`] when no Touch is in the list, and every error of the
 /// handshake, the file read and the parsing of `/sys/sysinfo`.
 pub fn identify(api: &HidApi) -> Result<SysInfo, Error> {
-    HidTransport::open(api)
-        .and_then(Session::connect)
-        .and_then(|mut session| session.read_sysinfo())
+    open_touch(api).map(|(_, sysinfo)| sysinfo)
+}
+
+/// Opens the first Harmony Touch in `api`'s device list, runs the handshake and reads
+/// `/sys/sysinfo`. The device stays open as long as the returned session lives.
+///
+/// # Errors
+///
+/// As [`identify`].
+fn open_touch(api: &HidApi) -> Result<(Session<HidTransport>, SysInfo), Error> {
+    HidTransport::open(api).and_then(Session::identify)
 }

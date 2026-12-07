@@ -26,7 +26,7 @@ const RESPONSE_PREFIX: &str = "Response,";
 const ERROR_CODE_KEY: &str = "errorCode";
 
 /// The status code of a successful request.
-const SUCCESS_CODE: &str = "200";
+pub(crate) const SUCCESS_CODE: &str = "200";
 
 /// Writes `request` to `/sys/hlapi` framed as `end`, then reads the remote's answer.
 ///
@@ -86,9 +86,7 @@ pub(crate) fn check_success(value: &Value) -> Result<(), Error> {
 mod tests {
     use super::*;
     use crate::fake::FakeRemote;
-
-    /// The request the hlapi tests send.
-    const REQUEST: &str = "vnd.logitech.setup/vnd.logitech.account?getprovisioninfo";
+    use crate::fixtures::TOUCH_PROVISION_INFO_REQUEST;
 
     /// An exchange writes the request to `/sys/hlapi` and returns what the remote offers there
     /// after the close.
@@ -98,14 +96,19 @@ mod tests {
             format!("Response,{{\"errorCode\":\"200\",\"seen\":\"{request}\"}}")
         });
         let mut session = Session::connect(remote).unwrap();
-        let answer = exchange(&mut session, REQUEST, BurstEnd::Plain).unwrap();
+        let answer = exchange(&mut session, TOUCH_PROVISION_INFO_REQUEST, BurstEnd::Plain).unwrap();
         assert_eq!(
             answer,
-            format!("Response,{{\"errorCode\":\"200\",\"seen\":\"{REQUEST}\"}}")
+            format!(
+                "Response,{{\"errorCode\":\"200\",\"seen\":\"{TOUCH_PROVISION_INFO_REQUEST}\"}}"
+            )
         );
         assert_eq!(
             session.transport().written,
-            [(HLAPI_PATH.to_owned(), REQUEST.as_bytes().to_vec())]
+            [(
+                HLAPI_PATH.to_owned(),
+                TOUCH_PROVISION_INFO_REQUEST.as_bytes().to_vec()
+            )]
         );
     }
 
