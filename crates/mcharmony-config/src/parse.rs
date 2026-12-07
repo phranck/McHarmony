@@ -190,20 +190,10 @@ fn action(raw: RawAction) -> Option<Action> {
 mod tests {
     use super::*;
     use crate::files::{DEVICE_LIST, MAP_LIST};
-    use crate::fixtures;
-    use crate::model::{Action, ActivityId, Assignment, Button, DeviceId};
-
-    /// Id of `Example TV` in the fixtures.
-    const TV: DeviceId = DeviceId(3_000_001);
-
-    /// Id of `Example Receiver` in the fixtures.
-    const RECEIVER: DeviceId = DeviceId(3_000_002);
-
-    /// Id of `Watch TV` in the fixtures.
-    const WATCH_TV: ActivityId = ActivityId(1_000_001);
-
-    /// Id of `Listen to Music` in the fixtures.
-    const LISTEN_TO_MUSIC: ActivityId = ActivityId(1_000_002);
+    use crate::fixtures::{
+        self, LISTEN_TO_MUSIC, RECEIVER, RECEIVER_NAME, TV, TV_NAME, WATCH_TV, WATCH_TV_NAME,
+    };
+    use crate::model::{Action, Assignment, Button, DeviceId};
 
     /// Parses the fixtures, which must succeed.
     fn parsed() -> Configuration {
@@ -228,7 +218,7 @@ mod tests {
             .iter()
             .map(|device| device.name.as_str())
             .collect();
-        assert_eq!(names, ["Example Receiver", "Example TV"]);
+        assert_eq!(names, [RECEIVER_NAME, TV_NAME]);
         let tv = configuration.device(TV).expect("the TV");
         assert_eq!(tv.manufacturer, "Example");
         assert_eq!(tv.model, "TV-100");
@@ -260,7 +250,7 @@ mod tests {
             .collect();
         assert_eq!(ids, [WATCH_TV, LISTEN_TO_MUSIC]);
         let watch_tv = configuration.activity(WATCH_TV).expect("Watch TV");
-        assert_eq!(watch_tv.name, "Watch TV");
+        assert_eq!(watch_tv.name, WATCH_TV_NAME);
         assert_eq!(watch_tv.devices, [TV, RECEIVER]);
     }
 

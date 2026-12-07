@@ -248,20 +248,11 @@ mod tests {
     use crate::icons::Icon;
     use crate::texts::{ENGLISH, GERMAN};
     use iced::theme::{Base, Mode};
-    use mcharmony_config::{ActivityId, DeviceId, fixtures};
+    use mcharmony_config::fixtures::{
+        self, LISTEN_TO_MUSIC, LISTEN_TO_MUSIC_NAME, RECEIVER, RECEIVER_NAME, TV, TV_NAME,
+        WATCH_TV, WATCH_TV_NAME,
+    };
     use mcharmony_protocol::fixtures::{TOUCH_FIRMWARE, touch};
-
-    /// Id of `Example TV` in the configuration fixtures.
-    const TV: DeviceId = DeviceId(3_000_001);
-
-    /// Id of `Example Receiver` in the configuration fixtures, the first device in the sidebar.
-    const RECEIVER: DeviceId = DeviceId(3_000_002);
-
-    /// Id of `Watch TV` in the configuration fixtures.
-    const WATCH_TV: ActivityId = ActivityId(1_000_001);
-
-    /// Id of `Listen to Music` in the configuration fixtures.
-    const LISTEN_TO_MUSIC: ActivityId = ActivityId(1_000_002);
 
     /// Name of the backup file the tests open.
     const BACKUP_NAME: &str = "Example.mcharmony";
@@ -371,12 +362,12 @@ mod tests {
                     empty_note: ENGLISH.no_devices,
                     rows: vec![
                         SidebarRow {
-                            name: "Example Receiver",
+                            name: RECEIVER_NAME,
                             selection: Selection::Device(RECEIVER),
                             is_selected: true,
                         },
                         SidebarRow {
-                            name: "Example TV",
+                            name: TV_NAME,
                             selection: Selection::Device(TV),
                             is_selected: false,
                         },
@@ -388,12 +379,12 @@ mod tests {
                     empty_note: ENGLISH.no_activities,
                     rows: vec![
                         SidebarRow {
-                            name: "Watch TV",
+                            name: WATCH_TV_NAME,
                             selection: Selection::Activity(WATCH_TV),
                             is_selected: false,
                         },
                         SidebarRow {
-                            name: "Listen to Music",
+                            name: LISTEN_TO_MUSIC_NAME,
                             selection: Selection::Activity(LISTEN_TO_MUSIC),
                             is_selected: false,
                         },
@@ -414,7 +405,7 @@ mod tests {
         assert_eq!(
             app.content().detail,
             Some(Detail {
-                title: "Example TV",
+                title: TV_NAME,
                 sections: vec![
                     DetailSection {
                         icon: Icon::Info,
@@ -452,7 +443,7 @@ mod tests {
         let mut app = with_backup(Language::German);
         send(&mut app, Message::Select(Selection::Activity(WATCH_TV)));
         let detail = app.content().detail.expect("a detail");
-        assert_eq!(detail.title, "Watch TV");
+        assert_eq!(detail.title, WATCH_TV_NAME);
         let titles: Vec<_> = detail
             .sections
             .iter()
@@ -469,7 +460,7 @@ mod tests {
         );
         assert_eq!(
             detail.sections[0].rows,
-            [name_row("Example TV"), name_row("Example Receiver")]
+            [name_row(TV_NAME), name_row(RECEIVER_NAME)]
         );
         assert_eq!(
             detail.sections[1].rows,
@@ -521,7 +512,7 @@ mod tests {
             .filter(|row| row.is_selected)
             .map(|row| row.name)
             .collect();
-        assert_eq!(selected, ["Listen to Music"]);
+        assert_eq!(selected, [LISTEN_TO_MUSIC_NAME]);
     }
 
     /// A file that cannot be opened, or whose configuration cannot be parsed, is reported and

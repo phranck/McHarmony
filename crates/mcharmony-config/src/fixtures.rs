@@ -6,6 +6,31 @@
 //! that a test sees the sorting.
 
 use crate::files::{ACTIVITY_LIST, ConfigurationFiles, DEVICE_LIST, MAP_LIST};
+use crate::model::{ActivityId, DeviceId};
+
+/// Id of the device [`TV_NAME`].
+pub const TV: DeviceId = DeviceId(3_000_001);
+
+/// Name of the device [`TV`], the second in the remote's order.
+pub const TV_NAME: &str = "Example TV";
+
+/// Id of the device [`RECEIVER_NAME`].
+pub const RECEIVER: DeviceId = DeviceId(3_000_002);
+
+/// Name of the device [`RECEIVER`], the first in the remote's order.
+pub const RECEIVER_NAME: &str = "Example Receiver";
+
+/// Id of the activity [`WATCH_TV_NAME`].
+pub const WATCH_TV: ActivityId = ActivityId(1_000_001);
+
+/// Name of the activity [`WATCH_TV`], the first in the remote's order.
+pub const WATCH_TV_NAME: &str = "Watch TV";
+
+/// Id of the activity [`LISTEN_TO_MUSIC_NAME`].
+pub const LISTEN_TO_MUSIC: ActivityId = ActivityId(1_000_002);
+
+/// Name of the activity [`LISTEN_TO_MUSIC`], the second in the remote's order.
+pub const LISTEN_TO_MUSIC_NAME: &str = "Listen to Music";
 
 /// Name of the file that lists the resources of the configuration.
 const INDEX: &str = "index.json";
