@@ -69,6 +69,54 @@ pub struct Texts {
     pub model_label: &'static str,
     /// Label in front of the remote's firmware version.
     pub firmware_label: &'static str,
+    /// The button in the top bar that opens a backup file.
+    pub open_backup: &'static str,
+    /// The button in the top bar that saves the shown configuration as a backup file.
+    pub save_backup: &'static str,
+    /// Label in the top bar in front of the name of the opened backup file.
+    pub backup_label: &'static str,
+    /// Shown in the top bar when a chosen file is no backup, cannot be read, or holds a
+    /// configuration that cannot be parsed.
+    pub backup_open_failed: &'static str,
+    /// Shown in the top bar when a backup file could not be written.
+    pub backup_save_failed: &'static str,
+    /// Shown in the sidebar while there is no configuration to show.
+    pub no_configuration: &'static str,
+    /// Title of the sidebar section with the devices, and of the detail section with the devices
+    /// an activity uses.
+    pub devices_title: &'static str,
+    /// Title of the sidebar section with the activities.
+    pub activities_title: &'static str,
+    /// Shown in the sidebar's device section when the configuration holds no device.
+    pub no_devices: &'static str,
+    /// Shown in the sidebar's activity section when the configuration holds no activity.
+    pub no_activities: &'static str,
+    /// Title of the detail section that describes a device.
+    pub device_title: &'static str,
+    /// Label in front of a device's manufacturer.
+    pub manufacturer_label: &'static str,
+    /// Label in front of the kind of a device, such as television.
+    pub kind_label: &'static str,
+    /// Title of the detail section with a device's commands.
+    pub commands_title: &'static str,
+    /// Shown in the commands section of a device without commands.
+    pub no_commands: &'static str,
+    /// Shown in the devices section of an activity that uses no device.
+    pub no_activity_devices: &'static str,
+    /// Title of the detail section with the physical keys and what they do.
+    pub keys_title: &'static str,
+    /// Title of the detail section with the buttons on the touch screen and what they do.
+    pub screen_title: &'static str,
+    /// Title of the detail section with the gestures on the touch screen and what they do.
+    pub gestures_title: &'static str,
+    /// Label in front of what a long press does.
+    pub long_press_label: &'static str,
+    /// Label in front of what a double press does.
+    pub double_press_label: &'static str,
+    /// Label in front of a function of the remote itself that a button runs, such as `Numpad`.
+    pub remote_function_label: &'static str,
+    /// Stands for a device that a button refers to but the configuration does not hold.
+    pub unknown_device: &'static str,
 }
 
 /// The English texts.
@@ -79,6 +127,29 @@ pub const ENGLISH: Texts = Texts {
     usb_unavailable: "USB devices cannot be accessed, so McHarmony cannot look for a remote.",
     model_label: "Model",
     firmware_label: "Firmware",
+    open_backup: "Open Backup…",
+    save_backup: "Save Backup…",
+    backup_label: "Backup",
+    backup_open_failed: "The file could not be opened as a McHarmony backup.",
+    backup_save_failed: "The backup could not be saved.",
+    no_configuration: "Devices and activities appear here once a remote has been read or a backup has been opened.",
+    devices_title: "Devices",
+    activities_title: "Activities",
+    no_devices: "The configuration holds no devices.",
+    no_activities: "The configuration holds no activities.",
+    device_title: "Device",
+    manufacturer_label: "Manufacturer",
+    kind_label: "Type",
+    commands_title: "Commands",
+    no_commands: "The device has no commands.",
+    no_activity_devices: "The activity uses no devices.",
+    keys_title: "Keys",
+    screen_title: "Touch screen",
+    gestures_title: "Gestures",
+    long_press_label: "Long press",
+    double_press_label: "Double press",
+    remote_function_label: "Remote",
+    unknown_device: "Unknown device",
 };
 
 /// The German texts.
@@ -89,6 +160,29 @@ pub const GERMAN: Texts = Texts {
     usb_unavailable: "Auf USB-Geräte kann nicht zugegriffen werden, deshalb kann McHarmony keine Fernbedienung suchen.",
     model_label: "Modell",
     firmware_label: "Firmware",
+    open_backup: "Backup öffnen…",
+    save_backup: "Backup speichern…",
+    backup_label: "Backup",
+    backup_open_failed: "Die Datei konnte nicht als McHarmony-Backup geöffnet werden.",
+    backup_save_failed: "Das Backup konnte nicht gespeichert werden.",
+    no_configuration: "Geräte und Aktivitäten erscheinen hier, sobald eine Fernbedienung gelesen oder ein Backup geöffnet wurde.",
+    devices_title: "Geräte",
+    activities_title: "Aktivitäten",
+    no_devices: "Die Konfiguration enthält keine Geräte.",
+    no_activities: "Die Konfiguration enthält keine Aktivitäten.",
+    device_title: "Gerät",
+    manufacturer_label: "Hersteller",
+    kind_label: "Typ",
+    commands_title: "Befehle",
+    no_commands: "Das Gerät hat keine Befehle.",
+    no_activity_devices: "Die Aktivität verwendet keine Geräte.",
+    keys_title: "Tasten",
+    screen_title: "Touchscreen",
+    gestures_title: "Gesten",
+    long_press_label: "Langer Druck",
+    double_press_label: "Doppelter Druck",
+    remote_function_label: "Fernbedienung",
+    unknown_device: "Unbekanntes Gerät",
 };
 
 #[cfg(test)]

@@ -1,32 +1,21 @@
 //! The window's state, its update function and its view.
 //!
 //! [`App::update`] and [`App::content`] hold the logic and run in tests without a screen.
-//! [`App::view`] only lays out what [`App::content`] decided.
+//! [`App::view`] only lays out what [`App::content`] decided, through [`crate::layout`].
 
-use iced::widget::{Space, column, container, image, responsive, row, stack, text};
-use iced::{Color, Element, Event, Fill, Padding, Subscription, Task, Theme, event, window};
+use iced::{Element, Event, Subscription, Task, Theme, event, window};
+use mcharmony_config::{Configuration, ConfigurationFiles};
 
+use crate::backup_file::{self, FileOutcome, OpenedBackup};
+use crate::content::{self, Content, Selection, Sidebar, Status};
+use crate::layout;
 use crate::picture::{Picture, Pictures};
 use crate::texts::{Language, Texts};
 use crate::watcher::{self, RemoteState};
 
-/// Font size of a notice and of the rows that describe the remote.
-const TEXT_SIZE: f32 = 18.0;
-
-/// Space in logical pixels between a label and its value, and between two rows.
-const SPACING: f32 = 12.0;
-
-/// Space in logical pixels between the window's edge and its content, and between the picture of
-/// the remote and the rows beside it.
-const PADDING: f32 = 24.0;
-
 /// The window's only theme. McHarmony has no light theme, so the window is dark whatever the
 /// system appearance is. [`App::theme`] hands it to iced.
 const THEME: Theme = Theme::Dark;
-
-/// Color the window draws behind the transparent display area of a remote's picture. It shows a
-/// screen that is switched off, which is black and sits darker than the background of [`THEME`].
-const SCREEN_OFF_COLOR: Color = Color::BLACK;
 
 /// Device pixels per logical pixel until the window reports its own. 1 picks the smallest render
 /// that suits the window, and the first report replaces it before the picture matters.
@@ -40,20 +29,27 @@ pub enum Message {
     /// The window's screen has this many device pixels per logical pixel, either at start or
     /// after the window moved to another screen.
     ScaleFactor(f32),
+    /// A row of the sidebar was clicked.
+    Select(Selection),
+    /// The button that opens a backup was pressed.
+    OpenBackup,
+    /// The open panel closed, with the backup it read or why it read none.
+    BackupOpened(FileOutcome<OpenedBackup>),
+    /// The button that saves a backup was pressed.
+    SaveBackup,
+    /// The save panel closed, with whether the backup was written.
+    BackupSaved(FileOutcome<()>),
 }
 
-/// What the window shows, decided without drawing it.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Content<'a> {
-    /// A single sentence, such as that no remote is connected.
-    Notice(&'a str),
-    /// The connected remote: its picture and rows of a label and a value that describe it.
-    Remote {
-        /// The picture of the remote's model.
-        picture: Picture,
-        /// The rows beside the picture.
-        rows: Vec<(&'a str, &'a str)>,
-    },
+/// A configuration the window shows, with the files it was parsed from.
+#[derive(Debug)]
+struct Loaded {
+    /// The files as the Touch sent them, which a saved backup holds.
+    files: ConfigurationFiles,
+    /// The configuration parsed from [`Loaded::files`].
+    configuration: Configuration,
+    /// The name of the backup file the configuration came from.
+    backup_name: String,
 }
 
 /// The state of the window.
@@ -63,6 +59,12 @@ pub struct App {
     texts: &'static Texts,
     /// The last state the watcher reported. Starts as [`RemoteState::Absent`].
     remote: RemoteState,
+    /// The configuration shown, or `None` until a backup has been opened.
+    loaded: Option<Loaded>,
+    /// The selected device or activity, or `None` while there is nothing to select.
+    selection: Option<Selection>,
+    /// Why the last opening or saving of a backup failed, or `None` after a success and at start.
+    problem: Option<&'static str>,
     /// The image handles of every remote's picture, created once.
     pictures: Pictures,
     /// Device pixels per logical pixel of the window's screen. Starts as
@@ -71,12 +73,16 @@ pub struct App {
 }
 
 impl App {
-    /// Creates the window's state with the texts of `language` and no remote connected.
+    /// Creates the window's state with the texts of `language`, no remote connected and no
+    /// configuration.
     #[must_use]
     pub fn new(language: Language) -> Self {
         Self {
             texts: language.texts(),
             remote: RemoteState::default(),
+            loaded: None,
+            selection: None,
+            problem: None,
             pictures: Pictures::new(),
             scale_factor: INITIAL_SCALE_FACTOR,
         }
@@ -91,28 +97,101 @@ impl App {
         (Self::new(language), ask)
     }
 
-    /// Applies `message` to the state.
-    pub fn update(&mut self, message: Message) {
+    /// Applies `message` to the state and returns the work it starts: the open or save panel,
+    /// or nothing.
+    pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Remote(state) => self.remote = state,
             Message::ScaleFactor(scale_factor) => self.scale_factor = scale_factor,
+            Message::Select(selection) => self.selection = Some(selection),
+            Message::OpenBackup => {
+                return Task::perform(backup_file::open(), Message::BackupOpened);
+            }
+            Message::BackupOpened(outcome) => self.open_backup(outcome),
+            Message::SaveBackup => {
+                if let Some(loaded) = &self.loaded {
+                    return Task::perform(
+                        backup_file::save(loaded.files.clone()),
+                        Message::BackupSaved,
+                    );
+                }
+            }
+            Message::BackupSaved(outcome) => match outcome {
+                FileOutcome::Cancelled => {}
+                FileOutcome::Done(()) => self.problem = None,
+                FileOutcome::Failed => self.problem = Some(self.texts.backup_save_failed),
+            },
+        }
+        Task::none()
+    }
+
+    /// Shows the configuration of an opened backup and selects its first entry. A backup whose
+    /// configuration cannot be parsed leaves the shown configuration as it is and reports the
+    /// failure.
+    fn open_backup(&mut self, outcome: FileOutcome<OpenedBackup>) {
+        let backup = match outcome {
+            FileOutcome::Cancelled => return,
+            FileOutcome::Failed => {
+                self.problem = Some(self.texts.backup_open_failed);
+                return;
+            }
+            FileOutcome::Done(backup) => backup,
+        };
+        match Configuration::parse(&backup.files) {
+            Ok(configuration) => {
+                self.selection = content::first_selection(&configuration);
+                self.loaded = Some(Loaded {
+                    files: backup.files,
+                    configuration,
+                    backup_name: backup.name,
+                });
+                self.problem = None;
+            }
+            Err(error) => {
+                eprintln!("The backup's configuration could not be parsed: {error}");
+                self.problem = Some(self.texts.backup_open_failed);
+            }
         }
     }
 
-    /// Decides what the window shows for the remote's state.
+    /// Decides what the window shows for the remote's state, the configuration and the
+    /// selection.
     #[must_use]
     pub fn content(&self) -> Content<'_> {
-        match &self.remote {
-            RemoteState::Absent => Content::Notice(self.texts.no_remote),
-            RemoteState::Unreadable => Content::Notice(self.texts.unreadable_remote),
-            RemoteState::UsbUnavailable => Content::Notice(self.texts.usb_unavailable),
-            RemoteState::Identified(info) => Content::Remote {
-                picture: Picture::of(info.model),
-                rows: vec![
-                    (self.texts.model_label, info.model.name()),
-                    (self.texts.firmware_label, &info.firmware),
-                ],
-            },
+        let texts = self.texts;
+        let status = match &self.remote {
+            RemoteState::Absent => Status::Notice(texts.no_remote),
+            RemoteState::Unreadable => Status::Notice(texts.unreadable_remote),
+            RemoteState::UsbUnavailable => Status::Notice(texts.usb_unavailable),
+            RemoteState::Identified(info) => Status::Remote(vec![
+                (texts.model_label, info.model.name()),
+                (texts.firmware_label, &info.firmware),
+            ]),
+        };
+        let picture = match (&self.remote, &self.loaded) {
+            (RemoteState::Identified(info), _) => Some(Picture::of(info.model)),
+            (_, Some(_)) => Some(Picture::HarmonyTouch),
+            (_, None) => None,
+        };
+        let (sidebar, detail) = match &self.loaded {
+            None => (Sidebar::Note(texts.no_configuration), None),
+            Some(loaded) => (
+                content::sidebar(texts, &loaded.configuration, self.selection),
+                self.selection
+                    .and_then(|selection| content::detail(texts, &loaded.configuration, selection)),
+            ),
+        };
+        Content {
+            can_save: self.loaded.is_some(),
+            backup_name: self
+                .loaded
+                .as_ref()
+                .map(|loaded| loaded.backup_name.as_str()),
+            problem: self.problem,
+            picture,
+            status,
+            sidebar,
+            detail,
         }
     }
 
@@ -132,52 +211,15 @@ impl App {
         THEME
     }
 
-    /// Lays out [`App::content`]. A notice sits in the middle of the window. A connected remote's
-    /// picture sits at the window's left edge and fills its height, scaling with the window, with
-    /// the screen drawn behind its display area. The rows sit beside it.
+    /// Lays out [`App::content`] with the texts of the top bar and the remote's pictures.
     #[must_use]
     pub fn view(&self) -> Element<'_, Message> {
-        match self.content() {
-            Content::Notice(notice) => container(text(notice).size(TEXT_SIZE)).center(Fill).into(),
-            Content::Remote { picture, rows } => {
-                let picture = responsive(move |slot| {
-                    let placement = picture.placement(slot);
-                    let screen = container(
-                        Space::new()
-                            .width(placement.display.width)
-                            .height(placement.display.height),
-                    )
-                    .style(|_theme: &Theme| {
-                        container::Style::default().background(SCREEN_OFF_COLOR)
-                    });
-                    let screen = container(screen).padding(Padding {
-                        top: placement.display.y,
-                        left: placement.display.x,
-                        ..Padding::ZERO
-                    });
-                    let remote = image(self.pictures.handle(picture, slot, self.scale_factor))
-                        .width(placement.size.width)
-                        .height(placement.size.height);
-                    container(
-                        stack![screen, remote]
-                            .width(placement.size.width)
-                            .height(placement.size.height),
-                    )
-                    .center_y(Fill)
-                    .into()
-                });
-                let rows = column(rows.into_iter().map(|(label, value)| {
-                    row![text(label).size(TEXT_SIZE), text(value).size(TEXT_SIZE)]
-                        .spacing(SPACING)
-                        .into()
-                }))
-                .spacing(SPACING);
-                row![picture, container(rows).center_y(Fill)]
-                    .spacing(PADDING)
-                    .padding(PADDING)
-                    .into()
-            }
-        }
+        layout::window(
+            self.content(),
+            self.texts,
+            &self.pictures,
+            self.scale_factor,
+        )
     }
 
     /// Listens to the watcher and to changes of the window's scale factor for as long as the
@@ -205,31 +247,86 @@ fn rescaled(event: &Event) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::{Detail, DetailRow, DetailSection, SidebarRow, SidebarSection};
     use crate::texts::{ENGLISH, GERMAN};
     use iced::theme::{Base, Mode};
+    use mcharmony_config::{ActivityId, DeviceId, fixtures};
     use mcharmony_protocol::fixtures::{TOUCH_FIRMWARE, touch};
 
-    /// The window starts by saying that no remote is connected.
+    /// Id of `Example TV` in the configuration fixtures.
+    const TV: DeviceId = DeviceId(3_000_001);
+
+    /// Id of `Example Receiver` in the configuration fixtures, the first device in the sidebar.
+    const RECEIVER: DeviceId = DeviceId(3_000_002);
+
+    /// Id of `Watch TV` in the configuration fixtures.
+    const WATCH_TV: ActivityId = ActivityId(1_000_001);
+
+    /// Id of `Listen to Music` in the configuration fixtures.
+    const LISTEN_TO_MUSIC: ActivityId = ActivityId(1_000_002);
+
+    /// Name of the backup file the tests open.
+    const BACKUP_NAME: &str = "Example.mcharmony";
+
+    /// Applies `message` to `app` and drops the task it starts, which a test does not run.
+    fn send(app: &mut App, message: Message) {
+        drop(app.update(message));
+    }
+
+    /// An app in `language` with the configuration fixtures opened as a backup.
+    fn with_backup(language: Language) -> App {
+        let mut app = App::new(language);
+        send(
+            &mut app,
+            Message::BackupOpened(FileOutcome::Done(OpenedBackup {
+                name: BACKUP_NAME.to_owned(),
+                files: fixtures::files(),
+            })),
+        );
+        app
+    }
+
+    /// A detail row of only a name.
+    fn name_row(name: &str) -> DetailRow {
+        DetailRow {
+            label: name.to_owned(),
+            lines: Vec::new(),
+        }
+    }
+
+    /// A detail row of a label and its lines.
+    fn row(label: &str, lines: &[&str]) -> DetailRow {
+        DetailRow {
+            label: label.to_owned(),
+            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+        }
+    }
+
+    /// The window starts by saying that no remote is connected, with no picture, a note in the
+    /// sidebar and nothing to save.
     #[test]
     fn says_that_no_remote_is_connected_at_start() {
         let app = App::new(Language::English);
-        assert_eq!(app.content(), Content::Notice(ENGLISH.no_remote));
+        let content = app.content();
+        assert_eq!(content.status, Status::Notice(ENGLISH.no_remote));
+        assert_eq!(content.picture, None);
+        assert_eq!(content.sidebar, Sidebar::Note(ENGLISH.no_configuration));
+        assert!(!content.can_save);
     }
 
     /// An identified Touch is shown with its picture, its model and its firmware.
     #[test]
     fn shows_picture_model_and_firmware_of_a_plugged_remote() {
         let mut app = App::new(Language::English);
-        app.update(Message::Remote(RemoteState::Identified(touch())));
+        send(&mut app, Message::Remote(RemoteState::Identified(touch())));
+        let content = app.content();
+        assert_eq!(content.picture, Some(Picture::HarmonyTouch));
         assert_eq!(
-            app.content(),
-            Content::Remote {
-                picture: Picture::HarmonyTouch,
-                rows: vec![
-                    (ENGLISH.model_label, touch().model.name()),
-                    (ENGLISH.firmware_label, TOUCH_FIRMWARE),
-                ],
-            }
+            content.status,
+            Status::Remote(vec![
+                (ENGLISH.model_label, touch().model.name()),
+                (ENGLISH.firmware_label, TOUCH_FIRMWARE),
+            ])
         );
     }
 
@@ -237,42 +334,223 @@ mod tests {
     #[test]
     fn says_that_no_remote_is_connected_after_unplugging() {
         let mut app = App::new(Language::German);
-        app.update(Message::Remote(RemoteState::Identified(touch())));
-        app.update(Message::Remote(RemoteState::Absent));
-        assert_eq!(app.content(), Content::Notice(GERMAN.no_remote));
+        send(&mut app, Message::Remote(RemoteState::Identified(touch())));
+        send(&mut app, Message::Remote(RemoteState::Absent));
+        assert_eq!(app.content().status, Status::Notice(GERMAN.no_remote));
     }
 
     /// A remote that did not answer is reported as unreadable.
     #[test]
     fn says_that_a_remote_could_not_be_read() {
         let mut app = App::new(Language::English);
-        app.update(Message::Remote(RemoteState::Unreadable));
-        assert_eq!(app.content(), Content::Notice(ENGLISH.unreadable_remote));
+        send(&mut app, Message::Remote(RemoteState::Unreadable));
+        assert_eq!(
+            app.content().status,
+            Status::Notice(ENGLISH.unreadable_remote)
+        );
     }
 
     /// Without USB access the window says so instead of claiming that a remote is connected.
     #[test]
     fn says_that_usb_devices_cannot_be_accessed() {
         let mut app = App::new(Language::German);
-        app.update(Message::Remote(RemoteState::UsbUnavailable));
-        assert_eq!(app.content(), Content::Notice(GERMAN.usb_unavailable));
+        send(&mut app, Message::Remote(RemoteState::UsbUnavailable));
+        assert_eq!(app.content().status, Status::Notice(GERMAN.usb_unavailable));
     }
 
-    /// The labels of the rows come from the chosen language's table.
+    /// An opened backup lists its devices and activities in the sidebar, selects the first
+    /// device, shows the Touch and can be saved again.
     #[test]
-    fn labels_the_rows_in_the_chosen_language() {
-        let mut app = App::new(Language::German);
-        app.update(Message::Remote(RemoteState::Identified(touch())));
+    fn lists_devices_and_activities_of_an_opened_backup() {
+        let app = with_backup(Language::English);
+        let content = app.content();
         assert_eq!(
-            app.content(),
-            Content::Remote {
-                picture: Picture::HarmonyTouch,
-                rows: vec![
-                    (GERMAN.model_label, touch().model.name()),
-                    (GERMAN.firmware_label, TOUCH_FIRMWARE),
-                ],
-            }
+            content.sidebar,
+            Sidebar::Sections(vec![
+                SidebarSection {
+                    title: ENGLISH.devices_title,
+                    empty_note: ENGLISH.no_devices,
+                    rows: vec![
+                        SidebarRow {
+                            name: "Example Receiver",
+                            selection: Selection::Device(RECEIVER),
+                            is_selected: true,
+                        },
+                        SidebarRow {
+                            name: "Example TV",
+                            selection: Selection::Device(TV),
+                            is_selected: false,
+                        },
+                    ],
+                },
+                SidebarSection {
+                    title: ENGLISH.activities_title,
+                    empty_note: ENGLISH.no_activities,
+                    rows: vec![
+                        SidebarRow {
+                            name: "Watch TV",
+                            selection: Selection::Activity(WATCH_TV),
+                            is_selected: false,
+                        },
+                        SidebarRow {
+                            name: "Listen to Music",
+                            selection: Selection::Activity(LISTEN_TO_MUSIC),
+                            is_selected: false,
+                        },
+                    ],
+                },
+            ])
         );
+        assert_eq!(content.picture, Some(Picture::HarmonyTouch));
+        assert_eq!(content.backup_name, Some(BACKUP_NAME));
+        assert!(content.can_save);
+    }
+
+    /// A device's detail names what it is, lists its commands, and what its own keys do.
+    #[test]
+    fn shows_the_commands_of_a_selected_device() {
+        let mut app = with_backup(Language::English);
+        send(&mut app, Message::Select(Selection::Device(TV)));
+        assert_eq!(
+            app.content().detail,
+            Some(Detail {
+                title: "Example TV",
+                sections: vec![
+                    DetailSection {
+                        title: ENGLISH.device_title,
+                        rows: vec![
+                            row(ENGLISH.manufacturer_label, &["Example"]),
+                            row(ENGLISH.model_label, &["TV-100"]),
+                            row(ENGLISH.kind_label, &["Television"]),
+                        ],
+                        empty_note: None,
+                    },
+                    DetailSection {
+                        title: ENGLISH.commands_title,
+                        rows: ["PowerOn", "PowerOff", "InputHdmi1", "Guide", "ChannelUp"]
+                            .map(name_row)
+                            .into(),
+                        empty_note: Some(ENGLISH.no_commands),
+                    },
+                    DetailSection {
+                        title: ENGLISH.keys_title,
+                        rows: vec![row("ChannelUp", &["Example TV · ChannelUp"])],
+                        empty_note: None,
+                    },
+                ],
+            })
+        );
+    }
+
+    /// An activity's detail lists its devices, and its keys, touch screen buttons in menu order,
+    /// and gestures with every press.
+    #[test]
+    fn shows_the_devices_and_buttons_of_a_selected_activity() {
+        let mut app = with_backup(Language::German);
+        send(&mut app, Message::Select(Selection::Activity(WATCH_TV)));
+        let detail = app.content().detail.expect("a detail");
+        assert_eq!(detail.title, "Watch TV");
+        let titles: Vec<_> = detail
+            .sections
+            .iter()
+            .map(|section| section.title)
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                GERMAN.devices_title,
+                GERMAN.keys_title,
+                GERMAN.screen_title,
+                GERMAN.gestures_title
+            ]
+        );
+        assert_eq!(
+            detail.sections[0].rows,
+            [name_row("Example TV"), name_row("Example Receiver")]
+        );
+        assert_eq!(
+            detail.sections[1].rows,
+            [
+                row("VolumeUp", &["Example Receiver · VolumeUp"]),
+                row(
+                    "Mute",
+                    &[
+                        "Example Receiver · Mute",
+                        "Langer Druck: Example Receiver · VolumeDown"
+                    ]
+                ),
+            ]
+        );
+        assert_eq!(
+            detail.sections[2].rows,
+            [
+                row("Guide", &["Example TV · Guide"]),
+                row("Channel +", &["Example TV · ChannelUp"]),
+                row("Numbers", &["Fernbedienung: Numpad"]),
+            ]
+        );
+        assert_eq!(
+            detail.sections[3].rows,
+            [row(
+                "SwipeUp",
+                &[
+                    "Example TV · ChannelUp",
+                    "Doppelter Druck: Example TV · Guide"
+                ]
+            )]
+        );
+    }
+
+    /// A row that is clicked becomes the selection, and only that row is marked.
+    #[test]
+    fn marks_the_clicked_row() {
+        let mut app = with_backup(Language::English);
+        send(
+            &mut app,
+            Message::Select(Selection::Activity(LISTEN_TO_MUSIC)),
+        );
+        let Sidebar::Sections(sections) = app.content().sidebar else {
+            panic!("the sidebar shows sections");
+        };
+        let selected: Vec<_> = sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .filter(|row| row.is_selected)
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(selected, ["Listen to Music"]);
+    }
+
+    /// A file that cannot be opened, or whose configuration cannot be parsed, is reported and
+    /// leaves the shown configuration as it is.
+    #[test]
+    fn reports_a_backup_that_cannot_be_opened() {
+        let mut app = with_backup(Language::English);
+        send(&mut app, Message::BackupOpened(FileOutcome::Failed));
+        assert_eq!(app.content().problem, Some(ENGLISH.backup_open_failed));
+        send(
+            &mut app,
+            Message::BackupOpened(FileOutcome::Done(OpenedBackup {
+                name: "Empty.mcharmony".to_owned(),
+                files: ConfigurationFiles::default(),
+            })),
+        );
+        let content = app.content();
+        assert_eq!(content.problem, Some(ENGLISH.backup_open_failed));
+        assert_eq!(content.backup_name, Some(BACKUP_NAME));
+    }
+
+    /// A failed save is reported, a cancelled one changes nothing, and a successful one clears
+    /// the report.
+    #[test]
+    fn reports_a_backup_that_cannot_be_saved() {
+        let mut app = with_backup(Language::German);
+        send(&mut app, Message::BackupSaved(FileOutcome::Failed));
+        assert_eq!(app.content().problem, Some(GERMAN.backup_save_failed));
+        send(&mut app, Message::BackupSaved(FileOutcome::Cancelled));
+        assert_eq!(app.content().problem, Some(GERMAN.backup_save_failed));
+        send(&mut app, Message::BackupSaved(FileOutcome::Done(())));
+        assert_eq!(app.content().problem, None);
     }
 
     /// The scale factor starts at its initial value and follows every report of the window.
@@ -280,7 +558,7 @@ mod tests {
     fn follows_the_scale_factor_of_the_window() {
         let mut app = App::new(Language::English);
         assert!((app.scale_factor - INITIAL_SCALE_FACTOR).abs() < f32::EPSILON);
-        app.update(Message::ScaleFactor(2.0));
+        send(&mut app, Message::ScaleFactor(2.0));
         assert!((app.scale_factor - 2.0).abs() < f32::EPSILON);
     }
 
@@ -289,7 +567,7 @@ mod tests {
     fn uses_a_dark_theme_in_every_state() {
         let mut app = App::new(Language::English);
         assert_eq!(App::theme(&app).mode(), Mode::Dark);
-        app.update(Message::Remote(RemoteState::Identified(touch())));
+        send(&mut app, Message::Remote(RemoteState::Identified(touch())));
         assert_eq!(App::theme(&app).mode(), Mode::Dark);
     }
 

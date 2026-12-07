@@ -19,6 +19,9 @@ iced = { version = "0.14.0", features = ["image-without-codecs"] }
 # iced decodes images through this crate. Only the PNG decoder is switched on, because the
 # renders the window shows are PNG files.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+# Native open and save panels. On Linux the default xdg-portal backend talks to the desktop portal
+# over D-Bus, so no GTK headers are needed to build.
+rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.156"
 sys-locale = "0.3.2"

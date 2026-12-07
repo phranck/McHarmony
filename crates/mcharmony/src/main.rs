@@ -2,6 +2,9 @@
 //! the internet. This binary opens its window.
 
 mod app;
+mod backup_file;
+mod content;
+mod layout;
 mod picture;
 mod texts;
 mod watcher;
@@ -9,12 +12,12 @@ mod watcher;
 use app::App;
 use texts::Language;
 
-/// Width of the window at start, in logical pixels. It leaves room for the remote's picture and
-/// the rows beside it.
-const WINDOW_WIDTH: f32 = 560.0;
+/// Width of the window at start, in logical pixels. It leaves room for the sidebar, the remote's
+/// picture and the detail column.
+const WINDOW_WIDTH: f32 = 1100.0;
 
 /// Height of the window at start, in logical pixels. The remote's picture fills it apart from the
-/// padding, so it shows the Touch at about 700 points high.
+/// top bar and the padding, so it shows the Touch at about 650 points high.
 const WINDOW_HEIGHT: f32 = 760.0;
 
 /// Opens the window in the system's language and the dark theme, and runs it until it is closed.
