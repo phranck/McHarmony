@@ -91,10 +91,7 @@ impl<T: Transport> Session<T> {
     /// Returns [`Error::NoAnswer`] when the remote does not answer one of the last two frames,
     /// and [`Error::Transport`] when the transport fails.
     pub(crate) fn connect(transport: T) -> Result<Self, Error> {
-        let mut session = Self {
-            transport,
-            sequence: SequenceCounter::default(),
-        };
+        let mut session = Self::before_handshake(transport);
         session.handshake()?;
         Ok(session)
     }
@@ -558,9 +555,11 @@ mod tests {
 
     /// A long file comes in one burst whose packets the remote numbers past 127, so one of them
     /// starts with `FF` like a command frame, here `FF BE` for the packet numbered 127. The
-    /// session reads it as data, which the failed configuration read on the Touch did not.
+    /// session reads it as data.
     #[test]
     fn reads_a_burst_whose_packet_starts_like_a_command_frame() {
+        /// Data packets in the burst: more than 128, so that the numbers wrap past 127, and more
+        /// than 255, so that the burst's count takes two bytes.
         const PACKETS: usize = 300;
         let content: Vec<u8> = (0..DATA_PACKET_PAYLOAD * PACKETS)
             .map(|index| u8::try_from(index % 251).unwrap())

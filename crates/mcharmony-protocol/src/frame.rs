@@ -668,8 +668,8 @@ mod tests {
     }
 
     /// The data packet numbered 127 of a long burst starts with `FF` like a command frame, and is
-    /// read as data because its length byte carries the remote's flag. The report is the one the
-    /// Touch sent in the failed configuration read.
+    /// read as data because its length byte carries the remote's flag. The report has the header
+    /// and the first payload bytes the Touch sends for that packet in its answer to `index.json`.
     #[test]
     fn reads_the_data_packet_numbered_127() {
         let report = padded(&[0xFF, 0xBE, 0x22, 0x69]);
