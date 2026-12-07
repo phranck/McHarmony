@@ -1,6 +1,6 @@
 [package]
 name = "mcharmony-protocol"
-description = "The USB protocol of the Logitech Harmony Touch: frames, handshake and file reads."
+description = "The USB protocol of the Logitech Harmony Touch: frames, handshake, file reads, hlapi requests and the reverse sync capture."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,7 @@ fixtures = []
 
 [dependencies]
 hidapi.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [lints]

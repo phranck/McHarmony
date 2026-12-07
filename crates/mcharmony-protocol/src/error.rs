@@ -62,6 +62,24 @@ pub enum Error {
         length: usize,
     },
 
+    /// The text the remote offered on `/sys/hlapi` is not `Response,` followed by a JSON object.
+    #[error("the remote's hlapi answer is not `Response,` and a JSON object")]
+    HlapiAnswer,
+
+    /// The remote answered an hlapi request with a status code other than success.
+    #[error("the remote answered an hlapi request with the status code `{code}`")]
+    HlapiStatus {
+        /// The status code the answer carries, empty when it carries none.
+        code: String,
+    },
+
+    /// Content to write does not fit into the one write burst a request may take.
+    #[error("{length} bytes do not fit into one write burst")]
+    RequestTooLong {
+        /// The number of bytes that were to be written.
+        length: usize,
+    },
+
     /// A string parameter contains a NUL byte, which the remote reads as the string's end.
     #[error("a string parameter contains a NUL byte")]
     TextContainsNul,

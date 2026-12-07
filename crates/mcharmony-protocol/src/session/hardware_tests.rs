@@ -95,7 +95,8 @@ fn traces_reading_sysinfo_on_a_real_touch() {
 fn the_burst_answer_decides_how_many_packets_come() {
     let mut session = connect();
     let opened = session
-        .request(
+        .request_within(
+            ANSWER_TIMEOUT,
             Command::Open,
             &[Parameter::Text(SYSINFO_PATH), Parameter::Text(READ_MODE)],
         )

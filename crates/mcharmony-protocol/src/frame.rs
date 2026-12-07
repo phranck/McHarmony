@@ -57,7 +57,7 @@ pub(crate) const COMMAND_OFFSET: usize = 1;
 pub(crate) const SEQUENCE_OFFSET: usize = 2;
 
 /// Byte offset of the parameter count in a frame or answer.
-const PARAMETER_COUNT_OFFSET: usize = 3;
+pub(crate) const PARAMETER_COUNT_OFFSET: usize = 3;
 
 /// Length of a frame header: service, command, sequence and parameter count.
 const HEADER_LENGTH: usize = PARAMETER_COUNT_OFFSET + 1;
@@ -65,8 +65,16 @@ const HEADER_LENGTH: usize = PARAMETER_COUNT_OFFSET + 1;
 /// Length byte of a [`Parameter::Byte`], the number of value bytes that follow it.
 const BYTE_WIDTH: u8 = 1;
 
-/// Length byte of a `Parameter::Word`, the number of value bytes that follow it.
+/// Length byte of a [`Parameter::Short`], the number of value bytes that follow it.
+const SHORT_WIDTH: u8 = 2;
+
+/// Length byte of a [`Parameter::Word`], the number of value bytes that follow it.
 const WORD_WIDTH: u8 = 4;
+
+/// The packet that ends a burst the host writes in Logitech's `postresponse` operation. It is
+/// the byte `0x7E` alone, padded like every report, and takes no sequence number. libconcord
+/// sends the same packet after the data of a configuration write.
+pub(crate) const DONE_PACKET: u8 = 0x7E;
 
 /// Largest number of bytes a numeric parameter may hold, so that it fits a `u32`.
 const MAX_NUMBER_WIDTH: usize = WORD_WIDTH as usize;
@@ -92,6 +100,11 @@ pub enum Command {
     /// `0x01`, opens a file. Parameters: the path, the mode `R` or `W`, and for `W` the size. The
     /// answer carries the handle and the file size.
     Open = 0x01,
+    /// `0x03`, announces a burst of data packets the host writes to an open file. Parameters: the
+    /// handle and the number of packets in the burst, counted as one plus the data packets, and
+    /// one more when a [`DONE_PACKET`] ends the burst. The remote answers once the burst is
+    /// complete.
+    WriteBurst = 0x03,
     /// `0x04`, lets the remote send a burst of data packets of an open file. Parameters: the
     /// handle and the number of packets announced. The answer repeats the handle and names how
     /// many packets the remote sends, counted as one plus the data packets.
@@ -116,10 +129,13 @@ pub(crate) enum Parameter<'a> {
     /// A one-byte number, encoded as the length byte [`BYTE_WIDTH`] followed by the value, so the
     /// handle 5 becomes `01 05`.
     Byte(u8),
+    /// A two-byte number, encoded as the length byte [`SHORT_WIDTH`] followed by the value in
+    /// big-endian order, so 501 becomes `02 01 F5`. The packet count of a burst that may hold
+    /// more than 254 packets takes this form.
+    Short(u16),
     /// A four-byte number, encoded as the length byte [`WORD_WIDTH`] followed by the value in
-    /// big-endian order, so the size 300 becomes `04 00 00 01 2C`. The host's frames carry one
-    /// only when they write, so outside the tests only the fake remote's answers use it.
-    #[cfg(test)]
+    /// big-endian order, so the size 300 becomes `04 00 00 01 2C`. An open for writing carries
+    /// the file size in this form.
     Word(u32),
     /// A string, encoded as [`TEXT_MARKER`], the text, and [`TEXT_TERMINATOR`]. The text must not
     /// contain a NUL itself.
@@ -139,7 +155,10 @@ impl Parameter<'_> {
                 frame.push(BYTE_WIDTH);
                 frame.push(value);
             }
-            #[cfg(test)]
+            Self::Short(value) => {
+                frame.push(SHORT_WIDTH);
+                frame.extend_from_slice(&value.to_be_bytes());
+            }
             Self::Word(value) => {
                 frame.push(WORD_WIDTH);
                 frame.extend_from_slice(&value.to_be_bytes());
@@ -180,14 +199,28 @@ pub(crate) fn encode_command(
     sequence: u8,
     parameters: &[Parameter<'_>],
 ) -> Result<Vec<u8>, Error> {
-    let mut frame = vec![
-        SERVICE,
-        command.byte(),
-        sequence,
-        u8::try_from(parameters.len()).map_err(|_| Error::FrameTooLong {
-            length: parameters.len(),
-        })?,
-    ];
+    let count = u8::try_from(parameters.len()).map_err(|_| Error::FrameTooLong {
+        length: parameters.len(),
+    })?;
+    encode_command_declaring(command, sequence, count, parameters)
+}
+
+/// Encodes a frame like [`encode_command`], but writes `declared` as the parameter count,
+/// whatever number of `parameters` follows.
+///
+/// The open for writing that the Touch answered declares two parameters and carries three, see
+/// `session::OPEN_FOR_WRITE_DECLARED_PARAMETERS`.
+///
+/// # Errors
+///
+/// As [`encode_command`].
+pub(crate) fn encode_command_declaring(
+    command: Command,
+    sequence: u8,
+    declared: u8,
+    parameters: &[Parameter<'_>],
+) -> Result<Vec<u8>, Error> {
+    let mut frame = vec![SERVICE, command.byte(), sequence, declared];
     for parameter in parameters {
         parameter.encode_into(&mut frame)?;
     }
@@ -197,6 +230,31 @@ pub(crate) fn encode_command(
         });
     }
     Ok(frame)
+}
+
+/// Encodes a data packet the host writes as `<sequence> <length> <payload...>`.
+///
+/// The host takes `sequence` from its own counter, as for a command frame, and leaves the top
+/// bits of both header bytes clear. The packet is returned without padding, and the transport
+/// pads it to [`REPORT_SIZE`] with zeros.
+///
+/// # Errors
+///
+/// Returns [`Error::FrameTooLong`] when `payload` is longer than [`DATA_PACKET_PAYLOAD`].
+pub(crate) fn encode_data_packet(sequence: u8, payload: &[u8]) -> Result<Vec<u8>, Error> {
+    if payload.len() > DATA_PACKET_PAYLOAD {
+        return Err(Error::FrameTooLong {
+            length: DATA_PACKET_HEADER + payload.len(),
+        });
+    }
+    let length = u8::try_from(payload.len()).map_err(|_| Error::FrameTooLong {
+        length: DATA_PACKET_HEADER + payload.len(),
+    })?;
+    let mut packet = Vec::with_capacity(DATA_PACKET_HEADER + payload.len());
+    packet.push(sequence);
+    packet.push(length);
+    packet.extend_from_slice(payload);
+    Ok(packet)
 }
 
 /// Decodes the parameters of a frame or answer that starts with the [`HEADER_LENGTH`] header.
@@ -308,6 +366,16 @@ impl Answer {
     /// [`Error::UnexpectedAnswer`] when the report is shorter than a frame header, does not start
     /// with the service byte, names another command, or carries another sequence number.
     pub(crate) fn parse(report: &[u8], command: Command, sequence: u8) -> Result<Self, Error> {
+        Self::check(report, command, Some(sequence))
+    }
+
+    /// Checks that `report` answers `command`, and when `sequence` is given, that it carries
+    /// that sequence number with [`REMOTE_FLAG`] set.
+    ///
+    /// # Errors
+    ///
+    /// As [`Answer::parse`].
+    fn check(report: &[u8], command: Command, sequence: Option<u8>) -> Result<Self, Error> {
         let unexpected = || Error::UnexpectedAnswer {
             command,
             report: header(report),
@@ -327,12 +395,24 @@ impl Answer {
                 _ => Err(unexpected()),
             };
         }
-        if report[SEQUENCE_OFFSET] != sequence | REMOTE_FLAG {
+        if sequence.is_some_and(|sequence| report[SEQUENCE_OFFSET] != sequence | REMOTE_FLAG) {
             return Err(unexpected());
         }
         Ok(Self {
             report: report.to_vec(),
         })
+    }
+
+    /// Checks that `report` answers `command`, whatever sequence number it carries.
+    ///
+    /// The answer to a [`Command::WriteBurst`] is read this way, because which sequence number
+    /// the Touch puts into it has not been measured.
+    ///
+    /// # Errors
+    ///
+    /// As [`Answer::parse`], except that the sequence number is not checked.
+    pub(crate) fn parse_any_sequence(report: &[u8], command: Command) -> Result<Self, Error> {
+        Self::check(report, command, None)
     }
 
     /// Decodes the answer's parameters as numbers.
@@ -574,6 +654,55 @@ mod tests {
         assert!(matches!(
             DataPacket::parse(&report),
             Err(Error::UnexpectedAnswer { .. })
+        ));
+    }
+
+    /// A two-byte number encodes as `02` and the value in big-endian order, as the packet count
+    /// of Logitech's `postresponse` write burst.
+    #[test]
+    fn encodes_a_two_byte_number_in_big_endian_order() {
+        let frame = encode_command(Command::WriteBurst, 4, &[Parameter::Short(501)]).unwrap();
+        assert_eq!(&frame[HEADER_LENGTH..], [0x02, 0x01, 0xF5]);
+    }
+
+    /// A data packet the host writes carries the sequence number, the payload length and the
+    /// payload, without the top bits the remote sets, as the measured `/sys/hlapi` write.
+    #[test]
+    fn encodes_a_host_data_packet() {
+        assert_eq!(
+            encode_data_packet(6, b"abc").unwrap(),
+            [0x06, 0x03, b'a', b'b', b'c']
+        );
+    }
+
+    /// A payload longer than a data packet holds is refused rather than cut.
+    #[test]
+    fn refuses_a_data_packet_payload_longer_than_a_packet() {
+        let payload = [0; DATA_PACKET_PAYLOAD + 1];
+        assert!(matches!(
+            encode_data_packet(6, &payload),
+            Err(Error::FrameTooLong { .. })
+        ));
+    }
+
+    /// The answer to a write burst is taken whatever its sequence number, because which number
+    /// the Touch puts there has not been measured.
+    #[test]
+    fn takes_a_write_burst_answer_with_any_sequence_number() {
+        let report = padded(&[0xFF, 0x03, 0x8B, 0x00]);
+        assert!(Answer::parse_any_sequence(&report, Command::WriteBurst).is_ok());
+    }
+
+    /// A refused write burst is still reported as refused.
+    #[test]
+    fn reports_a_refused_write_burst() {
+        let report = padded(&[0xFF, 0x03, 0xFF, 0x01, 0x01, 0x04]);
+        assert!(matches!(
+            Answer::parse_any_sequence(&report, Command::WriteBurst),
+            Err(Error::Refused {
+                command: Command::WriteBurst,
+                code: RefusalCode::InvalidHandle,
+            })
         ));
     }
 }
