@@ -32,7 +32,7 @@ pub struct Content<'a> {
     /// The picture in the middle of the window, or `None` while there is neither a remote nor a
     /// configuration.
     pub picture: Option<Picture>,
-    /// The state of the remote at the bottom of the sidebar.
+    /// The state of the remote on the right of the header.
     pub status: Status<'a>,
     /// The sidebar's sections, or the note that stands in for them.
     pub sidebar: Sidebar<'a>,
@@ -40,7 +40,7 @@ pub struct Content<'a> {
     pub detail: Option<Detail<'a>>,
 }
 
-/// The state of the remote at the bottom of the sidebar.
+/// The state of the remote on the right of the header.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Status<'a> {
     /// A sentence, such as that no remote is connected.

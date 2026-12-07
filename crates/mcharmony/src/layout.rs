@@ -1,11 +1,13 @@
 //! Lays out a [`Content`] as widgets. Nothing here decides what is shown, only where.
 //!
-//! The window has a top bar with the backup buttons, and below it three columns: the sidebar
-//! with the devices and activities and the remote's state at its bottom, the picture of the
-//! remote in the middle, and the detail of the selection on the right.
+//! The window has a header with the backup buttons on the left and the remote's state on the
+//! right, and below it three columns: the sidebar with the devices and activities, the picture of
+//! the remote in the middle, and the detail of the selection on the right. The areas are set
+//! apart by their background and the space between them, without lines.
 
+use iced::border::{self, Border};
 use iced::widget::{
-    Space, button, column, container, image, responsive, row, rule, scrollable, stack, text,
+    Space, button, column, container, image, responsive, row, scrollable, stack, text,
 };
 use iced::{Color, Element, Fill, Font, Padding, Theme, font};
 
@@ -34,9 +36,12 @@ const SIDEBAR_WIDTH: f32 = 240.0;
 /// Width of the detail column in logical pixels.
 const DETAIL_WIDTH: f32 = 380.0;
 
-/// Width of the lines between the top bar and the columns and between two columns, in logical
-/// pixels.
-const LINE_WIDTH: f32 = 1.0;
+/// Corner radius of every control, such as a button or a sidebar row, in logical pixels.
+const CONTROL_RADIUS: f32 = 8.0;
+
+/// How much darker the header is than the window's background, as the share of brightness it
+/// loses: `0.0` keeps the background's color, `1.0` makes it black.
+const HEADER_DARKENING: f32 = 0.25;
 
 /// Padding inside a sidebar row, in logical pixels, so that the highlight of a selected row
 /// leaves room around its name.
@@ -69,42 +74,41 @@ pub fn window<'a>(
         detail: detail_content,
     } = content;
     let columns = row![
-        container(sidebar(sidebar_content, status))
+        container(sidebar(sidebar_content))
             .width(SIDEBAR_WIDTH)
             .height(Fill),
-        rule::vertical(LINE_WIDTH),
         container(stage(picture, pictures, scale_factor))
             .width(Fill)
             .height(Fill)
             .padding(PADDING),
-        rule::vertical(LINE_WIDTH),
         container(detail(detail_content))
             .width(DETAIL_WIDTH)
             .height(Fill),
     ];
     column![
-        top_bar(texts, can_save, backup_name, problem),
-        rule::horizontal(LINE_WIDTH),
-        columns,
+        header(texts, can_save, backup_name, problem, status),
+        columns
     ]
     .into()
 }
 
-/// The top bar: the buttons that open and save a backup, the name of the opened backup, and
-/// why the last opening or saving failed.
-fn top_bar<'a>(
+/// The header, on a background darker than the window's: on the left the buttons that open and
+/// save a backup, the name of the opened backup and why the last opening or saving failed, on
+/// the right the remote's state.
+fn header<'a>(
     texts: &'a Texts,
     can_save: bool,
     backup_name: Option<&'a str>,
     problem: Option<&'a str>,
+    status: Status<'a>,
 ) -> Element<'a, Message> {
     let mut bar = row![
         button(text(texts.open_backup).size(TEXT_SIZE))
             .on_press(Message::OpenBackup)
-            .style(button::secondary),
+            .style(rounded(button::secondary)),
         button(text(texts.save_backup).size(TEXT_SIZE))
             .on_press_maybe(can_save.then_some(Message::SaveBackup))
-            .style(button::secondary),
+            .style(rounded(button::secondary)),
     ]
     .spacing(SPACING)
     .align_y(iced::Center);
@@ -122,24 +126,34 @@ fn top_bar<'a>(
     if let Some(problem) = problem {
         bar = bar.push(text(problem).size(TEXT_SIZE).style(text::danger));
     }
-    container(bar.spacing(PADDING)).padding(SPACING).into()
+    let bar = bar
+        .push(Space::new().width(Fill))
+        .push(remote_status(status))
+        .spacing(PADDING)
+        .align_y(iced::Center);
+    container(bar)
+        .padding(Padding::from([SPACING, PADDING]))
+        .width(Fill)
+        .style(|theme: &Theme| {
+            container::Style::default().background(darker(
+                theme.extended_palette().background.base.color,
+                HEADER_DARKENING,
+            ))
+        })
+        .into()
 }
 
-/// The sidebar: the sections of devices and activities, or the note in their place, and the
-/// remote's state at the bottom.
-fn sidebar<'a>(sidebar: Sidebar<'a>, status: Status<'a>) -> Element<'a, Message> {
-    let body: Element<'a, Message> = match sidebar {
+/// The sidebar: the sections of devices and activities, or the note in their place.
+fn sidebar(sidebar: Sidebar<'_>) -> Element<'_, Message> {
+    let body: Element<'_, Message> = match sidebar {
         Sidebar::Note(note) => dimmed(note),
         Sidebar::Sections(sections) => column(sections.into_iter().map(sidebar_section))
             .spacing(PADDING)
             .into(),
     };
-    column![
-        scrollable(container(body).padding(PADDING).width(Fill)).height(Fill),
-        rule::horizontal(LINE_WIDTH),
-        container(remote_status(status)).padding(PADDING),
-    ]
-    .into()
+    scrollable(container(body).padding(PADDING).width(Fill))
+        .height(Fill)
+        .into()
 }
 
 /// One sidebar section: its title, then its rows or its note.
@@ -163,17 +177,17 @@ fn sidebar_row(row: SidebarRow<'_>) -> Element<'_, Message> {
     };
     button(text(row.name).size(TEXT_SIZE))
         .on_press(Message::Select(row.selection))
-        .style(style)
+        .style(rounded(style))
         .padding(ROW_PADDING)
         .width(Fill)
         .into()
 }
 
-/// The remote's state: a sentence, or rows of a label and a value.
+/// The remote's state in one line: a sentence, or pairs of a label and a value side by side.
 fn remote_status(status: Status<'_>) -> Element<'_, Message> {
     match status {
         Status::Notice(notice) => dimmed(notice),
-        Status::Remote(rows) => column(rows.into_iter().map(|(label, value)| {
+        Status::Remote(rows) => row(rows.into_iter().map(|(label, value)| {
             row![
                 text(label).size(TEXT_SIZE).style(text::secondary),
                 text(value).size(TEXT_SIZE),
@@ -181,7 +195,7 @@ fn remote_status(status: Status<'_>) -> Element<'_, Message> {
             .spacing(SPACING)
             .into()
         }))
-        .spacing(SPACING)
+        .spacing(PADDING)
         .into(),
     }
 }
@@ -274,4 +288,32 @@ fn section_title(title: &str) -> Element<'_, Message> {
 /// A dimmed sentence, such as the note of an empty section.
 fn dimmed(note: &str) -> Element<'_, Message> {
     text(note).size(TEXT_SIZE).style(text::secondary).into()
+}
+
+/// Gives the buttons of `style` the rounded corners of every control.
+fn rounded(
+    style: fn(&Theme, button::Status) -> button::Style,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let base = style(theme, status);
+        button::Style {
+            border: Border {
+                radius: border::radius(CONTROL_RADIUS),
+                ..base.border
+            },
+            ..base
+        }
+    }
+}
+
+/// Returns `color` darkened by `share`, the share of its brightness it loses, keeping its
+/// opacity.
+fn darker(color: Color, share: f32) -> Color {
+    let kept = 1.0 - share;
+    Color {
+        r: color.r * kept,
+        g: color.g * kept,
+        b: color.b * kept,
+        ..color
+    }
 }
