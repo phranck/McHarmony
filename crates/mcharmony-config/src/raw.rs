@@ -29,16 +29,16 @@ pub struct DeviceEntry {
 /// The `Device` object of a device.
 #[derive(Deserialize)]
 pub struct RawDevice {
-    /// `Id-`.
+    /// The device's id, `Id-`, by which activities, maps and actions refer to it.
     #[serde(rename = "Id-")]
     pub id: u64,
-    /// `Name`.
+    /// The name the remote shows for the device, `Name`.
     #[serde(rename = "Name")]
     pub name: String,
-    /// `Manufacturer`.
+    /// The company that makes the device, `Manufacturer`.
     #[serde(rename = "Manufacturer")]
     pub manufacturer: String,
-    /// `Model`.
+    /// The device's model name as its maker gives it, `Model`.
     #[serde(rename = "Model")]
     pub model: String,
     /// `DeviceTypeDisplayName`, such as `Television`.
@@ -52,7 +52,7 @@ pub struct RawDevice {
 /// One command of a device.
 #[derive(Deserialize)]
 pub struct RawCommand {
-    /// `Name`.
+    /// The command's name, `Name`, which the remote shows and an action names to send it.
     #[serde(rename = "Name")]
     pub name: String,
 }
@@ -68,10 +68,10 @@ pub struct ActivityList {
 /// One activity of `ActivityList.json`.
 #[derive(Deserialize)]
 pub struct RawActivity {
-    /// `Id-`.
+    /// The activity's id, `Id-`, by which its button map refers to it.
     #[serde(rename = "Id-")]
     pub id: u64,
-    /// `Name`.
+    /// The name the remote shows for the activity, `Name`.
     #[serde(rename = "Name")]
     pub name: String,
     /// `ActivityOrder`, the place in the remote's list of activities.
@@ -107,19 +107,20 @@ pub struct MapList {
 pub enum RawButtonMap {
     /// The map of an activity.
     ActivityButtonMap {
-        /// `ActivityId-`.
+        /// The activity the map belongs to, its `ActivityId-`.
         #[serde(rename = "ActivityId-")]
         activity: u64,
-        /// `Buttons`.
+        /// What each key, touch screen button and gesture does during the activity, `Buttons`.
         #[serde(rename = "Buttons")]
         buttons: Vec<RawButton>,
     },
     /// The map of a device.
     DeviceButtonMap {
-        /// `DeviceId-`.
+        /// The device the map belongs to, its `DeviceId-`.
         #[serde(rename = "DeviceId-")]
         device: u64,
-        /// `Buttons`.
+        /// What each key, touch screen button and gesture does while the device is shown on its
+        /// own, `Buttons`.
         #[serde(rename = "Buttons")]
         buttons: Vec<RawButton>,
     },
@@ -189,10 +190,10 @@ pub struct RawMenuItem {
 pub enum RawAction {
     /// Sends a command of a device.
     ButtonCommandAction {
-        /// `DeviceId-`.
+        /// The device that receives the command, its `DeviceId-`.
         #[serde(rename = "DeviceId-")]
         device: u64,
-        /// `CommandName`.
+        /// The name of the command sent, one of the device's commands, `CommandName`.
         #[serde(rename = "CommandName")]
         command: String,
     },
