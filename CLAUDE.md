@@ -36,7 +36,7 @@ On Linux, `hidapi` builds its libusb backend and needs the libusb headers, which
 
 ## Rules for a real remote
 
-A Harmony Touch is somebody's daily remote, so the code and every test run on hardware follow these rules.
+A Harmony Touch is somebody's daily remote, so the code and every test run on hardware follow these rules. These rules govern what an agent or a test sends to a real Touch; what the app does while its owner runs it is the owner's choice. The app runs the same flag sequence as `read_configuration` once each time a Touch is plugged in, and once at start when one is already connected.
 
 - Allowed without asking the owner: the handshake, file reads and read-only hlapi requests.
 - Only with the owner's OK for that run: a reverse or full sync, which includes every run of `mcharmony-capture`, any configuration write, `configChanged`, a language change, and every run of `mcharmony-read-config`.
