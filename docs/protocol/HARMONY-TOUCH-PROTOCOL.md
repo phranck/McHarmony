@@ -6,7 +6,7 @@ The protocol family is the one the open source project [concordance](https://git
 
 ## The device
 
-The Touch shows up as a USB HID device with vendor id `0x046D` and product id `0xC12B`. Its only interface sits on the vendor usage page `0xFF00`. Input and output reports are 64 bytes long and carry no report id. On macOS an app opens the device without a driver and without administrator rights.
+The Touch shows up as a USB HID device with vendor id `0x046D` and product id `0xC12B`. Its only interface sits on the vendor usage page `0xFF00`. Input and output reports are 64 bytes long and carry no report id. On macOS an app opens the device without a driver and without administrator rights. On Linux the kernel binds no HID driver to Logitech's Harmony product ids `0xC110` to `0xC14F`, so the Touch gets no hidraw node. An app reaches it through libusb on its USB device node instead, which a normal user may open only when a udev rule allows it. The README holds that rule.
 
 Inside, the remote runs an ARM Linux with a Lua user interface. Its configuration lives in JSON files. A file read over USB does not reach them, but a request on the hlapi channel does, as "Reading the configuration" below describes. The remote identifies itself as skin 99 and architecture 17 in its system info.
 
@@ -844,4 +844,4 @@ The resources behind `content://`, `harmony://`, `/CommandList` and `/Context` t
 
 It is not known how the firmware takes a `get` answered without a resource.
 
-Access on Linux has not been tried. The remote should appear as a hidraw device there, which a normal user can open only when a udev rule allows it.
+Access on Linux through libusb has not been tried with a Touch.
