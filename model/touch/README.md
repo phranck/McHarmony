@@ -27,6 +27,14 @@ It prints the measured body size, how much of each key its outline covers, and w
 
 Given a straight front photo of the Touch as a third argument, whose edges touch the body on all four sides, `verify.py` also compares the render with it. It prints how far the silhouettes agree and, for every key, how far its outline lies shifted against the key's rim in the photo, and it fails when one key or all keys together are shifted too far. The overlay then shows the render half transparent over the photo.
 
+## README hero image
+
+`hero.py` writes `docs/images/hero.png`, the image at the top of the repository's README. It lays the @5x base render on its side on a dark background and cuts rounded corners into the file. Run it after `export.sh` whenever the base render changes:
+
+```bash
+blender --background --factory-startup --python hero.py -- renders/base@5x.png ../../docs/images/hero.png
+```
+
 ## Sources
 
 `layout.py` is the only place that holds dimensions, positions and materials. The body measures 56 × 186.5 mm, the size Logitech gives. Its outline, the key positions and the label positions come from a straight front view of the Touch, and the display window of 36 × 49 mm was measured on the remote. `glyphs.py` holds the stroke font and the icons printed on the keys, and `shapes.py` the plane outlines both are built from.
