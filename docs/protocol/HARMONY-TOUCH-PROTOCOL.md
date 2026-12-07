@@ -1,6 +1,6 @@
 # Harmony Touch USB protocol
 
-This document describes how a desktop computer talks to a Logitech Harmony Touch over USB. The frames, the handshake, reading files and writing the `getprovisioninfo` request were tested on a Touch with firmware 4.15.330. The reverse sync was run on that Touch once, and its result is described below. The rest of the sync flow is read from the scripts of Logitech's Harmony Desktop app.
+This document describes how a desktop computer talks to a Logitech Harmony Touch over USB. The frames, the handshake, reading files and writing the `getprovisioninfo` request were tested on a Touch with firmware 4.15.330. The reverse sync was run on that Touch twice, and what it showed is described below. The rest of the sync flow is read from the scripts of Logitech's Harmony Desktop app.
 
 The protocol family is the one the open source project [concordance](https://github.com/jaymzh/concordance) calls "MH". The Touch speaks it with additions that Logitech's own desktop app uses for its cloud sync.
 
@@ -110,7 +110,7 @@ FF 03 04 02 01 01 01 02
 FF 07 06 01 01 01
 ```
 
-The second form, with the two-byte count and the done packet, comes from the scripts only and has not been sent to a Touch. Which sequence number the answer to a burst carries is not settled, so McHarmony does not check it. Files other than `/sys/hlapi` have not been written to the Touch.
+The Touch has taken the second form as well, for the two posted writes of a reverse sync described below: it answered each burst, and the reads that followed returned the answers. The frames of these bursts were not recorded. Which sequence number the answer to a burst carries is not settled, so McHarmony does not check it. Files other than `/sys/hlapi` have not been written to the Touch.
 
 ## The hlapi channel
 
@@ -167,12 +167,19 @@ According to the same scripts, a reverse sync runs in these steps.
 4. A poll with requests is answered in two writes, each counted with a done packet. The first is `Content-Length: <n>`, where `n` is the length of the URL-encoded answers in bytes. The second is `vnd.logitech.proxy/vnd.logitech.response?write&sessionId=<guid>&responses=<answers>` with the guid of the poll.
 5. The sync ends after the answers to a poll that held `proxy://Finished` or `proxy://Abort` are written.
 
-In the scripts an hlapi write holds only the values of the request's properties, without their names, so the `Content-Length` announcement is a request of its own. Neither the announcement nor the answers have been written to a Touch yet.
+In the scripts an hlapi write holds only the values of the request's properties, without their names, so the `Content-Length` announcement is a request of its own.
 
-On the Touch, steps 1 and 2 were measured. It answered `syncRemoteChanges` with `errorCode` 200 and `result` `null`. A poll answer carries the request list in `result` as a JSON text, not as an object, so the text is parsed a second time. The answer also names the request in `mime`, writes every `/` as `\/`, and the Touch sent `proxy://Finished` with the verb `POST`. This is the poll answer the Touch sent, exactly as it arrived.
+On the Touch, all five steps were measured, with `proxy://Finished` as the only request. It answered `syncRemoteChanges` with `errorCode` 200 and `result` `null`. A poll answer carries the request list in `result` as a JSON text, not as an object, so the text is parsed a second time. The answer also names the request in `mime`, writes every `/` as `\/`, and the Touch sent `proxy://Finished` with the verb `POST`. This is the poll answer the Touch sent, exactly as it arrived.
 
 ```text
 Response,{"errorMessage":"OK","mime":"vnd.logitech.proxy\/vnd.logitech.request?read","result":"{\"requests\":[{\"verb\":\"POST\",\"uri\":\"proxy:\\\/\\\/Finished\"}]}","errorCode":"200"}
+```
+
+The Touch answered the `Content-Length` announcement and the written answers as follows, exactly as it arrived. The first answer carries `errorCode` as a number, not as a text, and has no `errorMessage` or `mime`, so McHarmony accepts the success code in both forms.
+
+```text
+Response,{"result":null,"errorCode":200}
+Response,{"errorMessage":"OK","mime":"vnd.logitech.proxy\/vnd.logitech.response?write","result":null,"errorCode":"200"}
 ```
 
 In the scripts, a request carries `uri`, `verb` and, for a `put`, its resource as URL-encoded JSON with `+` for spaces. A request for a resource has not been seen on the Touch yet.
@@ -209,7 +216,7 @@ The capture stops when the remote sends `proxy://Finished` or `proxy://Abort`, a
 
 The JSON format of the resources behind `content://`, `harmony://`, `/CommandList` and `/Context` is not known yet. They are the configuration itself: devices, activities, commands and button assignments.
 
-One reverse sync ran on the Touch with firmware 4.15.330 on 2026-12-07. Each of its 20 polls held `proxy://Finished` only, and the run wrote no answer back. Afterwards the Touch answered the handshake and `/sys/sysinfo` as before. Whether the Touch asks for resources once `proxy://Finished` is answered, and whether a reverse sync hands over the whole configuration or only what changed on the remote, is open. A second run that answers `proxy://Finished` is the next step. If it brings no resources, a full sync of Logitech's desktop app recorded on the USB line, or the configuration files in a backup of the remote, are the next sources.
+The reverse syncs run so far did not reveal them. Two reverse syncs ran on the Touch with firmware 4.15.330 on 2026-12-07. In the first, each of 20 polls held `proxy://Finished` only, and the run wrote no answer back. In the second, the first poll held `proxy://Finished` only, the answer to it was written, and the sync ended after four hlapi exchanges. Neither run brought a request for a resource. After each run the Touch answered the handshake and `/sys/sysinfo` as before, and after the first its owner saw at the device that it shows its activities and works as before. Whether a reverse sync sends resources after changes made on the remote itself was not tried. The next sources for the formats are a full sync of Logitech's desktop app recorded on the USB line, or the configuration files in a backup of the remote.
 
 It is not known how the firmware takes a `get` answered without a resource.
 
