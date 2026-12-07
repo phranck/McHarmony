@@ -42,8 +42,9 @@ const DATA_SEQUENCE_OFFSET: usize = 0;
 /// Byte offset of the length byte in a data packet.
 const DATA_LENGTH_OFFSET: usize = 1;
 
-/// Largest number of data packets one read burst brings. libconcord never announces more, and
-/// the Touch has not been seen to send more.
+/// Most data packets the host announces in one read burst, as libconcord does. The count in the
+/// remote's answer decides how many data packets are read, and the Touch answers with the count
+/// of the whole rest of the file, such as 128 or 1617 data packets in Freebeam's log.
 pub(crate) const MAX_BURST_PACKETS: usize = 50;
 
 /// What the packet count of a read burst and of its answer adds to the number of data packets.
