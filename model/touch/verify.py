@@ -1,0 +1,428 @@
+"""Measure the renders, check the outline JSON against them and compare both with a front photo.
+
+Usage:
+    blender --background --factory-startup --python verify.py -- <renders directory> <overlay png> [<front photo>]
+
+Prints the measured body size, the coverage of every outline, overlaps
+between outlines, and the key ids missing from or added to the layout. Checks
+that every image exists in every scale at the size its rectangle gives, that
+no key layer is cut off at the edge of its rectangle, and that the renders
+stay within their size budget. Writes the @2x base render with every outline
+drawn on it.
+
+With a front photo, a straight top view of the real Touch whose image edges
+touch the body on all four sides, it also measures how well the render's
+silhouette and every key outline match the photo, and writes the overlay over
+the photo instead.
+
+Exits with status 1 when a check fails.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import images  # noqa: E402
+import layout  # noqa: E402
+import outline  # noqa: E402
+
+#: The scale the checks run on.
+CHECK_SCALE = 2
+#: Share of a key's rendered alpha that its outline must cover.
+REQUIRED_COVERAGE = 0.99
+#: Alpha from which a render pixel counts as part of the body.
+OPAQUE = 0.5
+#: Allowed deviation of the measured body size from the official size, as a fraction.
+SIZE_TOLERANCE = 0.01
+#: Overlay colors: the background behind the transparent render, and the outline lines.
+OVERLAY_BACKGROUND = (0.12, 0.12, 0.13)
+OVERLAY_LINE = (0.2, 0.85, 1.0)
+#: Opacity of the render over the photo in the overlay.
+OVERLAY_RENDER_OPACITY = 0.5
+#: Line points drawn per pixel of an outline edge, so a line has no gaps.
+LINE_STEPS_PER_PIXEL = 2
+#: The folders of the key layers inside the renders directory.
+LAYER_STATES = ("lit", "pressed")
+#: Largest size of the renders directory in bytes, 35 MiB, because the app embeds the renders.
+RENDERS_BUDGET = 35 * 1024 * 1024
+#: Photo pixels darker than this mean brightness belong to the body; the background is white.
+PHOTO_BODY_BELOW = 0.9
+#: Smallest share of the silhouettes of render and photo that must agree (intersection over union).
+REQUIRED_SILHOUETTE_MATCH = 0.97
+#: Fall of mean brightness per photo pixel from which a key's rim counts as found, where the key meets the darker
+#: face.
+PHOTO_EDGE_STRENGTH = 0.05
+#: Spacing of the samples along an outline, in millimeters.
+SAMPLE_SPACING_MM = 0.25
+#: A sample closer than this to another key's outline lies on an edge two keys share, in millimeters. Two outlines
+#: that share an edge lie within the tracing tolerance of each other, a quarter @2x pixel, while the narrowest gap
+#: between two separate keys, OK and the four way pad, keeps their outlines about 0.25 mm apart.
+SHARED_EDGE_DISTANCE_MM = 0.12
+#: Farthest distance searched for a key's rim along an outline's normal, on either side, in millimeters. It stays
+#: below the distance from a key's edge to its label, whose own edges would otherwise be taken for the rim.
+EDGE_SEARCH_MM = 1.2
+#: Step of that search, in millimeters, below half a photo pixel.
+EDGE_SEARCH_STEP_MM = 0.04
+#: Largest allowed shift between one key outline and its key in the photo, in millimeters: two @1x pixels.
+#: The photo is a product shot: the raised keys at the top end show part of their lower walls, which moves their rims
+#: down by up to half a millimeter, and single keys sit up to 0.3 mm off the places that the symmetric model
+#: gives them. Most keys misplaced by a millimeter exceed it, and REQUIRED_LAYOUT_SHIFT_MM catches the rest.
+REQUIRED_KEY_SHIFT_MM = 2 / 3
+#: Largest allowed shift of all key outlines together against the photo, in millimeters, one @1x pixel. It catches a
+#: misplacement of the whole layout, which single keys could hide within their own limit.
+REQUIRED_LAYOUT_SHIFT_MM = 1 / 3
+
+
+def arguments():
+    """Return the renders directory, the overlay path and the photo path or None."""
+    args = sys.argv[sys.argv.index("--") + 1 :]
+    return Path(args[0]), Path(args[1]), Path(args[2]) if len(args) > 2 else None
+
+
+def canvas_size(document):
+    """Return the @1x canvas size as (width, height)."""
+    return document["imageSize"]["width"], document["imageSize"]["height"]
+
+
+def check_images(renders, document):
+    """Return the problems with the image files, empty when every file is right.
+
+    Every image must exist in every scale of the document. The base image has
+    the canvas size, every layer the size of its rectangle, both times the
+    scale. A layer must be transparent along its whole border, because a key
+    that reaches the border of its rectangle is cut off there.
+    """
+    problems = []
+    width, height = canvas_size(document)
+    for scale in document["scales"]:
+        path = renders / images.scaled_name("base", scale)
+        if not path.exists() or images.png_size(path) != (width * scale, height * scale):
+            problems.append(f"size of {path.name}")
+    for button in document["buttons"]:
+        rect = button["layer"]
+        if rect["x"] < 0 or rect["y"] < 0 or rect["x"] + rect["width"] > width or rect["y"] + rect["height"] > height:
+            problems.append(f"layer rectangle of {button['id']}")
+        for state in LAYER_STATES:
+            for scale in document["scales"]:
+                path = renders / state / images.scaled_name(button["id"], scale)
+                if not path.exists() or images.png_size(path) != (rect["width"] * scale, rect["height"] * scale):
+                    problems.append(f"size of {state}/{path.name}")
+                    continue
+                alpha = images.load_rgba(path)[:, :, 3]
+                if np.concatenate([alpha[0], alpha[-1], alpha[:, 0], alpha[:, -1]]).any():
+                    problems.append(f"{state}/{path.name} reaches the edge of its rectangle")
+    return problems
+
+
+def renders_size(renders):
+    """Return the size of every file in the renders directory together, in bytes."""
+    return sum(path.stat().st_size for path in renders.rglob("*") if path.is_file())
+
+
+def measure_body(alpha, document):
+    """Return the body width and length in millimeters, measured on the base render at CHECK_SCALE.
+
+    The width runs from the leftmost to the rightmost opaque column and the
+    length from the topmost to the lowest opaque row, so the transparent
+    display area inside the body does not shorten either.
+    """
+    opaque = alpha >= OPAQUE
+    pixels_per_mm = document["pixelsPerMillimeter"] * CHECK_SCALE
+    columns = np.nonzero(opaque.any(axis=0))[0]
+    rows = np.nonzero(opaque.any(axis=1))[0]
+    return (columns[-1] - columns[0] + 1) / pixels_per_mm, (rows[-1] - rows[0] + 1) / pixels_per_mm
+
+
+def check_outlines(renders, document):
+    """Return, per button, its coverage of the rendered key, its share outside the key, and its mask at CHECK_SCALE."""
+    width, height = canvas_size(document)
+    results = []
+    for button in document["buttons"]:
+        polygon = [(x * CHECK_SCALE, y * CHECK_SCALE) for x, y in button["outline"]]
+        mask = outline.inside(polygon, width * CHECK_SCALE, height * CHECK_SCALE)
+        layer = renders / "lit" / images.scaled_name(button["id"], CHECK_SCALE)
+        alpha = images.layer_alpha_on_canvas(layer, button["layer"], CHECK_SCALE, canvas_size(document))
+        coverage = float((alpha * mask).sum() / alpha.sum())
+        spill = float(np.count_nonzero(mask & (alpha < OPAQUE)) / np.count_nonzero(mask))
+        results.append((button, coverage, spill, mask))
+    return results
+
+
+def photo_to_canvas(photo_shape, document):
+    """Return, for every photo pixel, the row and column of the CHECK_SCALE canvas pixel at the same body point.
+
+    The photo's edges touch the body, so its width spans BODY_WIDTH and its
+    height BODY_LENGTH, centered on the body like the canvas.
+    """
+    photo_height, photo_width = photo_shape
+    width, height = canvas_size(document)
+    pixels_per_mm = document["pixelsPerMillimeter"] * CHECK_SCALE
+    x_mm = (np.arange(photo_width) + 0.5) / photo_width * layout.BODY_WIDTH - layout.BODY_WIDTH / 2
+    y_mm = (np.arange(photo_height) + 0.5) / photo_height * layout.BODY_LENGTH - layout.BODY_LENGTH / 2
+    columns = np.clip((width * CHECK_SCALE / 2 + x_mm * pixels_per_mm).astype(int), 0, width * CHECK_SCALE - 1)
+    rows = np.clip((height * CHECK_SCALE / 2 + y_mm * pixels_per_mm).astype(int), 0, height * CHECK_SCALE - 1)
+    return rows, columns
+
+
+def outline_samples_mm(button, document):
+    """Return points every SAMPLE_SPACING_MM along a button's outline and the unit normal of the outline there.
+
+    @returns: two arrays of shape (n, 2), the points in model millimeters with y pointing down, and the normals,
+        all on the same side of the outline.
+    """
+    pixels_per_mm = document["pixelsPerMillimeter"]
+    width, height = canvas_size(document)
+    polygon = [((x - width / 2) / pixels_per_mm, (y - height / 2) / pixels_per_mm) for x, y in button["outline"]]
+    samples, normals = [], []
+    for index, start in enumerate(polygon):
+        end = polygon[(index + 1) % len(polygon)]
+        length = float(np.hypot(end[0] - start[0], end[1] - start[1]))
+        steps = max(1, int(length / SAMPLE_SPACING_MM))
+        normal = ((end[1] - start[1]) / length, -(end[0] - start[0]) / length)
+        for step in range(steps):
+            samples.append(
+                (start[0] + (end[0] - start[0]) * step / steps, start[1] + (end[1] - start[1]) * step / steps)
+            )
+            normals.append(normal)
+    return np.asarray(samples), np.asarray(normals)
+
+
+def distance_to_segments(point, starts, ends):
+    """Return the distance from a point to the nearest of the given segments."""
+    direction = ends - starts
+    length_squared = np.maximum((direction**2).sum(axis=1), np.finfo(float).tiny)
+    ratio = np.clip(((point - starts) * direction).sum(axis=1) / length_squared, 0.0, 1.0)
+    nearest = starts + direction * ratio[:, None]
+    return float(np.hypot(*(nearest - point).T).min())
+
+
+def outer_samples(sampled):
+    """Return, per key, the samples and normals that do not lie on another key's outline.
+
+    Keys cut from one cap, such as a rocker's halves, meet along a line that
+    is not an edge in the photo, so those samples are left out.
+
+    @param sampled: per key, the pair of arrays `outline_samples_mm` returns.
+    @returns: the same pairs, filtered.
+    """
+    lines = [(samples, np.roll(samples, -1, axis=0)) for samples, _normals in sampled]
+    result = []
+    for index, (samples, normals) in enumerate(sampled):
+        starts = np.concatenate([line[0] for other, line in enumerate(lines) if other != index])
+        ends = np.concatenate([line[1] for other, line in enumerate(lines) if other != index])
+        keep = np.asarray([distance_to_segments(point, starts, ends) > SHARED_EDGE_DISTANCE_MM for point in samples])
+        result.append((samples[keep], normals[keep]))
+    return result
+
+
+def normal_offsets(samples, normals, brightness, pixels_per_mm):
+    """Return, for every sample, the signed distance along its outward normal to the key's rim in the photo.
+
+    A key and an icon are brighter than the face around them, so the rim is
+    where the brightness falls fastest going outward. The search covers
+    EDGE_SEARCH_MM on either side of the sample.
+
+    @param samples: points in model millimeters with y pointing down.
+    @param normals: the outward unit normals at the samples.
+    @param brightness: the photo's mean brightness from 0 to 1.
+    @param pixels_per_mm: photo pixels per millimeter as (x, y).
+    @returns: the offsets in millimeters, positive outward, and a boolean array that is false where the brightness
+        falls by less than PHOTO_EDGE_STRENGTH per photo pixel everywhere on the search line.
+    """
+    height, width = brightness.shape
+    steps = np.arange(-EDGE_SEARCH_MM, EDGE_SEARCH_MM + EDGE_SEARCH_STEP_MM / 2, EDGE_SEARCH_STEP_MM)
+    offsets, found = [], []
+    for point, normal in zip(samples, normals, strict=True):
+        line = point + steps[:, None] * normal
+        columns = np.clip((line[:, 0] * pixels_per_mm[0] + width / 2).astype(int), 0, width - 1)
+        rows = np.clip((line[:, 1] * pixels_per_mm[1] + height / 2).astype(int), 0, height - 1)
+        pixel_length = np.hypot(normal[0] * pixels_per_mm[0], normal[1] * pixels_per_mm[1]) * EDGE_SEARCH_STEP_MM
+        falloff = np.gradient(brightness[rows, columns]) / pixel_length
+        steepest = int(np.argmin(falloff))
+        found.append(falloff[steepest] < -PHOTO_EDGE_STRENGTH)
+        offsets.append(float(steps[steepest]))
+    return np.asarray(offsets), np.asarray(found)
+
+
+def fitted_shift(offsets, normals):
+    """Return the shift (x, y) in millimeters that best explains the offsets along the normals, by least squares.
+
+    An outline that sits a little off its key in the photo shows offsets
+    whose components along the normals agree; the shift is that common
+    displacement, and what it leaves unexplained is the difference in shape.
+    """
+    shift, *_rest = np.linalg.lstsq(normals, offsets, rcond=None)
+    return shift
+
+
+def compare_with_photo(photo, base, results, document):
+    """Print and return the problems of the comparison of the render and the outlines with the front photo.
+
+    The silhouette match is the intersection over the union of the opaque
+    render, display area included, and the photo's body. For every key, the
+    outline is sampled along its outer edges, the signed distance from each
+    sample along the outline's normal to the key's rim in the photo is
+    measured, and the shift that best explains those distances is fitted. The
+    shape difference left after that shift and the share of samples where no
+    rim was found are printed for judging the match. A key passes when its
+    shift stays within REQUIRED_KEY_SHIFT_MM, and the layout passes when the
+    shift fitted to all keys together stays within REQUIRED_LAYOUT_SHIFT_MM.
+    Shifts are printed with y pointing up, as in the model.
+    """
+    rows, columns = photo_to_canvas(photo.shape[:2], document)
+    brightness = photo[:, :, :3].mean(axis=2)
+    photo_body = brightness < PHOTO_BODY_BELOW
+    # The display area is transparent in the render, but it belongs to the body.
+    display = document["display"]
+    canvas_rows = np.arange(base.shape[0])[:, None] / CHECK_SCALE
+    canvas_columns = np.arange(base.shape[1])[None, :] / CHECK_SCALE
+    in_display = (
+        (canvas_columns >= display["x"])
+        & (canvas_columns < display["x"] + display["width"])
+        & (canvas_rows >= display["y"])
+        & (canvas_rows < display["y"] + display["height"])
+    )
+    render_body = ((base[:, :, 3] >= OPAQUE) | in_display)[np.ix_(rows, columns)]
+    silhouette = float((photo_body & render_body).sum() / (photo_body | render_body).sum())
+    print(f"photo: silhouette match {silhouette:.4f}, required {REQUIRED_SILHOUETTE_MATCH}")
+    problems = [] if silhouette >= REQUIRED_SILHOUETTE_MATCH else ["silhouette against the photo"]
+    pixels_per_mm = (photo.shape[1] / layout.BODY_WIDTH, photo.shape[0] / layout.BODY_LENGTH)
+    buttons = [button for button, *_rest in results]
+    sampled = outer_samples([outline_samples_mm(button, document) for button in buttons])
+    all_offsets, all_normals = [], []
+    for button, (samples, normals) in zip(buttons, sampled, strict=True):
+        offsets, found = normal_offsets(samples, normals, brightness, pixels_per_mm)
+        shift = fitted_shift(offsets[found], normals[found])
+        residual = float(np.median(np.abs(offsets[found] - normals[found] @ shift)))
+        all_offsets.append(offsets[found])
+        all_normals.append(normals[found])
+        print(
+            f"  {button['id']:<12} against the photo: shift ({shift[0]:+.2f}, {-shift[1]:+.2f}) mm, "
+            f"shape difference {residual:.2f} mm, samples without a rim {1 - float(found.mean()):.0%}"
+        )
+        if np.hypot(*shift) > REQUIRED_KEY_SHIFT_MM:
+            problems.append(f"{button['id']} against the photo")
+    shift = fitted_shift(np.concatenate(all_offsets), np.concatenate(all_normals))
+    print(
+        f"photo: shift of all keys together ({shift[0]:+.2f}, {-shift[1]:+.2f}) mm, required at most "
+        f"{REQUIRED_LAYOUT_SHIFT_MM:.2f} mm; shift of one key required at most {REQUIRED_KEY_SHIFT_MM:.2f} mm"
+    )
+    if np.hypot(*shift) > REQUIRED_LAYOUT_SHIFT_MM:
+        problems.append("layout shift against the photo")
+    return problems
+
+
+def draw_lines(rgb, polygons):
+    """Draw every polygon as a closed line of OVERLAY_LINE into an RGB image, in place."""
+    height, width = rgb.shape[:2]
+    for polygon in polygons:
+        for index, start in enumerate(polygon):
+            end = polygon[(index + 1) % len(polygon)]
+            steps = int(max(abs(end[0] - start[0]), abs(end[1] - start[1])) * LINE_STEPS_PER_PIXEL) + 1
+            for step in range(steps + 1):
+                x = int(start[0] + (end[0] - start[0]) * step / steps)
+                y = int(start[1] + (end[1] - start[1]) * step / steps)
+                if 0 <= x < width and 0 <= y < height:
+                    rgb[y, x] = OVERLAY_LINE
+
+
+def draw_overlay(base, document, photo, path):
+    """Write the overlay: the base render over a dark background, or half transparent over the photo, with outlines.
+
+    Over the photo the image has the photo's size, and the outlines are
+    scaled into its pixels.
+    """
+    scale = CHECK_SCALE
+    polygons = [[(x * scale, y * scale) for x, y in button["outline"]] for button in document["buttons"]]
+    if photo is None:
+        alpha = base[:, :, 3:4]
+        rgb = base[:, :, :3] * alpha + np.array(OVERLAY_BACKGROUND) * (1 - alpha)
+    else:
+        rows, columns = photo_to_canvas(photo.shape[:2], document)
+        sampled = base[np.ix_(rows, columns)]
+        alpha = sampled[:, :, 3:4] * OVERLAY_RENDER_OPACITY
+        rgb = sampled[:, :, :3] * alpha + photo[:, :, :3] * (1 - alpha)
+        width, height = canvas_size(document)
+        pixels_per_mm = document["pixelsPerMillimeter"] * scale
+        to_photo_x = photo.shape[1] / layout.BODY_WIDTH / pixels_per_mm
+        to_photo_y = photo.shape[0] / layout.BODY_LENGTH / pixels_per_mm
+        polygons = [
+            [
+                (
+                    (x - width * scale / 2) * to_photo_x + photo.shape[1] / 2,
+                    (y - height * scale / 2) * to_photo_y + photo.shape[0] / 2,
+                )
+                for x, y in polygon
+            ]
+            for polygon in polygons
+        ]
+    draw_lines(rgb, polygons)
+    images.save_rgba(path, np.dstack([rgb, np.ones(rgb.shape[:2])]))
+
+
+def main():
+    """Run every check, print the report and write the overlay."""
+    renders, overlay, photo_path = arguments()
+    document = json.loads((renders / "buttons.json").read_text())
+    base = images.load_rgba(renders / images.scaled_name("base", CHECK_SCALE))
+    failures = []
+
+    problems = check_images(renders, document)
+    print(f"images: scales {document['scales']}, problems {problems}")
+    failures.extend(problems)
+
+    size = renders_size(renders)
+    print(f"renders: {size / 1024 / 1024:.1f} MiB, budget {RENDERS_BUDGET / 1024 / 1024:.0f} MiB")
+    if size > RENDERS_BUDGET:
+        failures.append("renders size")
+
+    width, length = measure_body(base[:, :, 3], document)
+    print(
+        f"body: {width:.2f} x {length:.2f} mm, official {layout.BODY_WIDTH} x {layout.BODY_LENGTH} mm, "
+        f"deviation {width / layout.BODY_WIDTH - 1:+.2%} / {length / layout.BODY_LENGTH - 1:+.2%}"
+    )
+    if abs(width / layout.BODY_WIDTH - 1) > SIZE_TOLERANCE or abs(length / layout.BODY_LENGTH - 1) > SIZE_TOLERANCE:
+        failures.append("body size")
+
+    expected = [key.id for key in layout.keys()]
+    ids = [button["id"] for button in document["buttons"]]
+    missing = sorted(set(expected) - set(ids))
+    extra = sorted(set(ids) - set(expected))
+    doubled = sorted({key_id for key_id in ids if ids.count(key_id) > 1})
+    print(
+        f"keys: {len(expected)} in the layout, {len(ids)} outlined, missing {missing}, not in the layout {extra}, "
+        f"outlined twice {doubled}"
+    )
+    if missing or extra or doubled:
+        failures.append("key ids")
+
+    results = check_outlines(renders, document)
+    for button, coverage, spill, _mask in results:
+        print(
+            f"  {button['id']:<12} points {len(button['outline']):>3}  coverage {coverage:.4f}  "
+            f"outside the key {spill:.4f}"
+        )
+        if coverage < REQUIRED_COVERAGE:
+            failures.append(f"coverage of {button['id']}")
+    overlap = int(np.count_nonzero(sum(mask.astype(int) for *_rest, mask in results) > 1))
+    print(
+        f"outlines: {len(results)}, lowest coverage {min(result[1] for result in results):.4f}, "
+        f"pixels inside two outlines {overlap}"
+    )
+    if overlap:
+        failures.append("overlapping outlines")
+
+    photo = images.load_rgba(photo_path) if photo_path else None
+    if photo is not None:
+        failures.extend(compare_with_photo(photo, base, results, document))
+    draw_overlay(base, document, photo, overlay)
+    print("failed: " + ", ".join(failures) if failures else "all checks passed")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()
