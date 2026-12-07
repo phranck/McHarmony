@@ -1,0 +1,18 @@
+[package]
+name = "mcharmony-protocol"
+description = "The USB protocol of the Logitech Harmony Touch: frames, handshake and file reads."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Exposes the `fixtures` module, what the measured Touch reported, to the tests of other crates.
+fixtures = []
+
+[dependencies]
+hidapi.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

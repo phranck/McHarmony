@@ -29,7 +29,9 @@ The remote answers a command with a frame that repeats the service and command b
 | `0x0C` | The command was not understood. |
 | `0x0D` | Too many files are open. |
 
-File contents travel in data packets. A data packet starts with a sequence number and a length byte, followed by up to 62 bytes of data. Only the low six bits of the length byte count. Command frames and data packets share one sequence counter that runs from 0 to 63 and then wraps.
+File contents travel in data packets. A data packet starts with a sequence number and a length byte, followed by up to 62 bytes of data. The remote sets the top bit of both header bytes, so a full packet it sends starts with a byte like `85` and the length byte `BE`. Only the low six bits of either byte count.
+
+Sequence numbers run from 0 to 63 and then wrap. The host keeps one counter, and every command frame it sends takes the next number from it. The data packets the remote sends do not take numbers from the host's counter. They count on from the sequence number of the read burst they answer, as the next section shows.
 
 ## Commands
 
@@ -50,20 +52,41 @@ McHarmony never sends a reboot, a factory reset or a firmware update unless the 
 
 Before any file access, the host sends the same handshake as libconcord's `GetIdentity`.
 
-1. `FF 00 00 01 01` five times, without reading an answer.
-2. `FF FF 01 01 01 66`, then read one answer.
-3. `FF 00 02`, then read one answer.
+1. `FF 00 00 01 01` five times, without reading an answer. The Touch answers none of them.
+2. `FF FF 01 01 01 66`, then read one answer. The Touch answers `FF FF 81 00`.
+3. `FF 00 02`, then read one answer. The Touch answers `FF 00 82 00`.
 
-The sequence counter continues at 3 after the handshake.
+The five wake frames share the sequence number 0, so the host's counter continues at 3 after the handshake.
 
 ## Reading a file
 
-1. Open the file with mode `R` and take the handle and size from the answer.
-2. Send a read burst that allows up to 50 packets, and read the data packets that follow.
+1. Open the file with mode `R`. The answer carries the handle and the size.
+2. Send a read burst with the handle and a packet count. The remote answers with the handle and the number of packets it sends, counted as one plus the data packets. Then the data packets follow.
 3. Repeat the read burst until all bytes have arrived.
-4. Close the handle.
+4. Close the handle. The remote answers with the handle.
 
-`/sys/sysinfo` can be read this way and holds the model, the skin and the firmware version.
+The host announces the data packets it still needs plus one, at most 50 data packets per burst, as libconcord does. The Touch does not follow the announcement. The count in its answer decides how many data packets come, and the host reads exactly that many. For `/sys/sysinfo` the Touch sent all four data packets whether the host announced five, four or two.
+
+The data packets of a burst carry the sequence numbers that follow the burst's own number. A packet with another number means one got lost. Because the host's counter does not move while the packets arrive, the close takes the number right after the burst's.
+
+This is how the Touch read `/sys/sysinfo`, a file of 234 bytes, with the handle 1. The arrows show the direction, `>` from the host and `<` from the remote, and the data packets show only their header.
+
+```text
+> FF 01 03 02 80 /sys/sysinfo 00 80 52 00
+< FF 01 83 02 01 01 04 00 00 00 EA
+> FF 04 04 02 01 01 01 05
+< FF 04 84 02 01 01 01 05
+< 85 BE
+< 86 BE
+< 87 BE
+< 88 B0
+> FF 07 05 01 01 01
+< FF 07 85 01 01 01
+```
+
+The Touch counts its handles up with every open, so the next open in the same connection gets the handle 2. A burst for a file longer than 50 data packets has not been tried on the Touch. McHarmony handles it as libconcord does.
+
+`/sys/sysinfo` holds the model, the skin and the firmware version.
 
 ## Writing a file
 
@@ -71,6 +94,8 @@ The sequence counter continues at 3 after the handshake.
 2. Send a write burst command, then the data packets of that burst, and wait for the remote to acknowledge the burst.
 3. Repeat for each burst of up to 50 packets.
 4. Close the handle.
+
+In libconcord the data packets the host writes take their numbers from the host's counter, like its command frames. Writing has not been tried on the Touch.
 
 ## The hlapi channel
 
