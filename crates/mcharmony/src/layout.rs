@@ -56,6 +56,10 @@ const HEADER_VERTICAL_PADDING: f32 = 14.0;
 /// Space in logical pixels above and below the label of a button in the header.
 const BUTTON_VERTICAL_PADDING: f32 = 5.0;
 
+/// How much darker a section title's band is than the window's background, as the share of
+/// brightness it loses, subtler than [`HEADER_DARKENING`].
+const SECTION_TITLE_DARKENING: f32 = 0.12;
+
 /// Space in logical pixels above and below the name in a sidebar row, so that the highlight of a
 /// selected row leaves room around it.
 const ROW_VERTICAL_PADDING: f32 = 6.0;
@@ -174,7 +178,7 @@ fn sidebar(sidebar: Sidebar<'_>) -> Element<'_, Message> {
 /// One sidebar section: its title, then its rows or its note.
 fn sidebar_section(section: SidebarSection<'_>) -> Element<'_, Message> {
     let rows: Element<'_, Message> = if section.rows.is_empty() {
-        dimmed(section.empty_note)
+        inset(dimmed(section.empty_note))
     } else {
         column(section.rows.into_iter().map(sidebar_row)).into()
     };
@@ -254,11 +258,11 @@ fn detail(detail: Option<Detail<'_>>) -> Element<'_, Message> {
     let sections = detail.sections.into_iter().map(detail_section);
     scrollable(
         container(
-            column![
+            column![inset(
                 text(detail.title)
                     .size(DETAIL_TITLE_SIZE)
                     .font(fonts::TITLE)
-            ]
+            )]
             .extend(sections)
             .spacing(PADDING),
         )
@@ -277,7 +281,7 @@ fn detail_section(section: DetailSection<'_>) -> Element<'_, Message> {
             .spacing(SPACING)
             .into(),
     };
-    column![section_title(section.title), body]
+    column![section_title(section.title), inset(body)]
         .spacing(SPACING)
         .into()
 }
@@ -293,12 +297,37 @@ fn detail_row<'a>(row: DetailRow) -> Element<'a, Message> {
         .into()
 }
 
-/// The dimmed, bold title of a section.
+/// The title of a section in the sidebar or the detail column: dimmed bold text on a band
+/// across the column, a little darker than the window, with the rounded corners of a control.
+/// Its text starts where the text of a row starts and its capitals sit centered in the band.
 fn section_title(title: &str) -> Element<'_, Message> {
-    text(title)
-        .size(TEXT_SIZE)
-        .font(fonts::TITLE)
-        .style(text::secondary)
+    container(
+        text(title)
+            .size(TEXT_SIZE)
+            .font(fonts::TITLE)
+            .style(text::secondary),
+    )
+    .padding(label_padding(ROW_VERTICAL_PADDING))
+    .width(Fill)
+    .style(|theme: &Theme| {
+        container::Style::default()
+            .background(darker(
+                theme.extended_palette().background.base.color,
+                SECTION_TITLE_DARKENING,
+            ))
+            .border(border::rounded(CONTROL_RADIUS))
+    })
+    .into()
+}
+
+/// Moves `content` right by [`CONTROL_HORIZONTAL_PADDING`], so that text outside a control or a
+/// section title starts where theirs does.
+fn inset<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content)
+        .padding(Padding {
+            left: CONTROL_HORIZONTAL_PADDING,
+            ..Padding::ZERO
+        })
         .into()
 }
 
@@ -320,15 +349,23 @@ fn control(
     vertical_padding: f32,
     style: fn(&Theme, button::Status) -> button::Style,
 ) -> button::Button<'_, Message> {
-    let lift = capital_lift();
     button(text(label).size(TEXT_SIZE))
-        .padding(Padding {
-            top: vertical_padding - lift,
-            bottom: vertical_padding + lift,
-            left: CONTROL_HORIZONTAL_PADDING,
-            right: CONTROL_HORIZONTAL_PADDING,
-        })
+        .padding(label_padding(vertical_padding))
         .style(rounded(style))
+}
+
+/// The padding around a label on a filled band, such as a control's or a section title's:
+/// [`CONTROL_HORIZONTAL_PADDING`] to the left and right, and `vertical_padding` above and below
+/// with [`capital_lift`] moved from the top to the bottom, so that the label's capitals sit
+/// centered and the band keeps its height.
+fn label_padding(vertical_padding: f32) -> Padding {
+    let lift = capital_lift();
+    Padding {
+        top: vertical_padding - lift,
+        bottom: vertical_padding + lift,
+        left: CONTROL_HORIZONTAL_PADDING,
+        right: CONTROL_HORIZONTAL_PADDING,
+    }
 }
 
 /// How far ordinary text moves up so that the middle of its capital letters, rather than the
