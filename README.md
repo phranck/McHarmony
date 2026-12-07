@@ -44,6 +44,8 @@ The Harmony Touch, USB id `046d:c12b`, is the first and for now the only remote 
 
 The window uses the typeface [Barlow](https://github.com/jpt/barlow) by The Barlow Project Authors, taken from [Google's font repository](https://github.com/google/fonts/tree/main/ofl/barlow). Barlow is licensed under the SIL Open Font License 1.1. Its files and the license text are in [crates/mcharmony/assets/fonts/barlow](crates/mcharmony/assets/fonts/barlow).
 
+The icons are [Phosphor Icons](https://github.com/phosphor-icons/core) in the duotone weight, by Phosphor Icons. They are licensed under the MIT License. The icons the window uses and the license text are in [crates/mcharmony/assets/icons/phosphor](crates/mcharmony/assets/icons/phosphor).
+
 ## Trademarks
 
 Logitech and Harmony are trademarks of Logitech. McHarmony is not affiliated with or endorsed by Logitech.

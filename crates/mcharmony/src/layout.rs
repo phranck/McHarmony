@@ -7,7 +7,7 @@
 
 use iced::border::{self, Border};
 use iced::widget::{
-    Space, button, column, container, image, responsive, row, scrollable, stack, text,
+    Space, button, column, container, image, responsive, row, scrollable, stack, svg, text,
 };
 use iced::{Color, Element, Fill, Font, Padding, Theme};
 
@@ -16,6 +16,7 @@ use crate::content::{
     Content, Detail, DetailRow, DetailSection, Sidebar, SidebarRow, SidebarSection, Status,
 };
 use crate::fonts;
+use crate::icons::Icon;
 use crate::picture::{Picture, Pictures};
 use crate::texts::Texts;
 use crate::theme::CONTROL_LABEL_COLOR;
@@ -62,6 +63,13 @@ const BUTTON_VERTICAL_PADDING: f32 = 5.0;
 /// How much darker a section title's band is than the window's background, as the share of
 /// brightness it loses, subtler than [`HEADER_DARKENING`].
 const SECTION_TITLE_DARKENING: f32 = 0.12;
+
+/// Width and height of an icon in logical pixels, a little more than the cap height of ordinary
+/// text, so that an icon beside a label looks as tall as its capitals.
+const ICON_SIZE: f32 = 16.0;
+
+/// Space in logical pixels between an icon and the text after it.
+const ICON_GAP: f32 = 8.0;
 
 /// Space in logical pixels above and below the name in a sidebar row, so that the highlight of a
 /// selected row leaves room around it.
@@ -187,7 +195,7 @@ fn sidebar_section(section: SidebarSection<'_>) -> Element<'_, Message> {
     } else {
         column(section.rows.into_iter().map(sidebar_row)).into()
     };
-    column![section_title(section.title), rows]
+    column![section_title(section.icon, section.title), rows]
         .spacing(SPACING)
         .into()
 }
@@ -286,7 +294,7 @@ fn detail_section(section: DetailSection<'_>) -> Element<'_, Message> {
             .spacing(SPACING)
             .into(),
     };
-    column![section_title(section.title), inset(body)]
+    column![section_title(section.icon, section.title), inset(body)]
         .spacing(SPACING)
         .into()
 }
@@ -302,16 +310,21 @@ fn detail_row<'a>(row: DetailRow) -> Element<'a, Message> {
         .into()
 }
 
-/// The title of a section in the sidebar or the detail column: dimmed bold text on a band
-/// across the column, a little darker than the window, with the rounded corners of a control at
-/// the top and square corners at the bottom. Its text starts where the text of a row starts and
-/// its capitals sit centered in the band.
-fn section_title(title: &str) -> Element<'_, Message> {
+/// The title of a section in the sidebar or the detail column: its icon and dimmed bold text on a
+/// band across the column, a little darker than the window, with the rounded corners of a control
+/// at the top and square corners at the bottom. Its icon starts where the text of a row starts,
+/// its text follows after [`ICON_GAP`], and both sit centered on the band's middle.
+fn section_title(icon: Icon, title: &str) -> Element<'_, Message> {
     container(
-        text(title)
-            .size(TEXT_SIZE)
-            .font(fonts::TITLE)
-            .style(text::secondary),
+        row![
+            icon_beside_text(icon, text::secondary),
+            text(title)
+                .size(TEXT_SIZE)
+                .font(fonts::TITLE)
+                .style(text::secondary),
+        ]
+        .spacing(ICON_GAP)
+        .align_y(iced::Center),
     )
     .padding(label_padding(ROW_VERTICAL_PADDING))
     .width(Fill)
@@ -326,8 +339,29 @@ fn section_title(title: &str) -> Element<'_, Message> {
     .into()
 }
 
+/// An icon in front of ordinary text in a row that centers its items vertically: [`ICON_SIZE`]
+/// square, tinted with the color of the text style `tint`, the text's own style, so that it
+/// matches the text. Every icon of the window goes through here.
+///
+/// The row centers the icon on the middle of the text's line box, above the middle of its
+/// capitals by [`capital_lift`], so the icon is moved down by that much and its middle lands on
+/// the capitals' middle. Its secondary layer keeps the opacity its file sets, so the tint keeps
+/// Phosphor's duotone look.
+fn icon_beside_text<'a>(icon: Icon, tint: fn(&Theme) -> text::Style) -> Element<'a, Message> {
+    container(svg(icon.handle()).width(ICON_SIZE).height(ICON_SIZE).style(
+        move |theme: &Theme, _status| svg::Style {
+            color: tint(theme).color,
+        },
+    ))
+    .padding(Padding {
+        top: 2.0 * capital_lift(),
+        ..Padding::ZERO
+    })
+    .into()
+}
+
 /// Moves `content` right by [`CONTROL_HORIZONTAL_PADDING`], so that text outside a control or a
-/// section title starts where theirs does.
+/// section title starts where a control's label and a section title's icon start.
 fn inset<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(content)
         .padding(Padding {

@@ -8,6 +8,7 @@ use mcharmony_config::{
     Action, Activity, ActivityId, Assignment, Button, Configuration, Device, DeviceId,
 };
 
+use crate::icons::Icon;
 use crate::picture::Picture;
 use crate::texts::Texts;
 
@@ -61,6 +62,8 @@ pub enum Sidebar<'a> {
 /// One section of the sidebar, such as the devices.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SidebarSection<'a> {
+    /// The icon in front of the section's title.
+    pub icon: Icon,
     /// The section's title.
     pub title: &'a str,
     /// The note shown instead of rows when the section has none.
@@ -92,6 +95,8 @@ pub struct Detail<'a> {
 /// One section of the detail, such as a device's commands.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DetailSection<'a> {
+    /// The icon in front of the section's title.
+    pub icon: Icon,
     /// The section's title.
     pub title: &'a str,
     /// The rows, or an empty list when the section shows its note.
@@ -142,6 +147,7 @@ pub fn sidebar<'a>(
     };
     Sidebar::Sections(vec![
         SidebarSection {
+            icon: Icon::Devices,
             title: texts.devices_title,
             empty_note: texts.no_devices,
             rows: configuration
@@ -151,6 +157,7 @@ pub fn sidebar<'a>(
                 .collect(),
         },
         SidebarSection {
+            icon: Icon::Play,
             title: texts.activities_title,
             empty_note: texts.no_activities,
             rows: configuration
@@ -201,6 +208,7 @@ fn device_detail<'a>(
 ) -> Detail<'a> {
     let mut sections = vec![
         DetailSection {
+            icon: Icon::Info,
             title: texts.device_title,
             rows: vec![
                 DetailRow::labeled(texts.manufacturer_label, &device.manufacturer),
@@ -210,6 +218,7 @@ fn device_detail<'a>(
             empty_note: None,
         },
         DetailSection {
+            icon: Icon::ListBullets,
             title: texts.commands_title,
             rows: device
                 .commands
@@ -233,6 +242,7 @@ fn activity_detail<'a>(
     activity: &'a Activity,
 ) -> Detail<'a> {
     let mut sections = vec![DetailSection {
+        icon: Icon::Devices,
         title: texts.devices_title,
         rows: activity
             .devices
@@ -281,16 +291,18 @@ fn button_sections<'a>(
     }
     screen.sort_by_key(|(position, _)| *position);
     [
-        (texts.keys_title, keys),
+        (Icon::Keyboard, texts.keys_title, keys),
         (
+            Icon::HandTap,
             texts.screen_title,
             screen.into_iter().map(|(_, row)| row).collect(),
         ),
-        (texts.gestures_title, gestures),
+        (Icon::HandSwipeRight, texts.gestures_title, gestures),
     ]
     .into_iter()
-    .filter(|(_, rows)| !rows.is_empty())
-    .map(|(title, rows)| DetailSection {
+    .filter(|(_, _, rows)| !rows.is_empty())
+    .map(|(icon, title, rows)| DetailSection {
+        icon,
         title,
         rows,
         empty_note: None,

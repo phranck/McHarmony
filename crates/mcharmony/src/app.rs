@@ -245,6 +245,7 @@ fn rescaled(event: &Event) -> Option<Message> {
 mod tests {
     use super::*;
     use crate::content::{Detail, DetailRow, DetailSection, SidebarRow, SidebarSection};
+    use crate::icons::Icon;
     use crate::texts::{ENGLISH, GERMAN};
     use iced::theme::{Base, Mode};
     use mcharmony_config::{ActivityId, DeviceId, fixtures};
@@ -365,6 +366,7 @@ mod tests {
             content.sidebar,
             Sidebar::Sections(vec![
                 SidebarSection {
+                    icon: Icon::Devices,
                     title: ENGLISH.devices_title,
                     empty_note: ENGLISH.no_devices,
                     rows: vec![
@@ -381,6 +383,7 @@ mod tests {
                     ],
                 },
                 SidebarSection {
+                    icon: Icon::Play,
                     title: ENGLISH.activities_title,
                     empty_note: ENGLISH.no_activities,
                     rows: vec![
@@ -414,6 +417,7 @@ mod tests {
                 title: "Example TV",
                 sections: vec![
                     DetailSection {
+                        icon: Icon::Info,
                         title: ENGLISH.device_title,
                         rows: vec![
                             row(ENGLISH.manufacturer_label, &["Example"]),
@@ -423,6 +427,7 @@ mod tests {
                         empty_note: None,
                     },
                     DetailSection {
+                        icon: Icon::ListBullets,
                         title: ENGLISH.commands_title,
                         rows: ["PowerOn", "PowerOff", "InputHdmi1", "Guide", "ChannelUp"]
                             .map(name_row)
@@ -430,6 +435,7 @@ mod tests {
                         empty_note: Some(ENGLISH.no_commands),
                     },
                     DetailSection {
+                        icon: Icon::Keyboard,
                         title: ENGLISH.keys_title,
                         rows: vec![row("ChannelUp", &["Example TV · ChannelUp"])],
                         empty_note: None,
@@ -450,15 +456,15 @@ mod tests {
         let titles: Vec<_> = detail
             .sections
             .iter()
-            .map(|section| section.title)
+            .map(|section| (section.icon, section.title))
             .collect();
         assert_eq!(
             titles,
             [
-                GERMAN.devices_title,
-                GERMAN.keys_title,
-                GERMAN.screen_title,
-                GERMAN.gestures_title
+                (Icon::Devices, GERMAN.devices_title),
+                (Icon::Keyboard, GERMAN.keys_title),
+                (Icon::HandTap, GERMAN.screen_title),
+                (Icon::HandSwipeRight, GERMAN.gestures_title)
             ]
         );
         assert_eq!(

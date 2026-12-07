@@ -5,6 +5,7 @@ mod app;
 mod backup_file;
 mod content;
 mod fonts;
+mod icons;
 mod layout;
 mod picture;
 mod texts;
