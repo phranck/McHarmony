@@ -69,6 +69,14 @@ pub struct Texts {
     /// Shown when a Harmony Touch is connected but did not answer the handshake or the read of
     /// its system information.
     pub unreadable_remote: &'static str,
+    /// Shown in place of the remote's state while its configuration is being read.
+    pub reading_configuration: &'static str,
+    /// Shown in the top bar when the configuration could not be read from the remote, or what it
+    /// sent could not be understood.
+    pub remote_read_failed: &'static str,
+    /// Shown in the top bar when the read could not clear the developer flag, so the remote may
+    /// stay in developer mode until a later read clears it.
+    pub developer_flag_may_be_set: &'static str,
     /// Shown when the system gives no access to USB devices, so no remote can be looked for.
     pub usb_unavailable: &'static str,
     /// Label in front of a model name: the connected remote's in the header, and a device's in its
@@ -147,6 +155,9 @@ pub const ENGLISH: Texts = Texts {
     window_title: APP_NAME,
     no_remote: "No remote is connected.",
     unreadable_remote: "A remote is connected, but it could not be read. Unplug it and plug it in again.",
+    reading_configuration: "Reading the configuration …",
+    remote_read_failed: "The configuration could not be read from the remote.",
+    developer_flag_may_be_set: "The remote may still be in developer mode. Unplug it and plug it in again, so that McHarmony reads it again and turns developer mode off.",
     usb_unavailable: "USB devices cannot be accessed, so McHarmony cannot look for a remote.",
     model_label: "Model",
     firmware_label: "Firmware",
@@ -188,6 +199,9 @@ pub const GERMAN: Texts = Texts {
     window_title: APP_NAME,
     no_remote: "Keine Fernbedienung angeschlossen.",
     unreadable_remote: "Eine Fernbedienung ist angeschlossen, konnte aber nicht gelesen werden. Zieh sie ab und steck sie wieder ein.",
+    reading_configuration: "Konfiguration wird gelesen …",
+    remote_read_failed: "Die Konfiguration konnte nicht von der Fernbedienung gelesen werden.",
+    developer_flag_may_be_set: "Die Fernbedienung ist vielleicht noch im Entwicklermodus. Zieh sie ab und steck sie wieder ein, damit McHarmony sie erneut liest und den Entwicklermodus ausschaltet.",
     usb_unavailable: "Auf USB-Geräte kann nicht zugegriffen werden, deshalb kann McHarmony keine Fernbedienung suchen.",
     model_label: "Modell",
     firmware_label: "Firmware",

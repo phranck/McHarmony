@@ -8,6 +8,7 @@ mod fonts;
 mod icons;
 mod layout;
 mod picture;
+mod remote_read;
 mod texts;
 mod theme;
 mod watcher;
@@ -24,13 +25,15 @@ const WINDOW_WIDTH: f32 = 1100.0;
 const WINDOW_HEIGHT: f32 = 760.0;
 
 /// Opens the window in the system's language, the dark theme and the Barlow font, and runs it
-/// until it is closed.
+/// until it is closed. A request to close goes to [`App::update`] instead of closing the window at
+/// once, so that a running read of the remote can clear the developer flag first.
 fn main() -> iced::Result {
     let language = Language::system();
     let application = iced::application(move || App::boot(language), App::update, App::view)
         .title(App::title)
         .theme(App::theme)
         .subscription(App::subscription)
+        .exit_on_close_request(false)
         .window_size((WINDOW_WIDTH, WINDOW_HEIGHT))
         .default_font(fonts::BODY);
     fonts::FILES
