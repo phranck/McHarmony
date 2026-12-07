@@ -9,8 +9,7 @@ use std::path::Path;
 use mcharmony_config::{BACKUP_FILE_EXTENSION, ConfigurationFiles, decode_backup, encode_backup};
 use rfd::AsyncFileDialog;
 
-/// Name the save panel suggests for a new backup, before the extension.
-const SUGGESTED_FILE_NAME: &str = "Harmony Touch";
+use crate::texts::Texts;
 
 /// What happened to a panel and the file behind it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,10 +31,11 @@ pub struct OpenedBackup {
     pub files: ConfigurationFiles,
 }
 
-/// Shows the open panel for backup files and reads the chosen one.
-pub async fn open() -> FileOutcome<OpenedBackup> {
+/// Shows the open panel for backup files, with the file type named in `texts`, and reads the
+/// chosen one.
+pub async fn open(texts: &'static Texts) -> FileOutcome<OpenedBackup> {
     let Some(handle) = AsyncFileDialog::new()
-        .add_filter(SUGGESTED_FILE_NAME, &[BACKUP_FILE_EXTENSION])
+        .add_filter(texts.backup_file_type, &[BACKUP_FILE_EXTENSION])
         .pick_file()
         .await
     else {
@@ -50,11 +50,15 @@ pub async fn open() -> FileOutcome<OpenedBackup> {
     }
 }
 
-/// Shows the save panel and writes `files` as a backup to the chosen file.
-pub async fn save(files: ConfigurationFiles) -> FileOutcome<()> {
+/// Shows the save panel with the file name and file type of `texts`, and writes `files` as a
+/// backup to the chosen file.
+pub async fn save(texts: &'static Texts, files: ConfigurationFiles) -> FileOutcome<()> {
     let Some(handle) = AsyncFileDialog::new()
-        .add_filter(SUGGESTED_FILE_NAME, &[BACKUP_FILE_EXTENSION])
-        .set_file_name(format!("{SUGGESTED_FILE_NAME}.{BACKUP_FILE_EXTENSION}"))
+        .add_filter(texts.backup_file_type, &[BACKUP_FILE_EXTENSION])
+        .set_file_name(format!(
+            "{}.{BACKUP_FILE_EXTENSION}",
+            texts.backup_file_name
+        ))
         .save_file()
         .await
     else {

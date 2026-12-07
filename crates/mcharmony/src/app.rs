@@ -102,13 +102,13 @@ impl App {
             Message::ScaleFactor(scale_factor) => self.scale_factor = scale_factor,
             Message::Select(selection) => self.selection = Some(selection),
             Message::OpenBackup => {
-                return Task::perform(backup_file::open(), Message::BackupOpened);
+                return Task::perform(backup_file::open(self.texts), Message::BackupOpened);
             }
             Message::BackupOpened(outcome) => self.open_backup(outcome),
             Message::SaveBackup => {
                 if let Some(loaded) = &self.loaded {
                     return Task::perform(
-                        backup_file::save(loaded.files.clone()),
+                        backup_file::save(self.texts, loaded.files.clone()),
                         Message::BackupSaved,
                     );
                 }

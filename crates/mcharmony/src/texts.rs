@@ -5,6 +5,9 @@
 /// The app's name, the same in every language.
 const APP_NAME: &str = "McHarmony";
 
+/// The name of the remote McHarmony programs, the same in every language.
+const REMOTE_NAME: &str = "Harmony Touch";
+
 /// Primary language subtag of German in a locale such as `de-DE` or `de_AT`.
 const GERMAN_SUBTAG: &str = "de";
 
@@ -81,6 +84,10 @@ pub struct Texts {
     pub backup_open_failed: &'static str,
     /// Shown in the top bar when a backup file could not be written.
     pub backup_save_failed: &'static str,
+    /// Name the save panel suggests for a new backup file, before its extension.
+    pub backup_file_name: &'static str,
+    /// Name of the file type in the open and save panels, which offer only backup files.
+    pub backup_file_type: &'static str,
     /// Shown in the sidebar while there is no configuration to show.
     pub no_configuration: &'static str,
     /// Title of the sidebar section with the devices, and of the detail section with the devices
@@ -133,6 +140,8 @@ pub const ENGLISH: Texts = Texts {
     backup_label: "Backup",
     backup_open_failed: "The file could not be opened as a McHarmony backup.",
     backup_save_failed: "The backup could not be saved.",
+    backup_file_name: REMOTE_NAME,
+    backup_file_type: REMOTE_NAME,
     no_configuration: "Devices and activities appear here once a remote has been read or a backup has been opened.",
     devices_title: "Devices",
     activities_title: "Activities",
@@ -166,6 +175,8 @@ pub const GERMAN: Texts = Texts {
     backup_label: "Backup",
     backup_open_failed: "Die Datei konnte nicht als McHarmony-Backup geöffnet werden.",
     backup_save_failed: "Das Backup konnte nicht gespeichert werden.",
+    backup_file_name: REMOTE_NAME,
+    backup_file_type: REMOTE_NAME,
     no_configuration: "Geräte und Aktivitäten erscheinen hier, sobald eine Fernbedienung gelesen oder ein Backup geöffnet wurde.",
     devices_title: "Geräte",
     activities_title: "Aktivitäten",
