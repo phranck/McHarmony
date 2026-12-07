@@ -7,7 +7,8 @@ McHarmony programs a Logitech Harmony Touch from a desktop app on macOS and Linu
 | Path | What it holds |
 |------|---------------|
 | `crates/mcharmony-protocol` | The library crate: the MH frame codec, the USB HID transport, the handshake, file reads and `/sys/sysinfo`. It has no user interface. |
-| `crates/mcharmony` | The app binary: the iced window, the watcher that follows plugging and unplugging, and the English and German texts. |
+| `crates/mcharmony` | The app binary: the iced window, the picture of the connected remote, the watcher that follows plugging and unplugging, and the English and German texts. |
+| `model/touch` | The 3D model of the Harmony Touch, the scripts that render it, and the renders the window shows. Its `README.md` describes the pipeline. |
 | `docs/protocol/HARMONY-TOUCH-PROTOCOL.md` | The USB protocol as far as it is known. It is the reference for every frame the code sends. |
 | `rust-toolchain.toml` | The exact Rust release that local builds and CI use. |
 
