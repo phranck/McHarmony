@@ -19,7 +19,7 @@ use crate::fonts;
 use crate::icons::Icon;
 use crate::picture::{Picture, Pictures};
 use crate::texts::Texts;
-use crate::theme::CONTROL_LABEL_COLOR;
+use crate::theme::{self, CONTROL_LABEL_COLOR, SECTION_TITLE_COLOR};
 
 /// The style function of a button, such as iced's `button::text` or [`selected`].
 type ButtonStyle = fn(&Theme, button::Status) -> button::Style;
@@ -336,19 +336,17 @@ fn section_card<'a>(
     .into()
 }
 
-/// The title band of a section card: the section's icon and dimmed bold text on a band across the
-/// column, lighter than the window by [`SECTION_TITLE_LIGHTENING`], with the rounded corners of a
-/// control at the top and square corners at the bottom, where the card's body joins it. Its icon
-/// starts where the text of a row starts, its text follows after [`ICON_GAP`], and both sit
-/// centered on the band's middle.
+/// The title band of a section card: the section's icon and bold text, both in
+/// [`SECTION_TITLE_COLOR`], on a band across the column, lighter than the window by
+/// [`SECTION_TITLE_LIGHTENING`], with the rounded corners of a control at the top and square
+/// corners at the bottom, where the card's body joins it. Its icon starts where the text of a row
+/// starts, its text follows after [`ICON_GAP`], and both sit centered on the band's middle.
 fn section_title(icon: Icon, title: &str) -> Element<'_, Message> {
+    let color = *SECTION_TITLE_COLOR;
     container(
         row![
-            icon_beside_text(icon, text::secondary),
-            text(title)
-                .size(TEXT_SIZE)
-                .font(fonts::TITLE)
-                .style(text::secondary),
+            icon_beside_text(icon, color),
+            text(title).size(TEXT_SIZE).font(fonts::TITLE).color(color),
         ]
         .spacing(ICON_GAP)
         .align_y(iced::Center),
@@ -364,19 +362,20 @@ fn section_title(icon: Icon, title: &str) -> Element<'_, Message> {
 }
 
 /// An icon in front of ordinary text in a row that centers its items vertically: [`ICON_SIZE`]
-/// square, tinted with the color of the text style `tint`, the text's own style, so that it
-/// matches the text. Every icon of the window goes through here.
+/// square, tinted with `tint`, the color of the text beside it, so that it matches the text.
+/// Every icon of the window goes through here.
 ///
 /// The row centers the icon on the middle of the text's line box, above the middle of its
 /// capitals by [`capital_lift`], so the icon is moved down by that much and its middle lands on
 /// the capitals' middle. Its secondary layer keeps the opacity its file sets, so the tint keeps
 /// Phosphor's duotone look.
-fn icon_beside_text<'a>(icon: Icon, tint: fn(&Theme) -> text::Style) -> Element<'a, Message> {
-    container(svg(icon.handle()).width(ICON_SIZE).height(ICON_SIZE).style(
-        move |theme: &Theme, _status| svg::Style {
-            color: tint(theme).color,
-        },
-    ))
+fn icon_beside_text<'a>(icon: Icon, tint: Color) -> Element<'a, Message> {
+    container(
+        svg(icon.handle())
+            .width(ICON_SIZE)
+            .height(ICON_SIZE)
+            .style(move |_theme: &Theme, _status| svg::Style { color: Some(tint) }),
+    )
     .padding(Padding {
         top: 2.0 * capital_lift(),
         ..Padding::ZERO
@@ -498,22 +497,11 @@ fn window_background(theme: &Theme) -> Color {
 /// Returns `color` lightened by `share`, the share of the way to white it moves, keeping its
 /// opacity.
 fn lighter(color: Color, share: f32) -> Color {
-    Color {
-        r: color.r + (1.0 - color.r) * share,
-        g: color.g + (1.0 - color.g) * share,
-        b: color.b + (1.0 - color.b) * share,
-        ..color
-    }
+    theme::mix(color, Color::WHITE, share)
 }
 
 /// Returns `color` darkened by `share`, the share of its brightness it loses, keeping its
 /// opacity.
 fn darker(color: Color, share: f32) -> Color {
-    let kept = 1.0 - share;
-    Color {
-        r: color.r * kept,
-        g: color.g * kept,
-        b: color.b * kept,
-        ..color
-    }
+    theme::mix(color, Color::BLACK, share)
 }
