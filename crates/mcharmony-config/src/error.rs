@@ -8,7 +8,7 @@ pub enum Error {
     MissingFile(&'static str),
     /// A file is not JSON of the expected format. The first value names the file.
     #[error("the file {0} could not be parsed: {1}")]
-    Malformed(String, #[source] serde_json::Error),
+    Malformed(&'static str, #[source] serde_json::Error),
     /// The file is not a McHarmony backup.
     #[error("the file is not a McHarmony backup")]
     NotABackup,

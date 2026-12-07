@@ -123,7 +123,7 @@ fn parse_file<Shape: DeserializeOwned>(
     name: &'static str,
 ) -> Result<Shape, Error> {
     let text = files.get(name).ok_or(Error::MissingFile(name))?;
-    serde_json::from_str(text).map_err(|error| Error::Malformed(name.to_owned(), error))
+    serde_json::from_str(text).map_err(|error| Error::Malformed(name, error))
 }
 
 /// Turns a raw activity into an [`Activity`] and takes its button map out of `maps`.
@@ -334,7 +334,7 @@ mod tests {
             .collect();
         assert!(matches!(
             Configuration::parse(&files),
-            Err(Error::Malformed(name, _)) if name == DEVICE_LIST
+            Err(Error::Malformed(DEVICE_LIST, _))
         ));
     }
 }
