@@ -65,7 +65,8 @@ pub struct Texts {
     pub unreadable_remote: &'static str,
     /// Shown when the system gives no access to USB devices, so no remote can be looked for.
     pub usb_unavailable: &'static str,
-    /// Label in front of the remote's model name.
+    /// Label in front of a model name: the connected remote's in the header, and a device's in its
+    /// detail.
     pub model_label: &'static str,
     /// Label in front of the remote's firmware version.
     pub firmware_label: &'static str,
