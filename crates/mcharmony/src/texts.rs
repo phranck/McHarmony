@@ -125,6 +125,10 @@ pub struct Texts {
     pub remote_function_label: &'static str,
     /// Stands for a device that a button refers to but the configuration does not hold.
     pub unknown_device: &'static str,
+    /// Stands between a label and what follows it, such as `Long press` and the action.
+    pub label_separator: &'static str,
+    /// Stands between a device's name and the command a button sends to it.
+    pub command_separator: &'static str,
 }
 
 /// The English texts.
@@ -160,6 +164,8 @@ pub const ENGLISH: Texts = Texts {
     double_press_label: "Double press",
     remote_function_label: "Remote",
     unknown_device: "Unknown device",
+    label_separator: ": ",
+    command_separator: " · ",
 };
 
 /// The German texts.
@@ -195,6 +201,8 @@ pub const GERMAN: Texts = Texts {
     double_press_label: "Doppelter Druck",
     remote_function_label: "Fernbedienung",
     unknown_device: "Unbekanntes Gerät",
+    label_separator: ": ",
+    command_separator: " · ",
 };
 
 #[cfg(test)]

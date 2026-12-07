@@ -327,7 +327,8 @@ fn press_lines(
     ] {
         if let Some(action) = action {
             lines.push(format!(
-                "{label}: {}",
+                "{label}{}{}",
+                texts.label_separator,
                 action_text(texts, configuration, action)
             ));
         }
@@ -339,9 +340,16 @@ fn press_lines(
 fn action_text(texts: &Texts, configuration: &Configuration, action: &Action) -> String {
     match action {
         Action::Command { device, command } => {
-            format!("{} · {command}", device_name(texts, configuration, *device))
+            format!(
+                "{}{}{command}",
+                device_name(texts, configuration, *device),
+                texts.command_separator
+            )
         }
-        Action::Function(name) => format!("{}: {name}", texts.remote_function_label),
+        Action::Function(name) => format!(
+            "{}{}{name}",
+            texts.remote_function_label, texts.label_separator
+        ),
     }
 }
 
