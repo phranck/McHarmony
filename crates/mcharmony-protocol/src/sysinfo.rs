@@ -6,7 +6,10 @@
 use crate::error::Error;
 
 /// Path of the system information file on the remote.
-pub const SYSINFO_PATH: &str = "/sys/sysinfo";
+pub(crate) const SYSINFO_PATH: &str = "/sys/sysinfo";
+
+/// Separates the key from the value on a line of `/sys/sysinfo`.
+const KEY_VALUE_SEPARATOR: char = ' ';
 
 /// Key of the line that holds the USB product id, for example `usb_product_id 0xc12b`.
 const PRODUCT_ID_KEY: &str = "usb_product_id";
@@ -21,19 +24,18 @@ const HEX_PREFIX: &str = "0x";
 const HEX_RADIX: u32 = 16;
 
 /// USB product id of the Harmony Touch.
-pub const HARMONY_TOUCH_PRODUCT_ID: u16 = 0xC12B;
+pub(crate) const HARMONY_TOUCH_PRODUCT_ID: u16 = 0xC12B;
 
 /// The remote models McHarmony supports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
-    /// The Harmony Touch, USB product id `0xC12B`.
+    /// The Harmony Touch, USB product id `HARMONY_TOUCH_PRODUCT_ID`.
     HarmonyTouch,
 }
 
 impl Model {
     /// Maps a USB product id to its model, or `None` for a remote McHarmony does not support.
-    #[must_use]
-    pub const fn from_product_id(product_id: u16) -> Option<Self> {
+    pub(crate) const fn from_product_id(product_id: u16) -> Option<Self> {
         match product_id {
             HARMONY_TOUCH_PRODUCT_ID => Some(Self::HarmonyTouch),
             _ => None,
@@ -66,14 +68,14 @@ impl SysInfo {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MissingSysInfo`] when `usb_product_id` or `fw_ver` is absent,
+    /// Returns [`Error::MissingSysInfo`] when [`PRODUCT_ID_KEY`] or [`FIRMWARE_KEY`] is absent,
     /// [`Error::InvalidSysInfo`] when the product id is not a hexadecimal number, and
     /// [`Error::UnsupportedModel`] when it names a remote McHarmony does not support.
-    pub fn parse(content: &[u8]) -> Result<Self, Error> {
+    pub(crate) fn parse(content: &[u8]) -> Result<Self, Error> {
         let text = String::from_utf8_lossy(content);
         let value_of = |wanted: &'static str| {
             text.lines()
-                .filter_map(|line| line.trim().split_once(' '))
+                .filter_map(|line| line.trim().split_once(KEY_VALUE_SEPARATOR))
                 .find(|(key, _)| *key == wanted)
                 .map(|(_, value)| value.trim().to_owned())
                 .ok_or(Error::MissingSysInfo { key: wanted })
@@ -97,21 +99,15 @@ impl SysInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::TOUCH_SYSINFO;
+    use crate::fixtures::{touch, touch_sysinfo};
 
+    /// The measured `/sys/sysinfo` names a Harmony Touch and its firmware version.
     #[test]
     fn reads_model_and_firmware_of_a_harmony_touch() {
-        let info = SysInfo::parse(TOUCH_SYSINFO.as_bytes()).unwrap();
-        assert_eq!(
-            info,
-            SysInfo {
-                model: Model::HarmonyTouch,
-                firmware: "4.15.330".to_owned(),
-            }
-        );
-        assert_eq!(info.model.name(), "Harmony Touch");
+        assert_eq!(SysInfo::parse(touch_sysinfo().as_bytes()).unwrap(), touch());
     }
 
+    /// A file without the firmware line is reported with the missing key.
     #[test]
     fn reports_a_missing_firmware_line() {
         let result = SysInfo::parse(b"usb_product_id 0xc12b\n");
@@ -121,9 +117,10 @@ mod tests {
         ));
     }
 
+    /// A product id without the hexadecimal prefix cannot be read.
     #[test]
     fn reports_an_unreadable_product_id() {
-        let result = SysInfo::parse(b"usb_product_id c12b\nfw_ver 4.15.330\n");
+        let result = SysInfo::parse(b"usb_product_id c12b\nfw_ver 1.0\n");
         assert!(matches!(
             result,
             Err(Error::InvalidSysInfo {
@@ -132,6 +129,7 @@ mod tests {
         ));
     }
 
+    /// A product id of another remote is reported as unsupported.
     #[test]
     fn reports_an_unsupported_remote() {
         let result = SysInfo::parse(b"usb_product_id 0xc11f\nfw_ver 1.0\n");

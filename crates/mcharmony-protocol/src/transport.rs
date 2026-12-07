@@ -7,12 +7,12 @@ use crate::frame::REPORT_SIZE;
 
 /// One input report of the remote, always [`REPORT_SIZE`] bytes, padded with zeros where the
 /// remote sent fewer.
-pub type Report = [u8; REPORT_SIZE];
+pub(crate) type Report = [u8; REPORT_SIZE];
 
 /// Moves reports between the host and the remote.
 ///
-/// [`crate::HidTransport`] talks to a real remote over USB HID. Tests use a fake remote.
-pub trait Transport {
+/// `HidTransport` talks to a real remote over USB HID. Tests use a fake remote.
+pub(crate) trait Transport {
     /// Sends `frame` as one output report, padded with zeros to [`REPORT_SIZE`].
     ///
     /// # Errors

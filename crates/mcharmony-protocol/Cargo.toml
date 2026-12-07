@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Exposes the `fixtures` module, what the measured Touch reported, to the tests of other crates.
+fixtures = []
+
 [dependencies]
 hidapi.workspace = true
 thiserror.workspace = true

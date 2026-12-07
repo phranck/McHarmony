@@ -12,33 +12,25 @@ use crate::sysinfo::HARMONY_TOUCH_PRODUCT_ID;
 use crate::transport::{Report, Transport};
 
 /// Logitech's USB vendor id.
-pub const LOGITECH_VENDOR_ID: u16 = 0x046D;
+const LOGITECH_VENDOR_ID: u16 = 0x046D;
 
 /// The report id `hidapi` expects in front of an output report of a device without report ids.
 const NO_REPORT_ID: u8 = 0x00;
 
 /// A Harmony Touch opened over USB HID.
-pub struct HidTransport {
+pub(crate) struct HidTransport {
     /// The open device. Dropping it closes the device.
     device: HidDevice,
 }
 
 impl HidTransport {
-    /// Returns whether a Harmony Touch is in `api`'s device list.
-    ///
-    /// The list is as fresh as the last `HidApi::refresh_devices` call on `api`.
-    #[must_use]
-    pub fn is_connected(api: &HidApi) -> bool {
-        find_touch(api).is_some()
-    }
-
     /// Opens the first Harmony Touch in `api`'s device list.
     ///
     /// # Errors
     ///
     /// Returns [`Error::NotConnected`] when the list holds no Harmony Touch, and
     /// [`Error::Transport`] when the device cannot be opened.
-    pub fn open(api: &HidApi) -> Result<Self, Error> {
+    pub(crate) fn open(api: &HidApi) -> Result<Self, Error> {
         let info = find_touch(api).ok_or(Error::NotConnected)?;
         let device = info
             .open_device(api)
@@ -48,14 +40,17 @@ impl HidTransport {
 }
 
 /// Finds the first device with the Harmony Touch's vendor and product id in `api`'s device list.
-fn find_touch(api: &HidApi) -> Option<&DeviceInfo> {
+///
+/// The list is as fresh as the last `HidApi::refresh_devices` call on `api`.
+pub(crate) fn find_touch(api: &HidApi) -> Option<&DeviceInfo> {
     api.device_list().find(|info| {
         info.vendor_id() == LOGITECH_VENDOR_ID && info.product_id() == HARMONY_TOUCH_PRODUCT_ID
     })
 }
 
 impl Transport for HidTransport {
-    /// Sends `frame` as one output report behind the report id 0, padded with zeros.
+    /// Sends `frame` as one output report behind the report id [`NO_REPORT_ID`], padded with
+    /// zeros.
     fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
         let mut report = [0; REPORT_SIZE + 1];
         report[0] = NO_REPORT_ID;

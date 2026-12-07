@@ -12,5 +12,8 @@ iced.workspace = true
 mcharmony-protocol.workspace = true
 sys-locale.workspace = true
 
+[dev-dependencies]
+mcharmony-protocol = { workspace = true, features = ["fixtures"] }
+
 [lints]
 workspace = true

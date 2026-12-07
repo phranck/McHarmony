@@ -2,6 +2,9 @@
 //!
 //! Each language is one value of [`Texts`], so a table that lacks a text does not compile.
 
+/// The app's name, the same in every language.
+const APP_NAME: &str = "McHarmony";
+
 /// Primary language subtag of German in a locale such as `de-DE` or `de_AT`.
 const GERMAN_SUBTAG: &str = "de";
 
@@ -60,6 +63,8 @@ pub struct Texts {
     /// Shown when a Harmony Touch is connected but did not answer the handshake or the read of
     /// its system information.
     pub unreadable_remote: &'static str,
+    /// Shown when the system gives no access to USB devices, so no remote can be looked for.
+    pub usb_unavailable: &'static str,
     /// Label in front of the remote's model name.
     pub model_label: &'static str,
     /// Label in front of the remote's firmware version.
@@ -68,18 +73,20 @@ pub struct Texts {
 
 /// The English texts.
 pub const ENGLISH: Texts = Texts {
-    window_title: "McHarmony",
+    window_title: APP_NAME,
     no_remote: "No remote is connected.",
     unreadable_remote: "A remote is connected, but it could not be read. Unplug it and plug it in again.",
+    usb_unavailable: "USB devices cannot be accessed, so McHarmony cannot look for a remote.",
     model_label: "Model",
     firmware_label: "Firmware",
 };
 
 /// The German texts.
 pub const GERMAN: Texts = Texts {
-    window_title: "McHarmony",
+    window_title: APP_NAME,
     no_remote: "Keine Fernbedienung angeschlossen.",
     unreadable_remote: "Eine Fernbedienung ist angeschlossen, konnte aber nicht gelesen werden. Zieh sie ab und steck sie wieder ein.",
+    usb_unavailable: "Auf USB-Geräte kann nicht zugegriffen werden, deshalb kann McHarmony keine Fernbedienung suchen.",
     model_label: "Modell",
     firmware_label: "Firmware",
 };
@@ -88,6 +95,7 @@ pub const GERMAN: Texts = Texts {
 mod tests {
     use super::*;
 
+    /// Every locale whose language subtag is `de`, in any case and with any region, is German.
     #[test]
     fn chooses_german_for_every_german_locale() {
         for locale in ["de", "de-DE", "de_AT", "DE-ch", "de_DE.UTF-8"] {
@@ -99,6 +107,7 @@ mod tests {
         }
     }
 
+    /// Every other locale, a subtag that only starts with `de`, and no locale at all give English.
     #[test]
     fn falls_back_to_english() {
         for locale in [Some("en-US"), Some("fr-FR"), Some("dex"), Some(""), None] {

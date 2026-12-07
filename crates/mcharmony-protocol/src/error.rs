@@ -41,6 +41,16 @@ pub enum Error {
         report: Vec<u8>,
     },
 
+    /// A data packet carries another sequence number than the one that follows the last, so a
+    /// packet got lost.
+    #[error("data packet {received} arrived where {expected} was due")]
+    OutOfSequence {
+        /// The sequence number that was due.
+        expected: u8,
+        /// The sequence number that arrived.
+        received: u8,
+    },
+
     /// An answer or a data packet is shorter or differently built than the protocol says.
     #[error("the remote sent a malformed answer")]
     MalformedAnswer,

@@ -1,0 +1,155 @@
+//! Tests against a real Harmony Touch on USB. They are ignored by default and run with
+//! `cargo test -p mcharmony-protocol -- --ignored --nocapture --test-threads=1` while a Touch is
+//! plugged in.
+//!
+//! They send only the handshake and file reads. Each prints every report that crossed the wire.
+//! Of a data packet only its two header bytes are printed, so the serial number in
+//! `/sys/sysinfo` never appears in the output.
+
+use std::time::Duration;
+
+use super::*;
+use crate::frame::SERVICE;
+use crate::hid::HidTransport;
+use hidapi::HidApi;
+
+/// How long the burst test waits for one more data packet before it counts the burst as complete.
+const EXTRA_PACKET_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Number of leading bytes of a command frame or answer that the trace prints.
+const TRACED_FRAME_BYTES: usize = 12;
+
+/// Number of header bytes of a data packet that the trace prints: sequence and length.
+const TRACED_PACKET_BYTES: usize = 2;
+
+/// The packet count the burst test announces, data packets and the extra one together. It is less
+/// than `/sys/sysinfo` needs, so the test shows whether the Touch follows the announcement.
+const SHORT_ANNOUNCEMENT: u8 = 2;
+
+/// A transport that prints every report it sends and receives, without data payloads.
+struct TracingTransport {
+    /// The real transport underneath.
+    inner: HidTransport,
+}
+
+/// Prints `report` with `direction`, cut to its header when it is a data packet.
+fn trace(direction: &str, report: &[u8]) {
+    let shown = if report.first() == Some(&SERVICE) {
+        TRACED_FRAME_BYTES
+    } else {
+        TRACED_PACKET_BYTES
+    };
+    let bytes: Vec<String> = report
+        .iter()
+        .take(shown)
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    println!("{direction} {}", bytes.join(" "));
+}
+
+impl Transport for TracingTransport {
+    /// Prints and sends `frame`.
+    fn send(&mut self, frame: &[u8]) -> Result<(), crate::error::TransportError> {
+        trace(">", frame);
+        self.inner.send(frame)
+    }
+
+    /// Receives a report and prints it, or prints that none arrived.
+    fn receive(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<Report>, crate::error::TransportError> {
+        let report = self.inner.receive(timeout)?;
+        match &report {
+            Some(report) => trace("<", report),
+            None => println!("< (none within {timeout:?})"),
+        }
+        Ok(report)
+    }
+}
+
+/// Opens the plugged-in Touch behind a [`TracingTransport`] and runs the handshake.
+fn connect() -> Session<TracingTransport> {
+    let mut api = HidApi::new().expect("USB access");
+    api.refresh_devices().expect("device list");
+    let inner = HidTransport::open(&api).expect("a plugged-in Harmony Touch");
+    Session::connect(TracingTransport { inner }).expect("handshake")
+}
+
+/// Reads `/sys/sysinfo` the way the app does, prints the whole exchange, and checks that a Touch
+/// answered.
+#[test]
+#[ignore = "needs a Harmony Touch on USB"]
+fn traces_reading_sysinfo_on_a_real_touch() {
+    let mut session = connect();
+    let info = session.read_sysinfo().expect("sysinfo");
+    println!("model {:?}, firmware {}", info.model, info.firmware);
+    assert_eq!(info.model, crate::sysinfo::Model::HarmonyTouch);
+}
+
+/// Announces fewer packets than `/sys/sysinfo` needs and checks that the Touch still names and
+/// sends every packet of the file, with sequence numbers that follow the burst's, and that the
+/// close takes the host sequence number after the burst.
+#[test]
+#[ignore = "needs a Harmony Touch on USB"]
+fn the_burst_answer_decides_how_many_packets_come() {
+    let mut session = connect();
+    let opened = session
+        .request(
+            Command::Open,
+            &[Parameter::Text(SYSINFO_PATH), Parameter::Text(READ_MODE)],
+        )
+        .expect("open");
+    let numbers = opened.numbers().expect("open answer");
+    let handle = u8::try_from(numbers[0]).expect("handle");
+    let size = usize::try_from(numbers[1]).expect("size");
+    let packets = size.div_ceil(DATA_PACKET_PAYLOAD);
+    assert!(usize::from(SHORT_ANNOUNCEMENT) < packets + BURST_COUNT_EXTRA);
+
+    let burst_sequence = session
+        .send(
+            Command::ReadBurst,
+            &[Parameter::Byte(handle), Parameter::Byte(SHORT_ANNOUNCEMENT)],
+        )
+        .expect("burst");
+    let report = session
+        .receive_within(ANSWER_TIMEOUT, Command::ReadBurst)
+        .expect("burst answer");
+    let counted = Answer::parse(&report, Command::ReadBurst, burst_sequence)
+        .and_then(|answer| answer.numbers())
+        .expect("burst answer");
+    assert_eq!(
+        counted,
+        [
+            u32::from(handle),
+            u32::try_from(packets + BURST_COUNT_EXTRA).unwrap()
+        ]
+    );
+
+    let mut expected = burst_sequence;
+    let mut received = 0;
+    while let Some(report) = session
+        .transport
+        .receive(EXTRA_PACKET_TIMEOUT)
+        .expect("receive")
+    {
+        expected = following(expected);
+        assert_eq!(
+            DataPacket::parse(&report).expect("data packet").sequence,
+            expected
+        );
+        received += 1;
+    }
+    println!(
+        "file of {size} bytes, {packets} packets, announced {SHORT_ANNOUNCEMENT}, received {received}"
+    );
+    assert_eq!(received, packets);
+
+    let close_sequence = session
+        .send(Command::Close, &[Parameter::Byte(handle)])
+        .expect("close");
+    assert_eq!(close_sequence, following(burst_sequence));
+    session
+        .receive_within(ANSWER_TIMEOUT, Command::Close)
+        .expect("close answer");
+}
