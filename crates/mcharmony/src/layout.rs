@@ -359,7 +359,7 @@ fn icon_beside_text<'a>(icon: Icon, tint: Color) -> Element<'a, Message> {
             .style(move |_theme: &Theme, _status| svg::Style { color: Some(tint) }),
     )
     .padding(Padding {
-        top: 2.0 * capital_lift(),
+        top: padding_for_shift(capital_lift()),
         ..Padding::ZERO
     })
     .into()
@@ -423,15 +423,22 @@ fn capital_lift() -> f32 {
 }
 
 /// Wraps ordinary text that a row centers vertically, so that the middle of its capital letters
-/// lands on the row's middle, as a control's label does. The wrapper is taller than the text by
-/// twice [`capital_lift`] and holds the text at its top.
+/// lands on the row's middle, as a control's label does. The wrapper holds the text at its top
+/// and moves it up by [`capital_lift`] through [`padding_for_shift`].
 fn capitals_centered<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(content)
         .padding(Padding {
-            bottom: 2.0 * capital_lift(),
+            bottom: padding_for_shift(capital_lift()),
             ..Padding::ZERO
         })
         .into()
+}
+
+/// Returns the padding on one side of an element that a row centers vertically which moves the
+/// element's content by `shift` toward the other side: twice `shift`, because the row centers
+/// the padded element as a whole, so the content moves by only half of the padding.
+fn padding_for_shift(shift: f32) -> f32 {
+    2.0 * shift
 }
 
 /// The style of a button in the header: filled like iced's secondary button, with its label in
