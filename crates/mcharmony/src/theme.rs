@@ -15,9 +15,9 @@ const NAME: &str = "McHarmony";
 /// the build reads from the Touch's 3D model.
 pub const ACCENT: Color = BLUE_KEY_COLOR;
 
-/// The color of text on [`ACCENT`]: the window's own text color, light like the text beside it.
-/// iced would pick a dark text on a bright accent, so a control on the accent sets this one.
-pub const ACCENT_TEXT: Color = Palette::DARK.text;
+/// The color of text on [`ACCENT`]: white, on every accent. iced would pick a dark text on a
+/// bright accent, so a control on the accent sets this one.
+pub const ACCENT_TEXT: Color = Color::WHITE;
 
 /// The window's only theme: iced's dark palette with [`ACCENT`] as its primary color. McHarmony
 /// has no light theme, so the window is dark whatever the system appearance is.

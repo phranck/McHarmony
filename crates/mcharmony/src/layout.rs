@@ -388,7 +388,7 @@ fn capitals_centered<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a
 }
 
 /// The style of a selected sidebar row: filled with the accent like iced's primary button, with
-/// its text in [`ACCENT_TEXT`] so that it stays light on every accent.
+/// its text in [`ACCENT_TEXT`], white on every accent.
 fn selected(theme: &Theme, status: button::Status) -> button::Style {
     button::Style {
         text_color: ACCENT_TEXT,
