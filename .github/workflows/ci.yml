@@ -25,10 +25,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # hidapi builds its hidraw backend against libudev on Linux.
+      # hidapi builds its libusb backend against libusb-1.0 on Linux.
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes libudev-dev
+        run: sudo apt-get update && sudo apt-get install --yes libusb-1.0-0-dev
 
       # Installs the exact toolchain that rust-toolchain.toml pins, with rustfmt and clippy.
       - name: Install the pinned Rust toolchain

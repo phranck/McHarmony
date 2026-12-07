@@ -1,6 +1,6 @@
 //! The USB HID transport to a real Harmony Touch, through `hidapi`.
 //!
-//! `hidapi` uses `IOHIDManager` on macOS and `hidraw` on Linux.
+//! `hidapi` uses `IOHIDManager` on macOS and `libusb` on Linux.
 
 use std::time::Duration;
 

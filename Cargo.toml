@@ -12,7 +12,9 @@ repository = "https://github.com/phranck/McHarmony"
 # `mcharmony-read-config` turns Ctrl-C, and through `termination` also SIGTERM and SIGHUP, into a
 # cancel, so that the developer flag is cleared before the process ends. Only that crate uses it.
 ctrlc = { version = "3.5.4", features = ["termination"] }
-hidapi = "2.6.7"
+# The default features pick the hidraw backend on Linux, which never sees a Harmony remote.
+# `mcharmony-protocol` picks the Linux backend itself.
+hidapi = { version = "2.6.7", default-features = false }
 iced = { version = "0.14.0", features = ["image-without-codecs"] }
 # iced decodes images through this crate. Only the PNG decoder is switched on, because the
 # renders the window shows are PNG files.
