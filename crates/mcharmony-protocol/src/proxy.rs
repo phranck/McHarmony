@@ -2,7 +2,8 @@
 //! the host answers them.
 //!
 //! The steps follow `docs/protocol/HARMONY-TOUCH-PROTOCOL.md`, section "The sync is a proxy".
-//! A [`ProxyHandler`] decides what each request is answered with and sees every exchange.
+//! A [`ProxyHandler`] sees every exchange and decides what each request is answered with, and
+//! this module owns the format of those answers.
 
 use std::collections::hash_map::RandomState;
 use std::fmt::Write as _;
@@ -13,58 +14,68 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::error::Error;
-use crate::hlapi::{check_success, exchange, parse_answer};
+use crate::hlapi::{SUCCESS_CODE, check_success, exchange, parse_answer};
 use crate::session::{BurstEnd, Session};
 use crate::transport::Transport;
 
-/// The request that starts a reverse sync, in which the remote sends its configuration to the
-/// host.
-pub(crate) const REVERSE_SYNC_REQUEST: &str = "vnd.logitech.setup/vnd.logitech.syncRemoteChanges";
+/// The request that starts a reverse sync, in which the remote sends the host what changed on
+/// it.
+const REVERSE_SYNC_REQUEST: &str = "vnd.logitech.setup/vnd.logitech.syncRemoteChanges";
 
 /// The request that fetches the next requests of the remote, followed by the session id.
-pub(crate) const PROXY_READ_PREFIX: &str =
-    "vnd.logitech.proxy/vnd.logitech.request?read&sessionId=";
+const PROXY_READ_PREFIX: &str = "vnd.logitech.proxy/vnd.logitech.request?read&sessionId=";
 
 /// The request that hands the answers back to the remote, followed by the session id,
 /// [`RESPONSES_ARGUMENT`] and the URL-encoded answers.
-pub(crate) const PROXY_WRITE_PREFIX: &str =
-    "vnd.logitech.proxy/vnd.logitech.response?write&sessionId=";
+const PROXY_WRITE_PREFIX: &str = "vnd.logitech.proxy/vnd.logitech.response?write&sessionId=";
 
 /// The argument of a [`PROXY_WRITE_PREFIX`] request that carries the URL-encoded answers.
-pub(crate) const RESPONSES_ARGUMENT: &str = "&responses=";
+const RESPONSES_ARGUMENT: &str = "&responses=";
 
 /// The request that announces the length of the URL-encoded answers before they are written,
 /// followed by that length in bytes.
-pub(crate) const CONTENT_LENGTH_PREFIX: &str = "Content-Length: ";
+const CONTENT_LENGTH_PREFIX: &str = "Content-Length: ";
 
 /// The URI of the request with which the remote ends the sync.
-pub(crate) const FINISHED_URI: &str = "proxy://Finished";
+const FINISHED_URI: &str = "proxy://Finished";
 
 /// The URI of the request with which the remote aborts the sync.
-pub(crate) const ABORT_URI: &str = "proxy://Abort";
+const ABORT_URI: &str = "proxy://Abort";
 
 /// How long Logitech's desktop app waits after a poll that brought no requests.
-pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(3);
+const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
 /// How many polls without requests Logitech's desktop app makes before it gives up.
-pub(crate) const MAX_EMPTY_POLLS: usize = 20;
+const MAX_EMPTY_POLLS: usize = 20;
 
 /// How many polls with requests the loop answers before it stops on its own. Logitech's desktop
-/// app sets no such limit. It keeps a remote that never sends `proxy://Finished` from holding
-/// the loop forever, and lies far above the rounds a sync of about 20 seconds can take.
-pub(crate) const MAX_ROUNDS: usize = 500;
+/// app sets no such limit. It keeps a remote that never sends [`FINISHED_URI`] from holding the
+/// loop forever, and lies far above the rounds a sync of about 20 seconds can take.
+const MAX_ROUNDS: usize = 500;
 
-/// The key of the list of requests in the `result` object of a poll answer.
+/// The key of the request list in the JSON text a poll answer carries under [`RESULT_KEY`].
 const REQUESTS_KEY: &str = "requests";
 
-/// The key of the result object in a poll answer.
+/// The key of the result in a poll answer.
 const RESULT_KEY: &str = "result";
 
 /// The key of a request's or an answer's URI.
-pub(crate) const URI_KEY: &str = "uri";
+const URI_KEY: &str = "uri";
 
 /// The key of the answers list in what the host writes back.
 const RESPONSES_KEY: &str = "responses";
+
+/// The key of the status code in an answer to a request of the remote.
+const STATUS_CODE_KEY: &str = "statusCode";
+
+/// The key of the content type in an answer to a request of the remote.
+const BODY_TYPE_KEY: &str = "body-type";
+
+/// The content type Logitech's desktop app names in its answers to requests for JSON content.
+const JSON_BODY_TYPE: &str = "application/json";
+
+/// The key of the entity tag in an answer to a request of the remote.
+const ETAG_KEY: &str = "etag";
 
 /// Bytes that `encodeURIComponent` leaves as they are, besides ASCII letters and digits.
 const UNRESERVED_MARKS: &[u8] = b"-_.!~*'()";
@@ -85,13 +96,13 @@ const SESSION_ID_SEPARATOR: char = '-';
 /// How the loop ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The remote sent [`FINISHED_URI`], and its answer was written back.
+    /// The remote sent `proxy://Finished`, and its answer was written back.
     Finished,
-    /// The remote sent [`ABORT_URI`], and its answer was written back.
+    /// The remote sent `proxy://Abort`, and its answer was written back.
     Aborted,
-    /// [`MAX_EMPTY_POLLS`] polls in a row brought no requests.
+    /// As many polls in a row as Logitech's desktop app makes brought no requests.
     Idle,
-    /// [`MAX_ROUNDS`] polls brought requests without the remote ending the sync.
+    /// The loop answered its limit of polls with requests without the remote ending the sync.
     RoundLimit,
 }
 
@@ -132,21 +143,19 @@ impl Default for ProxySettings {
 /// [`CONTENT_LENGTH_PREFIX`] and written with [`PROXY_WRITE_PREFIX`] under the poll's session
 /// id. Polls go out as plain bursts, and the announcement and the answers with a done packet,
 /// as Logitech's desktop app does. `settings` sets the wait after an empty poll and how many
-/// empty polls in a row end the loop.
+/// empty polls in a row end the loop. After [`MAX_ROUNDS`] polls with requests the loop stops.
 ///
 /// # Errors
 ///
 /// Returns the errors of the hlapi exchanges, [`Error::HlapiAnswer`] when an answer is not
-/// `Response,` and JSON, and [`Error::HlapiStatus`] when a poll or a written answer is not
-/// acknowledged with success.
+/// `Response,` and JSON or a poll's result has an unknown form, and [`Error::HlapiStatus`] when a
+/// poll or a written answer is not acknowledged with success.
 pub(crate) fn reverse_sync<T: Transport>(
     session: &mut Session<T>,
     handler: &mut impl ProxyHandler,
     settings: ProxySettings,
 ) -> Result<Outcome, Error> {
-    let answer = exchange(session, REVERSE_SYNC_REQUEST, BurstEnd::Plain)?;
-    handler.exchanged(REVERSE_SYNC_REQUEST, &answer);
-    parse_answer(&answer)?;
+    send(session, handler, REVERSE_SYNC_REQUEST, BurstEnd::Plain)?;
 
     let mut rounds = 0;
     let mut empty_polls = 0;
@@ -197,13 +206,43 @@ pub(crate) fn reverse_sync<T: Transport>(
     Ok(Outcome::RoundLimit)
 }
 
+/// Returns the answer to one `request` of the remote that hands it no resource, in the form
+/// Logitech's desktop app writes.
+///
+/// `proxy://Finished` and `proxy://Abort` get the status [`SUCCESS_CODE`] and the URI, as the
+/// desktop app's `serviceResponseFinished` writes them. Every other request gets the status
+/// [`SUCCESS_CODE`], the URI, [`JSON_BODY_TYPE`] and a fresh entity tag, which is what the
+/// desktop app's `parseResponse` writes when a cloud call brought no resource. The desktop app
+/// writes no other status code.
+pub(crate) fn answer_without_resource(request: &Value) -> Value {
+    let uri = uri_of(request);
+    if ending_of(uri).is_some() {
+        json!({ STATUS_CODE_KEY: SUCCESS_CODE, URI_KEY: uri })
+    } else {
+        json!({
+            STATUS_CODE_KEY: SUCCESS_CODE,
+            URI_KEY: uri,
+            BODY_TYPE_KEY: JSON_BODY_TYPE,
+            ETAG_KEY: new_session_id(),
+        })
+    }
+}
+
+/// Returns the URI of a request or an answer object, or an empty text when it has none.
+pub(crate) fn uri_of(object: &Value) -> &str {
+    object
+        .get(URI_KEY)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
 /// Writes `request` framed as `end`, shows the exchange to `handler`, and returns the parsed
-/// answer once it carries the success code.
+/// answer, whatever status code it carries.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`exchange`], [`parse_answer`] and [`check_success`].
-fn post<T: Transport>(
+/// Returns the errors of [`exchange`] and [`parse_answer`].
+fn send<T: Transport>(
     session: &mut Session<T>,
     handler: &mut impl ProxyHandler,
     request: &str,
@@ -211,19 +250,33 @@ fn post<T: Transport>(
 ) -> Result<Value, Error> {
     let answer = exchange(session, request, end)?;
     handler.exchanged(request, &answer);
-    let value = parse_answer(&answer)?;
+    parse_answer(&answer)
+}
+
+/// Sends `request` like [`send`] and returns the parsed answer once it carries the success code.
+///
+/// # Errors
+///
+/// Returns the errors of [`send`] and [`check_success`].
+fn post<T: Transport>(
+    session: &mut Session<T>,
+    handler: &mut impl ProxyHandler,
+    request: &str,
+    end: BurstEnd,
+) -> Result<Value, Error> {
+    let value = send(session, handler, request, end)?;
     check_success(&value)?;
     Ok(value)
 }
 
 /// Returns the requests of a poll answer. The Touch sends the request list as a JSON text in
-/// `result`, so that text is parsed. An answer without a result, or with `null`, holds no
+/// [`RESULT_KEY`], so that text is parsed. An answer without a result, or with `null`, holds no
 /// requests.
 ///
 /// # Errors
 ///
-/// Returns [`Error::HlapiAnswer`] when `result` is neither absent, `null` nor a JSON text with a
-/// `requests` list, so that an unknown form stops the loop instead of passing as empty.
+/// Returns [`Error::HlapiAnswer`] when the result is neither absent, `null` nor a JSON text with
+/// a [`REQUESTS_KEY`] list, so that an unknown form stops the loop instead of passing as empty.
 fn requests_of(poll: &Value) -> Result<Vec<Value>, Error> {
     match poll.get(RESULT_KEY) {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -248,7 +301,7 @@ fn ending_of(uri: &str) -> Option<Outcome> {
 /// Encodes `text` as JavaScript's `encodeURIComponent` does: ASCII letters, digits and
 /// [`UNRESERVED_MARKS`] stay, every other byte of the UTF-8 form becomes `%` and two uppercase
 /// hex digits.
-pub(crate) fn url_encode(text: &str) -> String {
+fn url_encode(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
     for &byte in text.as_bytes() {
         if byte.is_ascii_alphanumeric() || UNRESERVED_MARKS.contains(&byte) {
@@ -264,7 +317,7 @@ pub(crate) fn url_encode(text: &str) -> String {
 /// Returns a fresh session id in the 8-4-4-4-12 hex form of Logitech's `newGuid`. The digits
 /// come from the random keys of the standard library's `RandomState`, which is unpredictable
 /// enough for an id that only has to differ from the last one.
-pub(crate) fn new_session_id() -> String {
+fn new_session_id() -> String {
     let digit_count: usize = SESSION_ID_GROUPS.iter().sum();
     let mut digits = String::with_capacity(digit_count);
     while digits.len() < digit_count {
@@ -285,14 +338,6 @@ pub(crate) fn new_session_id() -> String {
     id
 }
 
-/// Returns the URI of a request or an answer object, or an empty text when it has none.
-pub(crate) fn uri_of(object: &Value) -> &str {
-    object
-        .get(URI_KEY)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::cell::RefCell;
@@ -301,6 +346,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::fake::FakeRemote;
+    use crate::fixtures::{TOUCH_FINISHED_POLL_ANSWER, TOUCH_REVERSE_SYNC_ANSWER};
     use crate::frame::Command;
     use crate::hlapi::HLAPI_PATH;
 
@@ -311,49 +357,59 @@ pub(crate) mod tests {
     /// for a plain burst, `02` for a burst that ends with a done packet.
     const BURST_COUNT_WIDTH_OFFSET: usize = 6;
 
+    /// The `mime` of a poll answer as the Touch writes it, with `/` written `\/`.
+    const POLL_MIME: &str = r"vnd.logitech.proxy\/vnd.logitech.request?read";
+
     /// Settings that never wait, so that tests run at once.
-    const NO_WAIT: ProxySettings = ProxySettings {
+    pub(crate) const NO_WAIT: ProxySettings = ProxySettings {
         poll_interval: Duration::ZERO,
         max_empty_polls: MAX_EMPTY_POLLS,
     };
 
-    /// A handler that records every exchange and answers like the capture mode.
+    /// A handler that logs every request the loop wrote and answers with the status and the URI.
     #[derive(Default)]
-    struct Recorder {
+    struct RequestLog {
         /// The requests the loop wrote, in order.
         requests: Vec<String>,
     }
 
-    impl ProxyHandler for Recorder {
-        /// Records the request.
+    impl ProxyHandler for RequestLog {
+        /// Logs the request.
         fn exchanged(&mut self, request: &str, _answer: &str) {
             self.requests.push(request.to_owned());
         }
 
         /// Answers with the status and the URI only.
         fn answer(&mut self, request: &Value) -> Value {
-            json!({"statusCode": "200", URI_KEY: uri_of(request)})
+            json!({"statusCode": "200", "uri": uri_of(request)})
         }
     }
 
-    /// Wraps the request list `requests` into a poll answer of the form the Touch with firmware
-    /// [`crate::fixtures::TOUCH_FIRMWARE`] sent: `result` holds the request list as a JSON text,
-    /// not as an object.
+    /// Writes every `/` of the JSON text `json` as `\/`, as the Touch does.
+    fn escape_slashes(json: &str) -> String {
+        json.replace('/', r"\/")
+    }
+
+    /// Wraps the request list `requests` into a poll answer in the form of
+    /// [`TOUCH_FINISHED_POLL_ANSWER`]: the list is a JSON text inside `result`, the answer names
+    /// the request in `mime`, and every `/` is written `\/` at both levels.
     pub(crate) fn poll_answer(requests: &Value) -> String {
-        let result = json!({"requests": requests}).to_string();
+        let result = escape_slashes(&json!({ REQUESTS_KEY: requests }).to_string());
+        let result = escape_slashes(&Value::String(result).to_string());
         format!(
-            "Response,{}",
-            json!({"errorMessage": "OK", "result": result, "errorCode": "200"})
+            r#"Response,{{"errorMessage":"OK","mime":"{POLL_MIME}","result":{result},"errorCode":"200"}}"#
         )
     }
 
-    /// A remote that answers the reverse sync, the length announcements and the written answers
-    /// with success, and each poll with the next of `polls`, or with no requests once they are
-    /// used up.
+    /// A remote that answers the reverse sync as the measured Touch did, the length
+    /// announcements and the written answers with success, and each poll with the next of
+    /// `polls`, or with no requests once they are used up.
     pub(crate) fn scripted_remote(polls: Vec<String>) -> FakeRemote {
         let polls = Rc::new(RefCell::new(VecDeque::from(polls)));
         FakeRemote::default().with_hlapi(move |request| {
-            if request.starts_with(PROXY_READ_PREFIX) {
+            if request == REVERSE_SYNC_REQUEST {
+                TOUCH_REVERSE_SYNC_ANSWER.to_owned()
+            } else if request.starts_with(PROXY_READ_PREFIX) {
                 polls
                     .borrow_mut()
                     .pop_front()
@@ -396,6 +452,46 @@ pub(crate) mod tests {
         assert_ne!(id, new_session_id());
     }
 
+    /// The poll answer the Touch sent holds one request, `proxy://Finished` with the verb
+    /// `POST`.
+    #[test]
+    fn reads_the_requests_of_the_poll_answer_the_touch_sent() {
+        let poll = parse_answer(TOUCH_FINISHED_POLL_ANSWER).unwrap();
+        assert_eq!(
+            requests_of(&poll).unwrap(),
+            [json!({"verb": "POST", "uri": "proxy://Finished"})]
+        );
+    }
+
+    /// The test remote's poll answers have the form the Touch sent: the same status, message
+    /// and `mime`, the request list as a JSON text, and `\/` for every `/`.
+    #[test]
+    fn makes_poll_answers_in_the_form_the_touch_sent() {
+        let requests = json!([{"verb": "POST", "uri": FINISHED_URI}]);
+        let ours = poll_answer(&requests);
+        assert!(ours.contains(r"proxy:\\\/\\\/Finished"));
+        let ours = parse_answer(&ours).unwrap();
+        let touch = parse_answer(TOUCH_FINISHED_POLL_ANSWER).unwrap();
+        for key in ["errorCode", "errorMessage", "mime"] {
+            assert_eq!(ours[key], touch[key], "{key}");
+        }
+        assert_eq!(requests_of(&ours).unwrap(), requests_of(&touch).unwrap());
+    }
+
+    /// Fed the poll answer the Touch sent, the loop writes the answer to `proxy://Finished` back
+    /// and ends.
+    #[test]
+    fn answers_the_finished_poll_the_touch_sent() {
+        let remote = scripted_remote(vec![TOUCH_FINISHED_POLL_ANSWER.to_owned()]);
+        let mut session = Session::connect(remote).unwrap();
+        let mut log = RequestLog::default();
+        let outcome = reverse_sync(&mut session, &mut log, NO_WAIT).unwrap();
+        assert_eq!(outcome, Outcome::Finished);
+        let encoded =
+            url_encode(r#"{"responses":[{"statusCode":"200","uri":"proxy://Finished"}]}"#);
+        assert!(log.requests[3].ends_with(&format!("{RESPONSES_ARGUMENT}{encoded}")));
+    }
+
     /// A reverse sync starts the sync, polls, announces and writes the answers of each poll,
     /// and ends when the remote sends `proxy://Finished`. Requests go out as plain bursts and
     /// answers with a done packet.
@@ -405,14 +501,14 @@ pub(crate) mod tests {
             poll_answer(
                 &json!([{"uri": "content://Device/1", "verb": "put", "resource": "%7B%7D"}]),
             ),
-            poll_answer(&json!([{"uri": FINISHED_URI, "verb": "get"}])),
+            poll_answer(&json!([{"uri": FINISHED_URI, "verb": "POST"}])),
         ]);
         let mut session = Session::connect(remote).unwrap();
-        let mut recorder = Recorder::default();
-        let outcome = reverse_sync(&mut session, &mut recorder, NO_WAIT).unwrap();
+        let mut log = RequestLog::default();
+        let outcome = reverse_sync(&mut session, &mut log, NO_WAIT).unwrap();
         assert_eq!(outcome, Outcome::Finished);
 
-        let requests = &recorder.requests;
+        let requests = &log.requests;
         assert_eq!(requests.len(), 7);
         assert_eq!(requests[0], REVERSE_SYNC_REQUEST);
         let session_id = requests[1].strip_prefix(PROXY_READ_PREFIX).unwrap();
@@ -446,26 +542,28 @@ pub(crate) mod tests {
     /// The remote's `proxy://Abort` ends the loop after its answer is written.
     #[test]
     fn ends_when_the_remote_aborts() {
-        let remote = scripted_remote(vec![poll_answer(&json!([{"uri": ABORT_URI}]))]);
+        let remote = scripted_remote(vec![poll_answer(
+            &json!([{"uri": ABORT_URI, "verb": "POST"}]),
+        )]);
         let mut session = Session::connect(remote).unwrap();
-        let mut recorder = Recorder::default();
-        let outcome = reverse_sync(&mut session, &mut recorder, NO_WAIT).unwrap();
+        let mut log = RequestLog::default();
+        let outcome = reverse_sync(&mut session, &mut log, NO_WAIT).unwrap();
         assert_eq!(outcome, Outcome::Aborted);
-        assert_eq!(recorder.requests.len(), 4);
+        assert_eq!(log.requests.len(), 4);
     }
 
     /// Polls without requests end the loop once the limit is reached.
     #[test]
     fn gives_up_after_the_empty_polls_limit() {
         let mut session = Session::connect(scripted_remote(Vec::new())).unwrap();
-        let mut recorder = Recorder::default();
+        let mut log = RequestLog::default();
         let settings = ProxySettings {
             max_empty_polls: 2,
             ..NO_WAIT
         };
-        let outcome = reverse_sync(&mut session, &mut recorder, settings).unwrap();
+        let outcome = reverse_sync(&mut session, &mut log, settings).unwrap();
         assert_eq!(outcome, Outcome::Idle);
-        assert_eq!(recorder.requests.len(), 1 + 2);
+        assert_eq!(log.requests.len(), 1 + 2);
     }
 
     /// A poll whose `result` is an object rather than the JSON text the Touch sends stops the
@@ -477,8 +575,8 @@ pub(crate) mod tests {
             json!({"errorCode": "200", "result": {"requests": [{"uri": FINISHED_URI}]}})
         )]);
         let mut session = Session::connect(remote).unwrap();
-        let mut recorder = Recorder::default();
-        let result = reverse_sync(&mut session, &mut recorder, NO_WAIT);
+        let mut log = RequestLog::default();
+        let result = reverse_sync(&mut session, &mut log, NO_WAIT);
         assert!(matches!(result, Err(Error::HlapiAnswer)));
     }
 
@@ -487,8 +585,29 @@ pub(crate) mod tests {
     fn stops_on_a_poll_that_fails() {
         let remote = scripted_remote(vec!["Response,{\"errorCode\":\"5500\"}".to_owned()]);
         let mut session = Session::connect(remote).unwrap();
-        let mut recorder = Recorder::default();
-        let result = reverse_sync(&mut session, &mut recorder, NO_WAIT);
+        let mut log = RequestLog::default();
+        let result = reverse_sync(&mut session, &mut log, NO_WAIT);
         assert!(matches!(result, Err(Error::HlapiStatus { code }) if code == "5500"));
+    }
+
+    /// A request for a resource is answered with success, its URI, the content type and an
+    /// entity tag, and never with a resource, as the desktop app answers a cloud call that
+    /// brought nothing. The sync's end and its abort get the status and the URI only.
+    #[test]
+    fn answers_without_a_resource_as_the_desktop_app_does() {
+        let uri = "content://Example/1";
+        let answer = answer_without_resource(&json!({"uri": uri, "verb": "get"}));
+        assert_eq!(answer["statusCode"], "200");
+        assert_eq!(answer["uri"], uri);
+        assert_eq!(answer["body-type"], "application/json");
+        assert!(answer["etag"].is_string());
+        assert!(answer.get("resource").is_none());
+
+        for end in [FINISHED_URI, ABORT_URI] {
+            assert_eq!(
+                answer_without_resource(&json!({"uri": end, "verb": "POST"})),
+                json!({"statusCode": "200", "uri": end})
+            );
+        }
     }
 }

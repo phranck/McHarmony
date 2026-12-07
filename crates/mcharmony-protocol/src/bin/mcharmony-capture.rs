@@ -1,13 +1,13 @@
-//! Captures the configuration of a connected Harmony Touch with a reverse sync.
+//! Captures what a connected Harmony Touch sends during a reverse sync.
 //!
 //! Usage: `mcharmony-capture <output-file>`. The file must not exist yet, because it is never
-//! overwritten. It receives one JSON line per hlapi exchange and holds the remote's real
-//! configuration and account data, so it belongs outside the repository. The console shows
-//! only masked progress. Ctrl-C stops the run at once.
+//! overwritten. It receives one JSON line per hlapi exchange, each written as soon as the
+//! exchange happened, and may hold the remote's configuration and account data, so it belongs
+//! outside the repository. The console shows only masked progress. Ctrl-C ends the process at
+//! once, and the file then holds every exchange up to that moment.
 
 use std::env;
 use std::fs::OpenOptions;
-use std::io::BufWriter;
 use std::process::ExitCode;
 
 use mcharmony_protocol::{HidApi, capture_reverse_sync};
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match capture_reverse_sync(&api, BufWriter::new(file), |line| println!("{line}")) {
+    match capture_reverse_sync(&api, file, |line| println!("{line}")) {
         Ok(summary) => {
             println!(
                 "{:?} after {} exchanges, written to {}",
