@@ -3,7 +3,8 @@
 //!
 //! The render pipeline writes `buttons.json` with the canvas size, the scales and the display
 //! area of the renders and the layer rectangle of every key. This script turns them into Rust
-//! constants and embeds every scale of the base render and of every key's lit layer, so the app and the renders cannot disagree about either. The model's layout holds
+//! constants and embeds every scale of the base render and of every key's lit layer, so the app
+//! and the renders cannot disagree about either. The model's layout holds
 //! the base color of every material, and the window takes its accent color from the green key's.
 
 use std::env;
@@ -108,8 +109,7 @@ fn colors(layout: &str) -> String {
 /// Returns the Rust source of the constants for the document `buttons`.
 ///
 /// `renders` is the renders directory, whose base images and lit layers [`include_bytes!`]
-/// embeds. A file that
-/// is missing there fails the build.
+/// embeds. A file that is missing there fails the build.
 fn constants(buttons: &Value, renders: &Path) -> String {
     let scales: Vec<u64> = buttons["scales"]
         .as_array()

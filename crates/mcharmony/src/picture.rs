@@ -82,7 +82,9 @@ impl Picture {
     #[must_use]
     pub fn key_area(self, key: TouchKey, slot: Size) -> Option<Rectangle> {
         match self {
-            Self::HarmonyTouch => touch_key_layer(key).map(|layer| layer.area * touch_zoom(slot)),
+            Self::HarmonyTouch => {
+                touch_key_index(key).map(|index| TOUCH_KEY_LAYERS[index].area * touch_zoom(slot))
+            }
         }
     }
 }
@@ -123,9 +125,7 @@ impl Pictures {
         scale_factor: f32,
     ) -> Option<&Handle> {
         match picture {
-            Picture::HarmonyTouch => TOUCH_KEY_LAYERS
-                .iter()
-                .position(|layer| layer.key == key)
+            Picture::HarmonyTouch => touch_key_index(key)
                 .map(|index| &self.touch_lit[index][touch_scale_index(slot, scale_factor)]),
         }
     }
@@ -140,9 +140,9 @@ impl Pictures {
     }
 }
 
-/// Returns the entry of [`TOUCH_KEY_LAYERS`] for `key`, or `None` when the Touch has no such key.
-fn touch_key_layer(key: TouchKey) -> Option<&'static KeyLayer> {
-    TOUCH_KEY_LAYERS.iter().find(|layer| layer.key == key)
+/// Returns the index of `key` in [`TOUCH_KEY_LAYERS`], or `None` when the Touch has no such key.
+fn touch_key_index(key: TouchKey) -> Option<usize> {
+    TOUCH_KEY_LAYERS.iter().position(|layer| layer.key == key)
 }
 
 /// Returns how many logical pixels one pixel of the scale 1 render takes up when the Touch is
@@ -274,8 +274,16 @@ mod tests {
         assert!(placement.display.y + placement.display.height < placement.size.height);
     }
 
-    /// The key `ok`, whose layers `buttons.json` puts at x 72, y 367, 36 wide and 35 high.
+    /// The key `ok`, whose layers cover [`OK_LAYER`].
     const OK: TouchKey = TouchKey("ok");
+
+    /// The rectangle the layers of [`OK`] cover at scale 1, `layer` of `ok` in `buttons.json`.
+    const OK_LAYER: Rectangle = Rectangle {
+        x: 72.0,
+        y: 367.0,
+        width: 36.0,
+        height: 35.0,
+    };
 
     /// A key's layer covers its rectangle from `buttons.json` at the render's own size, and grows
     /// with the picture.
@@ -286,10 +294,10 @@ mod tests {
             let area = Picture::HarmonyTouch
                 .key_area(OK, slot)
                 .expect("the Touch has an ok key");
-            assert!(close(area.x, 72.0 * zoom));
-            assert!(close(area.y, 367.0 * zoom));
-            assert!(close(area.width, 36.0 * zoom));
-            assert!(close(area.height, 35.0 * zoom));
+            assert!(close(area.x, OK_LAYER.x * zoom));
+            assert!(close(area.y, OK_LAYER.y * zoom));
+            assert!(close(area.width, OK_LAYER.width * zoom));
+            assert!(close(area.height, OK_LAYER.height * zoom));
         }
     }
 
