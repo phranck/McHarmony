@@ -38,6 +38,22 @@ pub enum Message {
     BackupSaved(FileOutcome<()>),
 }
 
+/// Where a shown configuration came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Source {
+    /// A backup file, by its name without its folder, which the header shows.
+    Backup(String),
+    /// The connected remote, read over USB.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the read of the remote in issue 12 loads its configuration with this source"
+        )
+    )]
+    Remote,
+}
+
 /// A configuration the window shows, with the files it was parsed from.
 #[derive(Debug)]
 struct Loaded {
@@ -45,8 +61,8 @@ struct Loaded {
     files: ConfigurationFiles,
     /// The configuration parsed from [`Loaded::files`].
     configuration: Configuration,
-    /// The name of the backup file the configuration came from.
-    backup_name: String,
+    /// Where the files came from.
+    source: Source,
 }
 
 /// The state of the window.
@@ -122,7 +138,7 @@ impl App {
         Task::none()
     }
 
-    /// Shows the configuration of an opened backup and selects its first entry. A backup whose
+    /// Shows the configuration of an opened backup through [`App::load`]. A backup whose
     /// configuration cannot be parsed leaves the shown configuration as it is and reports the
     /// failure.
     fn open_backup(&mut self, outcome: FileOutcome<OpenedBackup>) {
@@ -134,21 +150,34 @@ impl App {
             }
             FileOutcome::Done(backup) => backup,
         };
-        match Configuration::parse(&backup.files) {
-            Ok(configuration) => {
-                self.selection = content::first_selection(&configuration);
-                self.loaded = Some(Loaded {
-                    files: backup.files,
-                    configuration,
-                    backup_name: backup.name,
-                });
-                self.problem = None;
-            }
-            Err(error) => {
-                eprintln!("The backup's configuration could not be parsed: {error}");
-                self.problem = Some(self.texts.backup_configuration_unreadable);
-            }
+        if let Err(error) = self.load(backup.files, Source::Backup(backup.name)) {
+            eprintln!("The backup's configuration could not be parsed: {error}");
+            self.problem = Some(self.texts.backup_configuration_unreadable);
         }
+    }
+
+    /// Shows the configuration parsed from `files`, which came from `source`, selects its first
+    /// entry and clears the report of an earlier failure. Every way a configuration reaches the
+    /// window goes through here: an opened backup, and the read of the remote.
+    ///
+    /// # Errors
+    ///
+    /// Returns the parser's error when `files` cannot be parsed, and leaves the shown
+    /// configuration, the selection and the report as they are.
+    fn load(
+        &mut self,
+        files: ConfigurationFiles,
+        source: Source,
+    ) -> Result<(), mcharmony_config::Error> {
+        let configuration = Configuration::parse(&files)?;
+        self.selection = content::first_selection(&configuration);
+        self.loaded = Some(Loaded {
+            files,
+            configuration,
+            source,
+        });
+        self.problem = None;
+        Ok(())
     }
 
     /// Decides what the window shows for the remote's state, the configuration and the
@@ -183,7 +212,10 @@ impl App {
             backup_name: self
                 .loaded
                 .as_ref()
-                .map(|loaded| loaded.backup_name.as_str()),
+                .and_then(|loaded| match &loaded.source {
+                    Source::Backup(name) => Some(name.as_str()),
+                    Source::Remote => None,
+                }),
             problem: self.problem,
             picture,
             status,
@@ -619,6 +651,22 @@ mod tests {
         assert_eq!(
             content.backup_name,
             Some(backup_file_name(BACKUP_STEM).as_str())
+        );
+    }
+
+    /// A configuration read from the remote is shown like a backup's, with its first device
+    /// selected, can be saved, and names no backup file.
+    #[test]
+    fn shows_a_configuration_read_from_the_remote() {
+        let mut app = App::new(Language::English);
+        app.load(fixtures::files(), Source::Remote)
+            .expect("the fixtures parse");
+        let content = app.content();
+        assert_eq!(content.backup_name, None);
+        assert!(content.can_save);
+        assert_eq!(
+            content.detail.map(|detail| detail.title),
+            Some(RECEIVER_NAME)
         );
     }
 
