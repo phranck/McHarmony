@@ -346,12 +346,12 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::fake::FakeRemote;
-    use crate::fixtures::{TOUCH_FINISHED_POLL_ANSWER, TOUCH_REVERSE_SYNC_ANSWER};
+    use crate::fixtures::{
+        TOUCH_CONTENT_LENGTH_ANSWER, TOUCH_FINISHED_POLL_ANSWER, TOUCH_RESPONSE_WRITE_ANSWER,
+        TOUCH_REVERSE_SYNC_ANSWER,
+    };
     use crate::frame::Command;
     use crate::hlapi::HLAPI_PATH;
-
-    /// The answer of a successful hlapi request without a result.
-    const SUCCESS: &str = "Response,{\"errorCode\":\"200\",\"errorMessage\":\"OK\"}";
 
     /// Byte offset, in a write burst announcement, of the length byte of the packet count: `01`
     /// for a plain burst, `02` for a burst that ends with a done packet.
@@ -401,9 +401,9 @@ pub(crate) mod tests {
         )
     }
 
-    /// A remote that answers the reverse sync as the measured Touch did, the length
-    /// announcements and the written answers with success, and each poll with the next of
-    /// `polls`, or with no requests once they are used up.
+    /// A remote that answers the reverse sync, the length announcements and the written answers
+    /// as the measured Touch did, and each poll with the next of `polls`, or with no requests
+    /// once they are used up.
     pub(crate) fn scripted_remote(polls: Vec<String>) -> FakeRemote {
         let polls = Rc::new(RefCell::new(VecDeque::from(polls)));
         FakeRemote::default().with_hlapi(move |request| {
@@ -414,8 +414,10 @@ pub(crate) mod tests {
                     .borrow_mut()
                     .pop_front()
                     .unwrap_or_else(|| poll_answer(&json!([])))
+            } else if request.starts_with(CONTENT_LENGTH_PREFIX) {
+                TOUCH_CONTENT_LENGTH_ANSWER.to_owned()
             } else {
-                SUCCESS.to_owned()
+                TOUCH_RESPONSE_WRITE_ANSWER.to_owned()
             }
         })
     }

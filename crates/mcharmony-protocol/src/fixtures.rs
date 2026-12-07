@@ -20,6 +20,15 @@ pub const TOUCH_REVERSE_SYNC_ANSWER: &str = r#"Response,{"errorMessage":"OK","mi
 /// verb is `POST`. It holds no account data.
 pub const TOUCH_FINISHED_POLL_ANSWER: &str = r#"Response,{"errorMessage":"OK","mime":"vnd.logitech.proxy\/vnd.logitech.request?read","result":"{\"requests\":[{\"verb\":\"POST\",\"uri\":\"proxy:\\\/\\\/Finished\"}]}","errorCode":"200"}"#;
 
+/// The measured Touch's answer to a `Content-Length` announcement written with a done packet,
+/// exactly as it arrived. Unlike its other answers it carries `errorCode` as the number `200`
+/// and no `errorMessage` or `mime`. It holds no account data.
+pub const TOUCH_CONTENT_LENGTH_ANSWER: &str = r#"Response,{"result":null,"errorCode":200}"#;
+
+/// The measured Touch's answer to a `vnd.logitech.proxy/vnd.logitech.response?write` request
+/// written with a done packet, exactly as it arrived. It holds no account data.
+pub const TOUCH_RESPONSE_WRITE_ANSWER: &str = r#"Response,{"errorMessage":"OK","mime":"vnd.logitech.proxy\/vnd.logitech.response?write","result":null,"errorCode":"200"}"#;
+
 /// Returns the system information of the measured Touch.
 #[must_use]
 pub fn touch() -> SysInfo {
