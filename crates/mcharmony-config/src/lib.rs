@@ -1,10 +1,10 @@
 //! The configuration of a Logitech Harmony Touch, without USB and without a screen.
 //!
-//! [`ConfigurationFiles`] holds the files as the Touch sent them. [`Configuration::parse`] turns
-//! them into devices, activities, commands and button assignments, in the formats
-//! `docs/protocol/HARMONY-TOUCH-PROTOCOL.md` describes under "The configuration files".
-//! [`encode_backup`] stores the files in one backup file, and [`decode_backup`] reads them back
-//! unchanged. The `fixtures` feature
+//! [`ConfigurationFiles`] holds the files and images as the Touch sent them.
+//! [`Configuration::parse`] turns the files into devices, activities, commands and button
+//! assignments, in the formats `docs/protocol/HARMONY-TOUCH-PROTOCOL.md` describes under "The
+//! configuration files". [`encode_backup`] stores the files and images in one backup file, and
+//! [`decode_backup`] reads them back unchanged. The `fixtures` feature
 //! adds the `fixtures` module, an invented configuration, for the tests of other crates.
 
 mod backup;

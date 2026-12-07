@@ -1,11 +1,13 @@
-//! The backup file: every configuration file of a read in one JSON document, apart from the
-//! account settings in [`PREFERENCES`].
+//! The backup file: every configuration file and every image of a read in one JSON document,
+//! apart from the account settings in [`PREFERENCES`].
 //!
 //! The document names its format and its version, and holds each file under its name with its
-//! text exactly as the Touch sent it.
+//! text exactly as the Touch sent it, and each image under its name as the base64 text of its
+//! bytes.
 //!
 //! ```json
-//! {"format": "McHarmony backup", "version": 1, "files": {"DeviceList.json": "{...}"}}
+//! {"format": "McHarmony backup", "version": 2, "files": {"DeviceList.json": "{...}"},
+//!  "images": {"0123456789abcdef01234567.png": "iVBORw0KGgo..."}}
 //! ```
 
 use std::borrow::Cow;
@@ -22,9 +24,14 @@ pub const BACKUP_FILE_EXTENSION: &str = "mcharmony";
 /// The value of `format` in every backup, which tells a backup apart from other JSON.
 const FORMAT: &str = "McHarmony backup";
 
-/// The format version this build writes and the only one it opens. A change of the document's
-/// shape that an older build cannot read raises it.
-const VERSION: u32 = 1;
+/// The format version this build writes. A change of the document's shape that an older build
+/// would read wrongly or drop parts of raises it. Version 2 added `images`, which a build of
+/// version 1 would leave out when it saves the backup again.
+const VERSION: u32 = 2;
+
+/// The oldest format version this build opens. A backup of version 1 holds no `images`, and opens
+/// with none.
+const FIRST_VERSION: u32 = 1;
 
 /// The JSON document of a backup file.
 #[derive(Serialize, Deserialize)]
@@ -33,12 +40,13 @@ struct Document<'a> {
     format: Cow<'a, str>,
     /// The format version, [`VERSION`] in what this build writes.
     version: u32,
-    /// The configuration files.
-    files: Cow<'a, ConfigurationFiles>,
+    /// The configuration files and images, as the members `files` and `images` of the document.
+    #[serde(flatten)]
+    files: ConfigurationFiles,
 }
 
 /// Turns `files` into the bytes of a backup file, pretty printed so that a person can read it.
-/// The backup holds every file except [`PREFERENCES`].
+/// The backup holds every file except [`PREFERENCES`], and every image.
 ///
 /// # Panics
 ///
@@ -49,13 +57,14 @@ pub fn encode_backup(files: &ConfigurationFiles) -> Vec<u8> {
     let document = Document {
         format: Cow::Borrowed(FORMAT),
         version: VERSION,
-        files: Cow::Owned(files.without(PREFERENCES)),
+        files: files.without(PREFERENCES),
     };
     serde_json::to_vec_pretty(&document)
         .expect("a document of strings always serializes, since every key is a string")
 }
 
-/// Reads the files back from the bytes of a backup file.
+/// Reads the files and images back from the bytes of a backup file of a version from
+/// [`FIRST_VERSION`] to [`VERSION`].
 ///
 /// # Errors
 ///
@@ -66,10 +75,10 @@ pub fn decode_backup(bytes: &[u8]) -> Result<ConfigurationFiles, Error> {
     if document.format != FORMAT {
         return Err(Error::NotABackup);
     }
-    if document.version != VERSION {
+    if !(FIRST_VERSION..=VERSION).contains(&document.version) {
         return Err(Error::UnknownBackupVersion(document.version));
     }
-    Ok(document.files.into_owned())
+    Ok(document.files)
 }
 
 #[cfg(test)]
@@ -100,6 +109,22 @@ mod tests {
                 .get(DEVICE_LIST)
                 .is_some_and(|text| text.contains(r"\/Date("))
         );
+        assert_eq!(opened.image(fixtures::LOGO), Some(fixtures::LOGO_PNG));
+    }
+
+    /// A backup of the first format version, which held no images, opens with its files and
+    /// without images.
+    #[test]
+    fn opens_a_backup_of_the_first_version() {
+        let bytes = serde_json::json!({
+            "format": FORMAT,
+            "version": FIRST_VERSION,
+            "files": {DEVICE_LIST: "{}"},
+        })
+        .to_string();
+        let opened = decode_backup(bytes.as_bytes()).expect("the backup opens");
+        assert_eq!(opened, [(DEVICE_LIST, "{}")].into_iter().collect());
+        assert_eq!(opened.image(fixtures::LOGO), None);
     }
 
     /// A backup leaves out the Touch's `preferences`, which hold the account's access token, and
@@ -111,7 +136,8 @@ mod tests {
             .names()
             .map(|name| (name, configuration.get(name).unwrap_or_default()))
             .chain([(PREFERENCES, r#"{"authToken":"invented"}"#)])
-            .collect();
+            .collect::<ConfigurationFiles>()
+            .with_images([(fixtures::LOGO, fixtures::LOGO_PNG)]);
         let opened = decode_backup(&encode_backup(&files)).expect("the backup opens");
         assert_eq!(opened.get(PREFERENCES), None);
         assert_eq!(opened, configuration);

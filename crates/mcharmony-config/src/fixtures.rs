@@ -52,6 +52,17 @@ pub const LINEUP: &str = "CS_0123456789abcdef01234567.json";
 /// Name of the file with the favorite channels of [`TV`], `CD_` and the device's id.
 pub const FAVORITES: &str = "CD_3000001.json";
 
+/// Name of the image of an invented station logo, the station's id and `.png`, as `index.json`
+/// lists it with the type `image/png`.
+pub const LOGO: &str = "fedcba9876543210fedcba98.png";
+
+/// The bytes of [`LOGO`]: the PNG signature, an invented first chunk with bytes that are not
+/// UTF-8 and a NUL byte, and the closing `IEND` chunk. It is not a picture a decoder can show.
+pub const LOGO_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\x80\xff\"\\/\0\0\0\0IEND\xaeB`\x82";
+
+/// Every image of the invented configuration, by name.
+const IMAGES: [(&str, &[u8]); 1] = [(LOGO, LOGO_PNG)];
+
 /// Expands to the text of the fixture file `$name`, from the folder that holds every fixture.
 macro_rules! fixture {
     ($name:literal) => {
@@ -72,26 +83,24 @@ const FILES: [(&str, &str); 9] = [
     (FAVORITES, fixture!("CD_3000001.json")),
 ];
 
-/// Returns every file of the invented configuration, as a read of the remote would.
+/// Returns every file and every image of the invented configuration, as a read of the remote
+/// would.
 #[must_use]
 pub fn files() -> ConfigurationFiles {
-    FILES.into_iter().collect()
+    FILES
+        .into_iter()
+        .collect::<ConfigurationFiles>()
+        .with_images(IMAGES)
 }
 
-/// Returns every file of the invented configuration with the file `name` replaced by `text`, for
-/// a test that needs one file in another shape. The set is unchanged when it holds no file
-/// `name`.
+/// Returns every file and every image of the invented configuration with the file `name` replaced
+/// by `text`, for a test that needs one file in another shape. The set is unchanged when it holds
+/// no file `name`.
 #[must_use]
 pub fn files_with(name: &str, text: &str) -> ConfigurationFiles {
-    let all = files();
-    all.names()
-        .map(|file| {
-            let replaced = if file == name {
-                text
-            } else {
-                all.get(file).unwrap_or_default()
-            };
-            (file, replaced)
-        })
-        .collect()
+    FILES
+        .into_iter()
+        .map(|(file, content)| (file, if file == name { text } else { content }))
+        .collect::<ConfigurationFiles>()
+        .with_images(IMAGES)
 }
