@@ -78,6 +78,9 @@ enum Fault {
     Silent,
     /// The remote never answers a write burst.
     IgnoresWrites,
+    /// The remote leaves the first write burst unanswered. It behaves again once it has ignored
+    /// one.
+    IgnoresTheFirstWrite,
     /// The remote skips one sequence number after its first data packet, as if a packet got
     /// lost. It behaves again once it has skipped one.
     SkipsASequence,
@@ -91,8 +94,8 @@ enum Fault {
 
 /// The bits the Touch numbers the data packets of a read burst with. It counts on from the
 /// burst's sequence number with seven bits and sets [`REMOTE_FLAG`], so in a burst of more than
-/// 64 packets the packet numbered 127 starts with `FF`, as it did in the failed configuration
-/// read. The host compares only the low six bits.
+/// 64 packets the packet numbered 127 starts with `FF`, the byte that also starts a command
+/// frame. The host compares only the low six bits.
 const PACKET_NUMBER_MASK: u8 = 0x7F;
 
 /// Returns the number the remote gives the data packet after the one numbered `number`.
@@ -195,6 +198,12 @@ impl FakeRemote {
     /// Never answers a write burst.
     pub fn ignoring_writes(mut self) -> Self {
         self.fault = Fault::IgnoresWrites;
+        self
+    }
+
+    /// Leaves the first write burst unanswered and answers every later one.
+    pub fn ignoring_first_write(mut self) -> Self {
+        self.fault = Fault::IgnoresTheFirstWrite;
         self
     }
 
@@ -400,14 +409,17 @@ impl FakeRemote {
         self.acknowledge_when_complete(due);
     }
 
-    /// Answers the write burst once all its data and its done packet have arrived.
+    /// Answers the write burst once all its data and its done packet have arrived, unless the
+    /// fault leaves it unanswered.
     fn acknowledge_when_complete(&mut self, sequence: u8) {
         let file = self.writing.as_ref().expect("an open file");
-        if self.fault != Fault::IgnoresWrites
-            && file.content.len() == file.size
-            && !file.expects_done_packet
-        {
-            self.answer(Command::WriteBurst, sequence, &[]);
+        if file.content.len() != file.size || file.expects_done_packet {
+            return;
+        }
+        match self.fault {
+            Fault::IgnoresWrites => {}
+            Fault::IgnoresTheFirstWrite => self.fault = Fault::None,
+            _ => self.answer(Command::WriteBurst, sequence, &[]),
         }
     }
 

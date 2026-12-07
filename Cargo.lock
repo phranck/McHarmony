@@ -1650,10 +1650,17 @@ dependencies = [
 name = "mcharmony-protocol"
 version = "0.1.0"
 dependencies = [
- "ctrlc",
  "hidapi",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mcharmony-read-config"
+version = "0.1.0"
+dependencies = [
+ "ctrlc",
+ "mcharmony-protocol",
 ]
 
 [[package]]

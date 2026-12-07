@@ -3,14 +3,18 @@
 //! The steps follow `docs/protocol/HARMONY-TOUCH-PROTOCOL.md`, section "Reading the
 //! configuration". The firmware answers a file request only while the developer flag
 //! [`FLAG_PATH`] is set, and otherwise refuses it with the status code `594`. A read therefore
-//! sets the flag, reads the files and clears the flag again. Once it has tried to set the flag, it
-//! clears it on every path, an error or a cancel included, and reads it back to confirm. The clear
-//! always runs in a new session that first drops every report still waiting, because a read that
-//! failed can leave data packets behind that would otherwise pass for the clear's answers.
-//! [`reset_developer_flag`] runs the same clear on its own. A file
-//! request only reads: the firmware's handler answers `get` with the file and leaves writing to
-//! `put`, which this module never sends.
+//! sets the flag, reads the files and clears the flag again.
+//!
+//! Once a read has tried to set the flag, it clears it on every path, an error, a cancel and a
+//! panic included, and reads it back to confirm. The clear always runs in a new session that
+//! first drops every report still waiting. A read that failed can leave data packets behind,
+//! which would otherwise pass for the clear's answers. [`reset_developer_flag`] runs the same
+//! clear on its own.
+//!
+//! A file request only reads. The firmware's handler answers `get` with the file and leaves
+//! writing to `put`, which this module never sends.
 
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
@@ -18,7 +22,7 @@ use serde_json::Value;
 use crate::capture::mask;
 use crate::error::Error;
 use crate::hid::HidTransport;
-use crate::hlapi::{self, check_success, parse_answer};
+use crate::hlapi::{self, RESULT_KEY, check_success, form_of, parse_answer, without_padding};
 use crate::session::{ANSWER_TIMEOUT, BurstEnd, Session};
 use crate::transport::Transport;
 use crate::{HidApi, open_touch};
@@ -51,9 +55,6 @@ const FLAG_SET: &str = "1";
 /// writes it. It is also the only value the confirming read accepts.
 const FLAG_CLEARED: &str = "0";
 
-/// The key of an answer that carries the file.
-pub(crate) const RESULT_KEY: &str = "result";
-
 /// The key of a resource's type in an entry of `index.json`.
 const TYPE_KEY: &str = "type";
 
@@ -72,16 +73,6 @@ pub struct ConfigurationFile {
     pub name: String,
     /// The file's text, exactly as the remote's answer carries it in [`RESULT_KEY`].
     pub content: String,
-}
-
-/// What [`FLAG_PATH`] held around a clear, each as [`flag_text`] reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FlagReset {
-    /// The value before the clear wrote [`FLAG_CLEARED`].
-    pub before: String,
-    /// The value read back after the clear, which is always [`FLAG_CLEARED`], because any other
-    /// value ends the clear with [`ConfigurationError::FlagStillSet`].
-    pub after: String,
 }
 
 /// What went wrong while reading the configuration.
@@ -134,6 +125,11 @@ pub enum ConfigurationError {
 /// [`ConfigurationError`] as they describe. [`ConfigurationError::ClearFailed`] and
 /// [`ConfigurationError::FlagStillSet`] mean the flag may still be set, and they take precedence
 /// over an earlier error, which `progress` has then received.
+///
+/// # Panics
+///
+/// Resumes a panic of the read, `progress` included, once the flag has been cleared. When the
+/// clear fails after such a panic, it returns the clear's error instead.
 pub fn read_configuration(
     api: &HidApi,
     cancel: &AtomicBool,
@@ -143,10 +139,10 @@ pub fn read_configuration(
     read_with_flag(&mut session, cancel, progress)
 }
 
-/// Opens the first Harmony Touch in `api`'s device list and clears the developer flag
-/// [`FLAG_PATH`] in a new session, as [`clear_in_new_session`] describes. It sends nothing but the
-/// handshake, the reads of the flag and the write of [`FLAG_CLEARED`]. `progress` receives one
-/// line per step for the console.
+/// Opens the first Harmony Touch in `api`'s device list, clears the developer flag
+/// [`FLAG_PATH`] in a new session, as [`clear_in_new_session`] describes, and returns the value
+/// the flag held before. It sends nothing but the handshake, the reads of the flag and the write
+/// of [`FLAG_CLEARED`]. `progress` receives one line per step for the console.
 ///
 /// # Errors
 ///
@@ -155,16 +151,22 @@ pub fn read_configuration(
 pub fn reset_developer_flag(
     api: &HidApi,
     mut progress: impl FnMut(&str),
-) -> Result<FlagReset, ConfigurationError> {
+) -> Result<String, ConfigurationError> {
     let transport = HidTransport::open(api).map_err(ConfigurationError::ClearFailed)?;
     clear_in_new_session(&mut Session::before_handshake(transport), &mut progress)
 }
 
 /// Reads the configuration on a connected `session`, as [`read_configuration`] describes.
 ///
-/// Reads [`FLAG_PATH`] first and writes nothing when that fails or `cancel` is already set.
+/// Reads [`FLAG_PATH`] first and writes nothing when that fails or `cancel` is already set. The
+/// part that sets the flag and reads the files runs under [`panic::catch_unwind`], so that the
+/// clear also runs after a panic.
 ///
 /// # Errors
+///
+/// As [`read_configuration`].
+///
+/// # Panics
 ///
 /// As [`read_configuration`].
 fn read_with_flag<T: Transport>(
@@ -175,23 +177,36 @@ fn read_with_flag<T: Transport>(
     let before = session.read_file(FLAG_PATH)?;
     progress(&format!("{FLAG_PATH} holds {:?}", flag_text(&before)));
     stop_when_cancelled(cancel)?;
-    let read = session
-        .write_file(
-            FLAG_PATH,
-            FLAG_SET.as_bytes(),
-            BurstEnd::Plain,
-            ANSWER_TIMEOUT,
-        )
-        .map_err(ConfigurationError::from)
-        .and_then(|()| {
-            progress(&format!("{FLAG_PATH} set"));
-            read_files(session, cancel, &mut progress)
-        });
-    if let Err(error) = &read {
-        progress(&format!("the read stopped: {error}"));
-    }
+    let read = panic::catch_unwind(AssertUnwindSafe(|| {
+        let read = set_flag_and_read(session, cancel, &mut progress);
+        if let Err(error) = &read {
+            progress(&format!("the read stopped: {error}"));
+        }
+        read
+    }));
     clear_in_new_session(session, &mut progress)?;
-    read
+    read.unwrap_or_else(|payload| panic::resume_unwind(payload))
+}
+
+/// Writes [`FLAG_SET`] to [`FLAG_PATH`] and then reads the files, as [`read_files`] describes.
+///
+/// # Errors
+///
+/// Returns [`ConfigurationError::Protocol`] when the write fails, and the errors of
+/// [`read_files`].
+fn set_flag_and_read<T: Transport>(
+    session: &mut Session<T>,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(&str),
+) -> Result<Vec<ConfigurationFile>, ConfigurationError> {
+    session.write_file(
+        FLAG_PATH,
+        FLAG_SET.as_bytes(),
+        BurstEnd::Plain,
+        ANSWER_TIMEOUT,
+    )?;
+    progress(&format!("{FLAG_PATH} set"));
+    read_files(session, cancel, progress)
 }
 
 /// Reads `index.json` and every JSON resource it lists, checking `cancel` before each file.
@@ -250,11 +265,12 @@ fn read_file<T: Transport>(
     }
 }
 
-/// Returns [`ConfigurationError::Cancelled`] when `cancel` is set.
+/// Checks whether the read may go on.
 ///
 /// # Errors
 ///
-/// As described.
+/// Returns [`ConfigurationError::Cancelled`] when `cancel` is set, which happens when the person
+/// stops the tool, and nothing otherwise.
 fn stop_when_cancelled(cancel: &AtomicBool) -> Result<(), ConfigurationError> {
     if cancel.load(Ordering::SeqCst) {
         Err(ConfigurationError::Cancelled)
@@ -263,8 +279,14 @@ fn stop_when_cancelled(cancel: &AtomicBool) -> Result<(), ConfigurationError> {
     }
 }
 
-/// Starts `session` anew, reads [`FLAG_PATH`], writes [`FLAG_CLEARED`] to it and reads it back
-/// to confirm it.
+/// Returns the progress line that says how many waiting reports the new session for the clear
+/// dropped.
+fn dropped_reports_line(dropped: usize) -> String {
+    format!("new session for the clear, {dropped} pending reports dropped")
+}
+
+/// Starts `session` anew, reads [`FLAG_PATH`], writes [`FLAG_CLEARED`] to it, reads it back to
+/// confirm it, and returns the value the flag held before, as [`flag_text`] reads it.
 ///
 /// [`Session::restart`] drops every report still waiting before the handshake, so that packets a
 /// failed exchange left behind cannot pass for an answer. `progress` receives how many reports
@@ -277,11 +299,9 @@ fn stop_when_cancelled(cancel: &AtomicBool) -> Result<(), ConfigurationError> {
 fn clear_in_new_session<T: Transport>(
     session: &mut Session<T>,
     progress: &mut impl FnMut(&str),
-) -> Result<FlagReset, ConfigurationError> {
+) -> Result<String, ConfigurationError> {
     let dropped = session.restart().map_err(ConfigurationError::ClearFailed)?;
-    progress(&format!(
-        "new session for the clear, {dropped} pending reports dropped"
-    ));
+    progress(&dropped_reports_line(dropped));
     let before = session
         .read_file(FLAG_PATH)
         .map_err(ConfigurationError::ClearFailed)?;
@@ -297,9 +317,10 @@ fn clear_in_new_session<T: Transport>(
         .and_then(|()| session.read_file(FLAG_PATH))
         .map_err(ConfigurationError::ClearFailed)?;
     confirm_cleared(&after)?;
-    let after = flag_text(&after);
-    progress(&format!("{FLAG_PATH} holds {after:?} after the clear"));
-    Ok(FlagReset { before, after })
+    progress(&format!(
+        "{FLAG_PATH} holds {FLAG_CLEARED:?} after the clear"
+    ));
+    Ok(before)
 }
 
 /// Returns the names of the JSON resources `index` lists, each with [`JSON_EXTENSION`], in the
@@ -340,24 +361,9 @@ fn confirm_cleared(value: &[u8]) -> Result<(), ConfigurationError> {
     }
 }
 
-/// Returns the flag `value` as text, without the NUL bytes and whitespace around it.
+/// Returns the flag `value` as text, without the padding [`without_padding`] removes.
 fn flag_text(value: &[u8]) -> String {
-    String::from_utf8_lossy(value)
-        .trim_matches(|character: char| character == '\0' || character.is_whitespace())
-        .to_owned()
-}
-
-/// Names the form of an answer's `result`: `text`, `object`, `array`, `null`, `scalar`, or
-/// `missing` when the answer has none.
-pub(crate) const fn form_of(result: Option<&Value>) -> &'static str {
-    match result {
-        Some(Value::String(_)) => "text",
-        Some(Value::Object(_)) => "object",
-        Some(Value::Array(_)) => "array",
-        Some(Value::Null) => "null",
-        Some(Value::Bool(_) | Value::Number(_)) => "scalar",
-        None => "missing",
-    }
+    without_padding(&String::from_utf8_lossy(value)).to_owned()
 }
 
 /// Returns the text of the hlapi request that reads `file` from the directory `path`.
@@ -388,10 +394,25 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::capture::MASK;
     use crate::fake::FakeRemote;
     use crate::fixtures::{TOUCH_INDEX, TOUCH_INDEX_JSON_FILES, TOUCH_PRODUCTION_MODE_ANSWER};
-    use crate::frame::{Command, READ_MODE, RefusalCode, WRITE_MODE};
-    use crate::hlapi::HLAPI_PATH;
+    use crate::frame::{
+        self, COMMAND_OFFSET, Command, READ_MODE, RefusalCode, SERVICE, WRITE_MODE,
+        decode_parameters,
+    };
+    use crate::hlapi::{ERROR_CODE_KEY, HLAPI_PATH, RESPONSE_PREFIX, SUCCESS_CODE};
+
+    /// What the test's `progress` panics with in [`clears_the_flag_when_the_read_panics`].
+    const PANIC_MESSAGE: &str = "progress panicked";
+
+    /// Returns a successful hlapi answer that carries `result` in [`RESULT_KEY`].
+    fn success_answer(result: &Value) -> String {
+        format!(
+            "{RESPONSE_PREFIX}{}",
+            json!({ ERROR_CODE_KEY: SUCCESS_CODE, RESULT_KEY: result })
+        )
+    }
 
     /// What Freebeam's log shows of the first data packet of its request for `index.json`: the
     /// first 46 of 62 bytes.
@@ -444,10 +465,7 @@ mod tests {
             .find(|(name, _)| request == file_request(RESOURCES_PATH, name))
             .map(|(_, content)| content)
             .expect("a request for a file the remote holds");
-        format!(
-            "Response,{}",
-            json!({"errorCode": "200", RESULT_KEY: content})
-        )
+        success_answer(&json!(content))
     }
 
     /// Returns a session with a remote whose flag holds [`FLAG_CLEARED`] and that answers file
@@ -462,26 +480,21 @@ mod tests {
         Session::connect(remote).unwrap()
     }
 
-    /// The bytes an open frame starts with before the path: the service, the command, the
-    /// sequence number, the declared parameter count and the type of the path.
-    const OPEN_PATH_OFFSET: usize = 5;
-
-    /// The bytes between the path and the mode in an open frame: the path's NUL and the type of
-    /// the mode.
-    const OPEN_MODE_GAP: usize = 2;
-
     /// Returns the mode of every open of [`FLAG_PATH`] the session sent, in order.
     fn flag_opens(session: &Session<FakeRemote>) -> Vec<String> {
-        let path_end = OPEN_PATH_OFFSET + FLAG_PATH.len();
         session
             .transport()
             .sent
             .iter()
-            .filter(|frame| {
-                frame[1] == Command::Open.byte()
-                    && frame.get(OPEN_PATH_OFFSET..path_end) == Some(FLAG_PATH.as_bytes())
+            .filter(|sent| {
+                sent.first() == Some(&SERVICE) && sent[COMMAND_OFFSET] == Command::Open.byte()
             })
-            .map(|frame| char::from(frame[path_end + OPEN_MODE_GAP]).to_string())
+            .filter_map(|open| match decode_parameters(open).unwrap().as_slice() {
+                [frame::Value::Text(path), frame::Value::Text(mode), ..] if path == FLAG_PATH => {
+                    Some(mode.clone())
+                }
+                _ => None,
+            })
             .collect()
     }
 
@@ -580,10 +593,7 @@ mod tests {
             } else {
                 json!({ "File": name }).to_string()
             };
-            format!(
-                "Response,{}",
-                json!({"errorCode": "200", RESULT_KEY: content})
-            )
+            success_answer(&json!(content))
         });
         let files = read_with_flag(&mut session, &AtomicBool::new(false), |_| {}).unwrap();
         let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
@@ -619,9 +629,7 @@ mod tests {
     /// An answer whose result is not text ends the read, and the flag is still cleared.
     #[test]
     fn clears_the_flag_when_a_result_is_not_text() {
-        let mut session = flag_session(FakeRemote::default(), |_| {
-            format!("Response,{}", json!({"errorCode": "200", RESULT_KEY: {}}))
-        });
+        let mut session = flag_session(FakeRemote::default(), |_| success_answer(&json!({})));
         let result = read_with_flag(&mut session, &AtomicBool::new(false), |_| {});
         assert!(matches!(
             result,
@@ -700,6 +708,50 @@ mod tests {
         );
     }
 
+    /// When setting the flag gets no answer but the remote answers again afterwards, the read
+    /// returns the error of the set, and the clear succeeds and reads the flag back.
+    #[test]
+    fn clears_the_flag_when_only_setting_it_fails() {
+        let mut session = flag_session(
+            FakeRemote::default().ignoring_first_write(),
+            answer_with_file,
+        );
+        let result = read_with_flag(&mut session, &AtomicBool::new(false), |_| {});
+        assert!(matches!(
+            result,
+            Err(ConfigurationError::Protocol(Error::NoAnswer {
+                command: Command::WriteBurst
+            }))
+        ));
+        assert_eq!(
+            written(&session).last(),
+            Some(&entry(FLAG_PATH, FLAG_CLEARED))
+        );
+        assert_eq!(flag_opens(&session), CLEARED_OPENS);
+    }
+
+    /// A panic during the read, here of `progress` once the flag is set, still clears the flag and
+    /// reads it back, and then reaches the caller.
+    #[test]
+    fn clears_the_flag_when_the_read_panics() {
+        let mut session = flag_session(FakeRemote::default(), answer_with_file);
+        let set_line = format!("{FLAG_PATH} set");
+        let payload = panic::catch_unwind(AssertUnwindSafe(|| {
+            read_with_flag(&mut session, &AtomicBool::new(false), |line| {
+                if line == set_line {
+                    panic::panic_any(PANIC_MESSAGE);
+                }
+            })
+        }))
+        .expect_err("the panic reaches the caller");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&PANIC_MESSAGE));
+        assert_eq!(
+            written(&session),
+            [entry(FLAG_PATH, FLAG_SET), entry(FLAG_PATH, FLAG_CLEARED)]
+        );
+        assert_eq!(flag_opens(&session), CLEARED_OPENS);
+    }
+
     /// When the remote sends more data packets than it counted, the read stops, and the clear
     /// still succeeds in a new session that drops the packets left behind first.
     #[test]
@@ -719,7 +771,7 @@ mod tests {
                 ..
             }))
         ));
-        assert!(lines.contains(&"new session for the clear, 1 pending reports dropped".to_owned()));
+        assert!(lines.contains(&dropped_reports_line(1)));
         assert_eq!(
             written(&session).last(),
             Some(&entry(FLAG_PATH, FLAG_CLEARED))
@@ -731,28 +783,21 @@ mod tests {
     /// before and after.
     #[test]
     fn resets_the_flag_after_dropping_pending_packets() {
+        /// How many data packets wait before the reset's new session.
         const PENDING: u8 = 3;
         let remote = FakeRemote::default()
             .with_pending_packets(PENDING)
             .with_file(FLAG_PATH, FLAG_SET.as_bytes());
         let mut session = Session::before_handshake(remote);
         let mut lines = Vec::new();
-        let reset = clear_in_new_session(&mut session, &mut |line: &str| {
+        let before = clear_in_new_session(&mut session, &mut |line: &str| {
             lines.push(line.to_owned());
         })
         .unwrap();
-        assert_eq!(
-            reset,
-            FlagReset {
-                before: FLAG_SET.to_owned(),
-                after: FLAG_CLEARED.to_owned(),
-            }
-        );
+        assert_eq!(before, FLAG_SET);
         assert_eq!(
             lines.first(),
-            Some(&format!(
-                "new session for the clear, {PENDING} pending reports dropped"
-            ))
+            Some(&dropped_reports_line(usize::from(PENDING)))
         );
         assert_eq!(
             session.transport().written,
@@ -800,7 +845,11 @@ mod tests {
         })
         .unwrap();
         assert!(lines.iter().any(|line| line.contains("ActivityList.json")));
-        assert!(lines.iter().any(|line| line.starts_with("***:")));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with(&format!("{MASK}:")))
+        );
         assert!(lines.iter().all(|line| !line.contains(DEVICE_ID)));
     }
 }

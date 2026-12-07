@@ -7,25 +7,31 @@
 //! printed, so the serial number in `/sys/sysinfo` and the configuration never appear in the
 //! output.
 
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
-use crate::configuration::{INDEX_FILE, RESULT_KEY, form_of, request_file};
+use crate::configuration::{INDEX_FILE, request_file};
 use crate::frame::SERVICE;
 use crate::hid::HidTransport;
-use crate::hlapi::parse_answer;
+use crate::hlapi::{ERROR_CODE_KEY, RESULT_KEY, form_of, parse_answer};
+use crate::store::store_new_file;
 use hidapi::HidApi;
 
 /// The environment variable naming the directory outside the repository where a test stores what
 /// the remote answered, because the answer holds the owner's configuration.
 const CAPTURE_DIR_VARIABLE: &str = "MCHARMONY_CAPTURE_DIR";
 
+/// What the name of the file starts with that stores the answer to the request for `index.json`.
+/// The seconds since 1970 follow, so that each run creates a new file.
+const INDEX_ANSWER_FILE_PREFIX: &str = "index-answer-";
+
+/// What the name of the file ends with that stores the answer to the request for `index.json`.
+const INDEX_ANSWER_FILE_EXTENSION: &str = ".txt";
+
 /// The keys of an hlapi answer whose values the measurement prints. They describe the answer and
 /// hold no configuration.
-const PRINTED_ANSWER_KEYS: [&str; 3] = ["errorCode", "errorMessage", "mime"];
+const PRINTED_ANSWER_KEYS: [&str; 3] = [ERROR_CODE_KEY, "errorMessage", "mime"];
 
 /// Number of leading bytes of a command frame or answer that the trace prints.
 const TRACED_FRAME_BYTES: usize = 12;
@@ -115,17 +121,12 @@ fn requests_the_index_on_a_real_touch() {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_secs();
-    let path = directory.join(format!("index-answer-{stamp}.txt"));
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .and_then(|mut file| file.write_all(answer.as_bytes()))
-        .expect("capture file");
+    let name = format!("{INDEX_ANSWER_FILE_PREFIX}{stamp}{INDEX_ANSWER_FILE_EXTENSION}");
+    store_new_file(&directory, &name, answer.as_bytes()).expect("capture file");
     println!(
         "answer of {} bytes stored in {}",
         answer.len(),
-        path.display()
+        directory.join(&name).display()
     );
 
     let value = parse_answer(&answer).expect("an hlapi answer");

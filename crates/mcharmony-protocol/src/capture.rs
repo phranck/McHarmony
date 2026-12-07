@@ -36,7 +36,7 @@ const ANSWER_KEY: &str = "answer";
 const VERB_KEY: &str = "verb";
 
 /// What a masked part of a text is replaced with.
-const MASK: &str = "***";
+pub(crate) const MASK: &str = "***";
 
 /// The shortest run of letters and digits that is masked when it contains a digit. Shorter runs
 /// such as the `1` of `content://Device/1` stay readable.
