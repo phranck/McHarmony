@@ -33,11 +33,25 @@ pub struct Placement {
 }
 
 impl Picture {
-    /// Returns the picture of `model`.
+    /// Returns the picture of `model`. This is the one place that maps a model to its picture.
+    ///
+    /// # Parameters
+    ///
+    /// - `model`: the model of the connected remote.
+    ///
+    /// # Returns
+    ///
+    /// The model's picture, or `None` for a model that has no render yet, which is every model but
+    /// the Harmony Touch.
     #[must_use]
-    pub const fn of(model: Model) -> Self {
+    pub const fn of(model: Model) -> Option<Self> {
         match model {
-            Model::HarmonyTouch => Self::HarmonyTouch,
+            Model::HarmonyTouch => Some(Self::HarmonyTouch),
+            Model::HarmonyUltimate
+            | Model::HarmonyUltimateOne
+            | Model::HarmonyUltimateHome
+            | Model::HarmonyElite
+            | Model::Harmony950 => None,
         }
     }
 

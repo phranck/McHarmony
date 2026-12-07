@@ -328,7 +328,7 @@ impl App {
             ]),
         };
         let picture = match (&self.remote, &self.loaded) {
-            (RemoteState::Identified(info), _) => Some(Picture::of(info.model)),
+            (RemoteState::Identified(info), _) => Picture::of(info.model),
             (_, Some(_)) => Some(Picture::HarmonyTouch),
             (_, None) => None,
         };

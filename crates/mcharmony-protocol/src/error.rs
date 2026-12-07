@@ -105,10 +105,10 @@ pub enum Error {
         key: &'static str,
     },
 
-    /// `/sys/sysinfo` names a USB product id that McHarmony does not support.
-    #[error("the remote reports the unsupported USB product id {product_id:#06x}")]
+    /// `/sys/sysinfo` names a skin that McHarmony does not support.
+    #[error("the remote reports the unsupported skin {skin}")]
     UnsupportedModel {
-        /// The product id the remote reported.
-        product_id: u16,
+        /// The skin the remote reported, the number that tells the models apart.
+        skin: u16,
     },
 }

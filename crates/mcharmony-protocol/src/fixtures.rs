@@ -6,6 +6,9 @@ use crate::sysinfo::{Model, SysInfo};
 /// The firmware version of the Touch the protocol was measured on.
 pub const TOUCH_FIRMWARE: &str = "4.15.330";
 
+/// The `skin` value in the `/sys/sysinfo` of the Touch the protocol was measured on, skin 99.
+pub const TOUCH_SKIN: &str = "0x63";
+
 /// The hlapi request the probe wrote to the measured Touch, which the Touch answered. It is 56
 /// bytes long, so it fits into one data packet.
 pub const TOUCH_PROVISION_INFO_REQUEST: &str =
@@ -65,8 +68,22 @@ pub fn touch() -> SysInfo {
 /// Returns the `/sys/sysinfo` the measured Touch sent, with the serial number replaced by zeros.
 #[must_use]
 pub fn touch_sysinfo() -> String {
+    sysinfo_with_skin(TOUCH_SKIN)
+}
+
+/// Returns the `/sys/sysinfo` the measured Touch sent, with the serial number replaced by zeros and
+/// its `skin` line holding `skin`.
+///
+/// The remotes that share the Touch's firmware differ in this line only, so this stands in for the
+/// `/sys/sysinfo` of a model nobody has read over USB yet.
+///
+/// # Parameters
+///
+/// - `skin`: the value of the `skin` line as the remote writes it, for example [`TOUCH_SKIN`].
+#[must_use]
+pub fn sysinfo_with_skin(skin: &str) -> String {
     format!(
-        "skin 0x63\nusb_product_id 0xc12b\nfw_ver {TOUCH_FIRMWARE}\narch 0x11\n\
+        "skin {skin}\nusb_product_id 0xc12b\nfw_ver {TOUCH_FIRMWARE}\narch 0x11\n\
          serial_number 0000000000\nstatus normal\nhw_ver 01.00\nlink_type hid\n\
          usb_vendor_id 0x046d\nlink_packet_length 64\nfw_type 0x00\nram_size 64MB\n\
          link_hw usb\nfeature Infrared\n"

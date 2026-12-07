@@ -8,11 +8,14 @@ use hidapi::{DeviceInfo, HidApi, HidDevice};
 
 use crate::error::{Error, TransportError};
 use crate::frame::REPORT_SIZE;
-use crate::sysinfo::HARMONY_TOUCH_PRODUCT_ID;
 use crate::transport::{Report, Transport};
 
 /// Logitech's USB vendor id.
 const LOGITECH_VENDOR_ID: u16 = 0x046D;
+
+/// USB product id of the Harmony Touch, which the Ultimate, Ultimate One, Ultimate Home, Elite
+/// and 950 share. `/sys/sysinfo` tells them apart.
+const HARMONY_PRODUCT_ID: u16 = 0xC12B;
 
 /// The report id `hidapi` expects in front of an output report of a device without report ids.
 const NO_REPORT_ID: u8 = 0x00;
@@ -40,11 +43,12 @@ impl HidTransport {
 }
 
 /// Finds the first device with the Harmony Touch's vendor and product id in `api`'s device list.
+/// Every model [`crate::Model`] names has these ids, so this finds any of them.
 ///
 /// The list is as fresh as the last `HidApi::refresh_devices` call on `api`.
 pub(crate) fn find_touch(api: &HidApi) -> Option<&DeviceInfo> {
     api.device_list().find(|info| {
-        info.vendor_id() == LOGITECH_VENDOR_ID && info.product_id() == HARMONY_TOUCH_PRODUCT_ID
+        info.vendor_id() == LOGITECH_VENDOR_ID && info.product_id() == HARMONY_PRODUCT_ID
     })
 }
 
