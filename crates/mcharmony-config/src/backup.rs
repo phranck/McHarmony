@@ -14,10 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::Error;
 use crate::files::ConfigurationFiles;
 
-/// The extension of a backup file, without the dot.
-///
-/// Provisional: phranck has not named the extension yet, and this constant is the only place that
-/// holds it.
+/// The extension of a backup file, without the dot. The save panel adds it to the suggested name,
+/// and the open panel offers only files that carry it.
 pub const BACKUP_FILE_EXTENSION: &str = "mcharmony";
 
 /// The value of `format` in every backup, which tells a backup apart from other JSON.
