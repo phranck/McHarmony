@@ -20,10 +20,13 @@ pub(crate) const HLAPI_PATH: &str = "/sys/hlapi";
 const HLAPI_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What the remote's answer starts with, before the JSON object.
-const RESPONSE_PREFIX: &str = "Response,";
+pub(crate) const RESPONSE_PREFIX: &str = "Response,";
 
 /// The key of the status code in the JSON object of an answer.
-const ERROR_CODE_KEY: &str = "errorCode";
+pub(crate) const ERROR_CODE_KEY: &str = "errorCode";
+
+/// The key of what an answer carries, such as a file as text, or `null`.
+pub(crate) const RESULT_KEY: &str = "result";
 
 /// The status code of a successful request.
 pub(crate) const SUCCESS_CODE: &str = "200";
@@ -55,11 +58,29 @@ pub(crate) fn exchange<T: Transport>(
 /// Returns [`Error::HlapiAnswer`] when the answer does not start with [`RESPONSE_PREFIX`] or
 /// what follows is not JSON.
 pub(crate) fn parse_answer(answer: &str) -> Result<Value, Error> {
-    answer
-        .trim_matches(|character: char| character == '\0' || character.is_whitespace())
+    without_padding(answer)
         .strip_prefix(RESPONSE_PREFIX)
         .and_then(|json| serde_json::from_str(json).ok())
         .ok_or(Error::HlapiAnswer)
+}
+
+/// Returns `text` without the NUL bytes and whitespace around it, which the remote may leave
+/// around a file it sends.
+pub(crate) fn without_padding(text: &str) -> &str {
+    text.trim_matches(|character: char| character == '\0' || character.is_whitespace())
+}
+
+/// Names the form of an answer's [`RESULT_KEY`]: `text`, `object`, `array`, `null`, `scalar`, or
+/// `missing` when the answer has none.
+pub(crate) const fn form_of(result: Option<&Value>) -> &'static str {
+    match result {
+        Some(Value::String(_)) => "text",
+        Some(Value::Object(_)) => "object",
+        Some(Value::Array(_)) => "array",
+        Some(Value::Null) => "null",
+        Some(Value::Bool(_) | Value::Number(_)) => "scalar",
+        None => "missing",
+    }
 }
 
 /// Checks that the answer `value` carries the status code [`SUCCESS_CODE`] under

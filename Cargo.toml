@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mcharmony-protocol", "crates/mcharmony"]
+members = ["crates/mcharmony-protocol", "crates/mcharmony", "crates/mcharmony-read-config"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,6 +9,9 @@ license = "MIT"
 repository = "https://github.com/phranck/McHarmony"
 
 [workspace.dependencies]
+# `mcharmony-read-config` turns Ctrl-C, and through `termination` also SIGTERM and SIGHUP, into a
+# cancel, so that the developer flag is cleared before the process ends. Only that crate uses it.
+ctrlc = { version = "3.5.4", features = ["termination"] }
 hidapi = "2.6.7"
 iced = { version = "0.14.0", features = ["image-without-codecs"] }
 # iced decodes images through this crate. Only the PNG decoder is switched on, because the

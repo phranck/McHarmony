@@ -18,11 +18,16 @@ use crate::transport::{Report, Transport};
 
 /// How long to wait for the answer to a command frame. Handshake and file reads were tested on a
 /// Touch with this deadline.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long to wait for each data packet of a read burst. File reads were tested on a Touch with
 /// this deadline.
 const DATA_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long [`Session::restart`] waits for one more pending report before it counts the input as
+/// empty. The burst test in `session::hardware_tests` waits as long for a data packet beyond the
+/// counted ones, and the Touch sent the packets of a burst well within it.
+pub(crate) const DRAIN_QUIET: Duration = Duration::from_millis(500);
 
 /// How often the handshake sends its wake frame without reading an answer, as libconcord's
 /// `GetIdentity` does. The Touch answers none of them.
@@ -86,12 +91,42 @@ impl<T: Transport> Session<T> {
     /// Returns [`Error::NoAnswer`] when the remote does not answer one of the last two frames,
     /// and [`Error::Transport`] when the transport fails.
     pub(crate) fn connect(transport: T) -> Result<Self, Error> {
-        let mut session = Self {
-            transport,
-            sequence: SequenceCounter::default(),
-        };
+        let mut session = Self::before_handshake(transport);
         session.handshake()?;
         Ok(session)
+    }
+
+    /// Returns a session over `transport` that has sent nothing yet. [`Session::restart`] must run
+    /// before any other step, because only it drains the input and runs the handshake.
+    pub(crate) fn before_handshake(transport: T) -> Self {
+        Self {
+            transport,
+            sequence: SequenceCounter::default(),
+        }
+    }
+
+    /// Starts the session anew and returns how many pending reports it dropped.
+    ///
+    /// Receives and drops every report that is still waiting, until none arrives within
+    /// [`DRAIN_QUIET`], so that a packet left over from an earlier exchange cannot pass for an
+    /// answer. Then it starts the sequence numbers over and runs the handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Transport`] when the transport fails, and the errors of the handshake.
+    pub(crate) fn restart(&mut self) -> Result<usize, Error> {
+        let mut dropped = 0;
+        while self
+            .transport
+            .receive(DRAIN_QUIET)
+            .map_err(Error::Transport)?
+            .is_some()
+        {
+            dropped += 1;
+        }
+        self.sequence = SequenceCounter::default();
+        self.handshake()?;
+        Ok(dropped)
     }
 
     /// Runs the handshake over `transport`, reads `/sys/sysinfo`, and returns the session with
@@ -502,18 +537,37 @@ mod tests {
         );
     }
 
-    /// A file of more than [`MAX_BURST_PACKETS`] packets takes a second burst, and each burst
-    /// announces what is still needed.
+    /// A file of more than [`MAX_BURST_PACKETS`] packets takes a second burst when the remote
+    /// sends no more per burst, and each burst announces what is still needed.
     #[test]
     fn reads_a_file_longer_than_one_burst() {
         let content: Vec<u8> = (0..DATA_PACKET_PAYLOAD * MAX_BURST_PACKETS + 10)
             .map(|index| u8::try_from(index % 251).unwrap())
             .collect();
-        let remote = FakeRemote::default().with_file("/long", &content);
+        let remote = FakeRemote::default()
+            .with_burst_limit(MAX_BURST_PACKETS)
+            .with_file("/long", &content);
         let mut session = Session::connect(remote).unwrap();
         assert_eq!(session.read_file("/long").unwrap(), content);
         let announced: Vec<u8> = read_bursts(&session).iter().map(|frame| frame[7]).collect();
         assert_eq!(announced, [51, 2]);
+    }
+
+    /// A long file comes in one burst whose packets the remote numbers past 127, so one of them
+    /// starts with `FF` like a command frame, here `FF BE` for the packet numbered 127. The
+    /// session reads it as data.
+    #[test]
+    fn reads_a_burst_whose_packet_starts_like_a_command_frame() {
+        /// Data packets in the burst: more than 128, so that the numbers wrap past 127, and more
+        /// than 255, so that the burst's count takes two bytes.
+        const PACKETS: usize = 300;
+        let content: Vec<u8> = (0..DATA_PACKET_PAYLOAD * PACKETS)
+            .map(|index| u8::try_from(index % 251).unwrap())
+            .collect();
+        let remote = FakeRemote::default().with_file("/long", &content);
+        let mut session = Session::connect(remote).unwrap();
+        assert_eq!(session.read_file("/long").unwrap(), content);
+        assert_eq!(read_bursts(&session).len(), 1);
     }
 
     /// When the remote sends fewer packets per burst than announced, the session follows the

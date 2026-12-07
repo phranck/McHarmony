@@ -29,6 +29,30 @@ pub const TOUCH_CONTENT_LENGTH_ANSWER: &str = r#"Response,{"result":null,"errorC
 /// written with a done packet, exactly as it arrived. It holds no account data.
 pub const TOUCH_RESPONSE_WRITE_ANSWER: &str = r#"Response,{"errorMessage":"OK","mime":"vnd.logitech.proxy\/vnd.logitech.response?write","result":null,"errorCode":"200"}"#;
 
+/// The measured Touch's answer to the file request for `index.json` without the developer flag,
+/// exactly as it arrived on 2026-12-07: the status code `594` and a `null` result. It holds no
+/// account data.
+pub const TOUCH_PRODUCTION_MODE_ANSWER: &str = r#"Response,{"errorMessage":"Cannot access this API in production mode.","mime":"vnd.logitech.connect\/vnd.logitech.jsonfiletransfer?get","result":null,"errorCode":"594"}"#;
+
+/// The `index.json` the measured Touch sent on 2026-12-07 with the developer flag set, as the
+/// `result` of its answer carried it, with every resource id and every etag replaced by an
+/// invented value of the same form. It lists 9 JSON resources, among them one `CD_` and one `CS_`
+/// file, and 50 images, and it writes every `/` as `\/`, as the Touch does.
+pub const TOUCH_INDEX: &str = include_str!("fixtures/touch-index.json");
+
+/// The JSON resources [`TOUCH_INDEX`] lists, as file names in the order a read requests them.
+pub const TOUCH_INDEX_JSON_FILES: [&str; 9] = [
+    "ActivityList.json",
+    "CD_11111152.json",
+    "CS_aaaaaaaaaaaaaaaaaaaaaa68.json",
+    "ContentUser.json",
+    "Context.json",
+    "DeviceList.json",
+    "MapList.json",
+    "ProtocolList.json",
+    "Settings.json",
+];
+
 /// Returns the system information of the measured Touch.
 #[must_use]
 pub fn touch() -> SysInfo {

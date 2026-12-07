@@ -9,9 +9,9 @@ use std::time::Duration;
 use crate::error::TransportError;
 use crate::frame::{
     BURST_COUNT_EXTRA, COMMAND_OFFSET, Command, DATA_PACKET_HEADER, DATA_PACKET_PAYLOAD,
-    DONE_PACKET, DONE_PACKET_COUNT, MAX_BURST_PACKETS, PARAMETER_COUNT_OFFSET, Parameter,
-    REFUSAL_SEQUENCE, REMOTE_FLAG, REPORT_SIZE, RefusalCode, SEQUENCE_MASK, SEQUENCE_OFFSET,
-    SERVICE, Value, WRITE_MODE, decode_parameters, encode_command,
+    DONE_PACKET, DONE_PACKET_COUNT, PARAMETER_COUNT_OFFSET, Parameter, REFUSAL_SEQUENCE,
+    REMOTE_FLAG, REPORT_SIZE, RefusalCode, SEQUENCE_MASK, SEQUENCE_OFFSET, SERVICE, Value,
+    WRITE_MODE, decode_parameters, encode_command,
 };
 use crate::hlapi::HLAPI_PATH;
 use crate::sequence::following;
@@ -31,6 +31,8 @@ pub fn padded(frame: &[u8]) -> Vec<u8> {
 /// A file the fake remote has opened for reading.
 #[derive(Debug)]
 struct OpenFile {
+    /// The path the host opened.
+    path: String,
     /// The handle the remote gave the file.
     handle: u8,
     /// The file's whole content.
@@ -76,12 +78,33 @@ enum Fault {
     Silent,
     /// The remote never answers a write burst.
     IgnoresWrites,
+    /// The remote leaves the first write burst unanswered. It behaves again once it has ignored
+    /// one.
+    IgnoresTheFirstWrite,
     /// The remote skips one sequence number after its first data packet, as if a packet got
     /// lost. It behaves again once it has skipped one.
     SkipsASequence,
     /// The remote answers an open for reading with the handle only and without the file size.
     OmitsTheSize,
+    /// The remote sends one data packet more than its answer to each read burst of
+    /// [`HLAPI_PATH`] counts, so that the host's next command meets a packet where it expects an
+    /// answer.
+    SendsSurplusHlapiPackets,
 }
+
+/// The bits the Touch numbers the data packets of a read burst with. It counts on from the
+/// burst's sequence number with seven bits and sets [`REMOTE_FLAG`], so in a burst of more than
+/// 64 packets the packet numbered 127 starts with `FF`, the byte that also starts a command
+/// frame. The host compares only the low six bits.
+const PACKET_NUMBER_MASK: u8 = 0x7F;
+
+/// Returns the number the remote gives the data packet after the one numbered `number`.
+const fn next_packet_number(number: u8) -> u8 {
+    number.wrapping_add(1) & PACKET_NUMBER_MASK
+}
+
+/// The payload of a data packet the fake remote sends beyond what it counted.
+const SURPLUS_PAYLOAD: &[u8] = b"surplus";
 
 /// A fake remote behind the [`Transport`] seam, built after the measured Touch.
 ///
@@ -92,13 +115,15 @@ enum Fault {
 ///   writing gets a new handle for any path.
 /// - A read burst gets an answer that repeats the handle and names how many packets follow, plus
 ///   [`BURST_COUNT_EXTRA`]. That number depends on what is left of the file and on the burst limit,
-///   never on the count the host announced. The data packets carry the sequence numbers that
-///   follow the burst's, and both their header bytes have [`REMOTE_FLAG`] set.
+///   never on the count the host announced, and it takes two bytes above 255. The data packets
+///   carry the numbers that follow the burst's, counted with seven bits as
+///   [`PACKET_NUMBER_MASK`] describes, and both their header bytes have [`REMOTE_FLAG`] set.
 /// - A write burst gets no answer of its own. Its data packets must carry the host sequence
 ///   numbers that follow the burst's. Once the announced size has arrived, and the
 ///   [`DONE_PACKET`] where the burst count announced one, the remote answers the burst.
 /// - A close answers with the handle. Closing `/sys/hlapi` after writing a request hands the
-///   request to the hlapi responder and offers its answer as the content of `/sys/hlapi`.
+///   request to the hlapi responder and offers its answer as the content of `/sys/hlapi`. Closing
+///   any other written file offers what was written as its content, so it reads back.
 #[derive(Debug)]
 pub struct FakeRemote {
     /// Every frame the session sent, in order, without padding.
@@ -119,7 +144,8 @@ pub struct FakeRemote {
     next_handle: u8,
     /// How the remote departs from the measured Touch. Defaults to [`Fault::None`].
     fault: Fault,
-    /// Most data packets one burst brings. Defaults to [`MAX_BURST_PACKETS`].
+    /// Most data packets one burst brings. Defaults to `usize::MAX`, so that a burst brings the
+    /// whole rest of the file, as the Touch's answers in Freebeam's log count it.
     burst_limit: usize,
     /// How many data packets the remote sends in total before it falls silent. Defaults to
     /// `usize::MAX`, which never falls silent.
@@ -139,7 +165,7 @@ impl Default for FakeRemote {
             hlapi: None,
             next_handle: Self::FIRST_HANDLE,
             fault: Fault::None,
-            burst_limit: MAX_BURST_PACKETS,
+            burst_limit: usize::MAX,
             data_packet_limit: usize::MAX,
         }
     }
@@ -175,6 +201,12 @@ impl FakeRemote {
         self
     }
 
+    /// Leaves the first write burst unanswered and answers every later one.
+    pub fn ignoring_first_write(mut self) -> Self {
+        self.fault = Fault::IgnoresTheFirstWrite;
+        self
+    }
+
     /// Sends at most `limit` data packets per burst.
     pub fn with_burst_limit(mut self, limit: usize) -> Self {
         self.burst_limit = limit;
@@ -190,6 +222,21 @@ impl FakeRemote {
     /// Skips one sequence number after the first data packet, as if a packet got lost.
     pub fn skipping_a_sequence(mut self) -> Self {
         self.fault = Fault::SkipsASequence;
+        self
+    }
+
+    /// Sends one data packet more than counted in each read burst of [`HLAPI_PATH`].
+    pub fn sending_surplus_hlapi_packets(mut self) -> Self {
+        self.fault = Fault::SendsSurplusHlapiPackets;
+        self
+    }
+
+    /// Holds `count` data packets that are waiting to be received before anything was sent, as
+    /// if an earlier exchange had left them behind.
+    pub fn with_pending_packets(mut self, count: u8) -> Self {
+        for sequence in 0..count {
+            self.queue_data_packet(sequence, SURPLUS_PAYLOAD);
+        }
         self
     }
 
@@ -210,6 +257,16 @@ impl FakeRemote {
         let mut report = [0; REPORT_SIZE];
         report[..bytes.len()].copy_from_slice(bytes);
         self.inbox.push_back(report);
+    }
+
+    /// Queues a data packet with `sequence` that carries `chunk`, both header bytes flagged with
+    /// [`REMOTE_FLAG`].
+    fn queue_data_packet(&mut self, sequence: u8, chunk: &[u8]) {
+        let mut packet = Vec::with_capacity(DATA_PACKET_HEADER + chunk.len());
+        packet.push(sequence | REMOTE_FLAG);
+        packet.push(u8::try_from(chunk.len()).unwrap() | REMOTE_FLAG);
+        packet.extend_from_slice(chunk);
+        self.queue(&packet);
     }
 
     /// Queues the answer to `command` sent with `sequence`, carrying `parameters`.
@@ -260,15 +317,11 @@ impl FakeRemote {
 
     /// Answers an open of the path in `parameters` with a handle and the size, or with a refusal.
     fn open_for_reading(&mut self, parameters: &[Value], sequence: u8) {
-        let content = match parameters.first() {
-            Some(Value::Text(path)) => self
-                .files
-                .iter()
-                .find(|(name, _)| name == path)
-                .map(|(_, content)| content.clone()),
+        let file = match parameters.first() {
+            Some(Value::Text(path)) => self.files.iter().find(|(name, _)| name == path).cloned(),
             _ => None,
         };
-        let Some(content) = content else {
+        let Some((path, content)) = file else {
             let refusal = encode_command(
                 Command::Open,
                 REFUSAL_SEQUENCE,
@@ -290,6 +343,7 @@ impl FakeRemote {
             );
         }
         self.open = Some(OpenFile {
+            path,
             handle,
             content,
             offset: 0,
@@ -355,14 +409,17 @@ impl FakeRemote {
         self.acknowledge_when_complete(due);
     }
 
-    /// Answers the write burst once all its data and its done packet have arrived.
+    /// Answers the write burst once all its data and its done packet have arrived, unless the
+    /// fault leaves it unanswered.
     fn acknowledge_when_complete(&mut self, sequence: u8) {
         let file = self.writing.as_ref().expect("an open file");
-        if self.fault != Fault::IgnoresWrites
-            && file.content.len() == file.size
-            && !file.expects_done_packet
-        {
-            self.answer(Command::WriteBurst, sequence, &[]);
+        if file.content.len() != file.size || file.expects_done_packet {
+            return;
+        }
+        match self.fault {
+            Fault::IgnoresWrites => {}
+            Fault::IgnoresTheFirstWrite => self.fault = Fault::None,
+            _ => self.answer(Command::WriteBurst, sequence, &[]),
         }
     }
 
@@ -377,11 +434,15 @@ impl FakeRemote {
         let packets = (file.content.len() - file.offset)
             .div_ceil(DATA_PACKET_PAYLOAD)
             .min(self.burst_limit);
-        let count = u8::try_from(packets + BURST_COUNT_EXTRA).unwrap();
+        let count = packets + BURST_COUNT_EXTRA;
+        let count = u8::try_from(count).map_or_else(
+            |_| Parameter::Short(u16::try_from(count).unwrap()),
+            Parameter::Byte,
+        );
         self.answer(
             Command::ReadBurst,
             sequence,
-            &[Parameter::Byte(file.handle), Parameter::Byte(count)],
+            &[Parameter::Byte(file.handle), count],
         );
         let mut packet_sequence = sequence;
         for _ in 0..packets {
@@ -389,30 +450,29 @@ impl FakeRemote {
                 break;
             }
             self.data_packet_limit -= 1;
-            packet_sequence = following(packet_sequence);
+            packet_sequence = next_packet_number(packet_sequence);
             let end = (file.offset + DATA_PACKET_PAYLOAD).min(file.content.len());
-            let chunk = &file.content[file.offset..end];
-            let mut packet = Vec::with_capacity(DATA_PACKET_HEADER + chunk.len());
-            packet.push(packet_sequence | REMOTE_FLAG);
-            packet.push(u8::try_from(chunk.len()).unwrap() | REMOTE_FLAG);
-            packet.extend_from_slice(chunk);
-            self.queue(&packet);
+            self.queue_data_packet(packet_sequence, &file.content[file.offset..end]);
             file.offset = end;
             if self.fault == Fault::SkipsASequence {
-                packet_sequence = following(packet_sequence);
+                packet_sequence = next_packet_number(packet_sequence);
                 self.fault = Fault::None;
             }
+        }
+        if self.fault == Fault::SendsSurplusHlapiPackets && file.path == HLAPI_PATH {
+            self.queue_data_packet(next_packet_number(packet_sequence), SURPLUS_PAYLOAD);
         }
         self.open = Some(file);
     }
 
     /// Closes the file opened last and answers with its handle. A written hlapi request is
-    /// answered through the responder.
+    /// answered through the responder, and any other written file is offered with what was
+    /// written.
     fn answer_close(&mut self, sequence: u8) {
         let handle = if let Some(file) = self.writing.take() {
-            if file.path == HLAPI_PATH
-                && let Some(HlapiResponder(responder)) = self.hlapi.as_mut()
-            {
+            if file.path != HLAPI_PATH {
+                self.set_file(&file.path, file.content.clone());
+            } else if let Some(HlapiResponder(responder)) = self.hlapi.as_mut() {
                 let answer = responder(&String::from_utf8_lossy(&file.content));
                 self.set_file(HLAPI_PATH, answer.into_bytes());
             }

@@ -7,6 +7,7 @@ McHarmony programs a Logitech Harmony Touch from a desktop app on macOS and Linu
 | Path | What it holds |
 |------|---------------|
 | `crates/mcharmony-protocol` | The library crate: the MH frame codec, the USB HID transport, the handshake, file reads, `/sys/sysinfo`, the hlapi channel and the proxy loop of a sync. It has no user interface. Its binary `mcharmony-capture` stores a reverse sync in a file outside the repository. |
+| `crates/mcharmony-read-config` | The tool `mcharmony-read-config`, which stores the configuration files in a directory outside the repository or only clears the developer flag. It alone depends on `ctrlc`, which turns Ctrl-C, SIGTERM and SIGHUP into a cancel. |
 | `crates/mcharmony` | The app binary: the iced window, the picture of the connected remote, the watcher that follows plugging and unplugging, and the English and German texts. |
 | `model/touch` | The 3D model of the Harmony Touch, the scripts that render it, and the renders the window shows. Its `README.md` describes the pipeline. |
 | `docs/protocol/HARMONY-TOUCH-PROTOCOL.md` | The USB protocol as far as it is known. It is the reference for every frame the code sends. |
@@ -37,14 +38,15 @@ On Linux, `hidapi` needs the udev headers to build, which Debian and Ubuntu ship
 A Harmony Touch is somebody's daily remote, so the code and every test run on hardware follow these rules.
 
 - Allowed without asking the owner: the handshake, file reads and read-only hlapi requests.
-- Only with the owner's OK for that run: a reverse or full sync, which includes every run of `mcharmony-capture`, any configuration write, `configChanged`, a language change.
-- Never: a reboot (`FF FF <sequence> 01 01 00`), a factory reset, a write to `/tde/enable`, a firmware update, binding the remote to an account.
+- Only with the owner's OK for that run: a reverse or full sync, which includes every run of `mcharmony-capture`, any configuration write, `configChanged`, a language change, and every run of `mcharmony-read-config`.
+- The developer flag `/tde/enable` is written only by `read_configuration` and `reset_developer_flag` in `crates/mcharmony-protocol/src/configuration.rs`, in exactly this sequence: read the flag, write `1`, request `index.json` and its JSON resources, then in a new session that first drops every waiting report, read the flag, write `0` and read back `0`. `mcharmony-read-config --clear-flag` runs only that last part.
+- Never: a reboot (`FF FF <sequence> 01 01 00`), a factory reset, any other write to `/tde/enable`, a firmware update, binding the remote to an account.
 - A backup is saved before every write.
 - The remote's serial number and the account it is bound to (email, user name, account id, remote id) are masked in every log, test fixture, issue and commit.
 
 Tests never need a remote. The protocol crate tests against a fake remote in `crates/mcharmony-protocol/src/fake.rs`, and the app tests its update function without a screen. What the measured Touch reported lives once in `crates/mcharmony-protocol/src/fixtures.rs`, which the app's tests reach through the `fixtures` feature.
 
-The tests in `crates/mcharmony-protocol/src/session/hardware_tests.rs` talk to a real Touch and are ignored by default. They send only the handshake and file reads, and run while a Touch is plugged in:
+The tests in `crates/mcharmony-protocol/src/session/hardware_tests.rs` talk to a real Touch and are ignored by default. They send only the handshake, file reads and the read-only file request of the hlapi channel, and run while a Touch is plugged in:
 
 ```bash
 cargo test -p mcharmony-protocol --locked -- --ignored --nocapture --test-threads=1

@@ -2,19 +2,36 @@
 //! `cargo test -p mcharmony-protocol -- --ignored --nocapture --test-threads=1` while a Touch is
 //! plugged in.
 //!
-//! They send only the handshake and file reads. Each prints every report that crossed the wire.
-//! Of a data packet only its two header bytes are printed, so the serial number in
-//! `/sys/sysinfo` never appears in the output.
+//! They send only the handshake, file reads and the read-only file request of the hlapi channel.
+//! Each prints every report that crossed the wire. Of a data packet only its two header bytes are
+//! printed, so the serial number in `/sys/sysinfo` and the configuration never appear in the
+//! output.
 
-use std::time::Duration;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
+use crate::configuration::{INDEX_FILE, request_file};
 use crate::frame::SERVICE;
 use crate::hid::HidTransport;
+use crate::hlapi::{ERROR_CODE_KEY, RESULT_KEY, form_of, parse_answer};
+use crate::store::store_new_file;
 use hidapi::HidApi;
 
-/// How long the burst test waits for one more data packet before it counts the burst as complete.
-const EXTRA_PACKET_TIMEOUT: Duration = Duration::from_millis(500);
+/// The environment variable naming the directory outside the repository where a test stores what
+/// the remote answered, because the answer holds the owner's configuration.
+const CAPTURE_DIR_VARIABLE: &str = "MCHARMONY_CAPTURE_DIR";
+
+/// What the name of the file starts with that stores the answer to the request for `index.json`.
+/// The seconds since 1970 follow, so that each run creates a new file.
+const INDEX_ANSWER_FILE_PREFIX: &str = "index-answer-";
+
+/// What the name of the file ends with that stores the answer to the request for `index.json`.
+const INDEX_ANSWER_FILE_EXTENSION: &str = ".txt";
+
+/// The keys of an hlapi answer whose values the measurement prints. They describe the answer and
+/// hold no configuration.
+const PRINTED_ANSWER_KEYS: [&str; 3] = [ERROR_CODE_KEY, "errorMessage", "mime"];
 
 /// Number of leading bytes of a command frame or answer that the trace prints.
 const TRACED_FRAME_BYTES: usize = 12;
@@ -87,6 +104,41 @@ fn traces_reading_sysinfo_on_a_real_touch() {
     assert_eq!(info.model, crate::sysinfo::Model::HarmonyTouch);
 }
 
+/// Sends the file request for `index.json`, with `/tde/enable` left alone, stores the remote's
+/// answer exactly as it arrived in a new file in the directory [`CAPTURE_DIR_VARIABLE`] names, and
+/// prints only its length, the keys [`PRINTED_ANSWER_KEYS`] and the form of its result. The
+/// Touch with firmware 4.15.330 answered with the status code `594` and a `null` result.
+#[test]
+#[ignore = "needs a Harmony Touch on USB"]
+fn requests_the_index_on_a_real_touch() {
+    let directory = PathBuf::from(
+        std::env::var_os(CAPTURE_DIR_VARIABLE).expect("a capture directory outside the repository"),
+    );
+    let mut session = connect();
+    let answer = request_file(&mut session, INDEX_FILE).expect("file request");
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let name = format!("{INDEX_ANSWER_FILE_PREFIX}{stamp}{INDEX_ANSWER_FILE_EXTENSION}");
+    store_new_file(&directory, &name, answer.as_bytes()).expect("capture file");
+    println!(
+        "answer of {} bytes stored in {}",
+        answer.len(),
+        directory.join(&name).display()
+    );
+
+    let value = parse_answer(&answer).expect("an hlapi answer");
+    for key in PRINTED_ANSWER_KEYS {
+        println!(
+            "{key}: {}",
+            value.get(key).unwrap_or(&serde_json::Value::Null)
+        );
+    }
+    println!("{RESULT_KEY}: {}", form_of(value.get(RESULT_KEY)));
+}
+
 /// Announces fewer packets than `/sys/sysinfo` needs and checks that the Touch still names and
 /// sends every packet of the file, with sequence numbers that follow the burst's, and that the
 /// close takes the host sequence number after the burst.
@@ -129,11 +181,7 @@ fn the_burst_answer_decides_how_many_packets_come() {
 
     let mut expected = burst_sequence;
     let mut received = 0;
-    while let Some(report) = session
-        .transport
-        .receive(EXTRA_PACKET_TIMEOUT)
-        .expect("receive")
-    {
+    while let Some(report) = session.transport.receive(DRAIN_QUIET).expect("receive") {
         expected = following(expected);
         assert_eq!(
             DataPacket::parse(&report).expect("data packet").sequence,

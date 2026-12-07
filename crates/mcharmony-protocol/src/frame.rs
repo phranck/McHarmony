@@ -42,8 +42,9 @@ const DATA_SEQUENCE_OFFSET: usize = 0;
 /// Byte offset of the length byte in a data packet.
 const DATA_LENGTH_OFFSET: usize = 1;
 
-/// Largest number of data packets one read burst brings. libconcord never announces more, and
-/// the Touch has not been seen to send more.
+/// Most data packets the host announces in one read burst, as libconcord does. The count in the
+/// remote's answer decides how many data packets are read, and the Touch answers with the count
+/// of the whole rest of the file, such as 128 or 1617 data packets in Freebeam's log.
 pub(crate) const MAX_BURST_PACKETS: usize = 50;
 
 /// What the packet count of a read burst and of its answer adds to the number of data packets.
@@ -455,13 +456,23 @@ impl<'a> DataPacket<'a> {
     ///
     /// Only the low six bits of the sequence and the length byte count.
     ///
+    /// A report that starts with [`SERVICE`] is a command frame only when its second byte lacks
+    /// [`REMOTE_FLAG`]. The Touch numbers the packets of a long burst with seven bits, so the
+    /// packet numbered 127 also starts with `FF`, and its length byte carries [`REMOTE_FLAG`] like
+    /// that of every data packet the remote sends, while no command byte of an answer during a
+    /// read does.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::UnexpectedAnswer`] for a command frame where a data packet was expected,
     /// and [`Error::MalformedAnswer`] when the length runs past the end of the report or past
     /// [`DATA_PACKET_PAYLOAD`].
     pub(crate) fn parse(report: &'a [u8]) -> Result<Self, Error> {
-        if report.first() == Some(&SERVICE) {
+        if report.first() == Some(&SERVICE)
+            && report
+                .get(DATA_LENGTH_OFFSET)
+                .is_some_and(|byte| byte & REMOTE_FLAG == 0)
+        {
             return Err(Error::UnexpectedAnswer {
                 command: Command::ReadBurst,
                 report: header(report),
@@ -654,6 +665,17 @@ mod tests {
             DataPacket::parse(&report).unwrap().payload.len(),
             DATA_PACKET_PAYLOAD
         );
+    }
+
+    /// The data packet numbered 127 of a long burst starts with `FF` like a command frame, and is
+    /// read as data because its length byte carries the remote's flag. The report has the header
+    /// and the first payload bytes the Touch sends for that packet in its answer to `index.json`.
+    #[test]
+    fn reads_the_data_packet_numbered_127() {
+        let report = padded(&[0xFF, 0xBE, 0x22, 0x69]);
+        let packet = DataPacket::parse(&report).unwrap();
+        assert_eq!(packet.sequence, 63);
+        assert_eq!(&packet.payload[..2], b"\"i");
     }
 
     /// A command frame where a data packet belongs is reported rather than read as data.
