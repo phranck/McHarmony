@@ -45,10 +45,6 @@ const DETAIL_WIDTH: f32 = 380.0;
 /// Corner radius of every control, such as a button or a sidebar row, in logical pixels.
 const CONTROL_RADIUS: f32 = 8.0;
 
-/// How much darker the header is than the window's background, as the share of brightness it
-/// loses: `0.0` keeps the background's color, `1.0` makes it black.
-const HEADER_DARKENING: f32 = 0.25;
-
 /// Space in logical pixels between the left or right edge of a control and its label, the same
 /// in a button and in a sidebar row, so that a row's name stays in place when it is selected.
 const CONTROL_HORIZONTAL_PADDING: f32 = 14.0;
@@ -60,15 +56,6 @@ const HEADER_VERTICAL_PADDING: f32 = 14.0;
 /// Space in logical pixels above and below the label of a button in the header.
 const BUTTON_VERTICAL_PADDING: f32 = 5.0;
 
-/// How much darker the body of a section card is than the window's background, as the share of
-/// brightness it loses, subtler than [`HEADER_DARKENING`]: `0.0` keeps the background's color,
-/// `1.0` makes it black.
-const SECTION_BODY_DARKENING: f32 = 0.08;
-
-/// How much lighter the title band of a section card is than the window's background, as the
-/// share of the way to white it moves: `0.0` keeps the background's color, `1.0` makes it white.
-const SECTION_TITLE_LIGHTENING: f32 = 0.06;
-
 /// Width and height of an icon in logical pixels, a little more than the cap height of ordinary
 /// text, so that an icon beside a label looks as tall as its capitals.
 const ICON_SIZE: f32 = 16.0;
@@ -79,10 +66,6 @@ const ICON_GAP: f32 = 8.0;
 /// Space in logical pixels above and below the name in a sidebar row, so that the highlight of a
 /// selected row leaves room around it.
 const ROW_VERTICAL_PADDING: f32 = 6.0;
-
-/// Color the window draws behind the transparent display area of a remote's picture. It shows a
-/// screen that is switched off, which is black and sits darker than the background of the theme.
-const SCREEN_OFF_COLOR: Color = Color::BLACK;
 
 /// Lays out the whole window: the top bar above the three columns.
 pub fn window<'a>(
@@ -172,8 +155,7 @@ fn header<'a>(
         .padding(Padding::from([HEADER_VERTICAL_PADDING, PADDING]))
         .width(Fill)
         .style(|theme: &Theme| {
-            container::Style::default()
-                .background(darker(window_background(theme), HEADER_DARKENING))
+            container::Style::default().background(theme::header_background(theme))
         })
         .into()
 }
@@ -244,7 +226,7 @@ fn stage(picture: Option<Picture>, pictures: &Pictures, scale_factor: f32) -> El
                 .width(placement.display.width)
                 .height(placement.display.height),
         )
-        .style(|_theme: &Theme| container::Style::default().background(SCREEN_OFF_COLOR));
+        .style(|_theme: &Theme| container::Style::default().background(theme::SCREEN_OFF_COLOR));
         let screen = container(screen).padding(Padding {
             top: placement.display.y,
             left: placement.display.x,
@@ -310,9 +292,9 @@ fn detail_row<'a>(row: DetailRow) -> Element<'a, Message> {
 }
 
 /// A section of the sidebar or the detail column as one card that stands out from the window: the
-/// section's title band on top, and below it `body` on a background darker than the window by
-/// [`SECTION_BODY_DARKENING`], with square corners at the top and the rounded corners of a control
-/// at the bottom. The body has [`SPACING`] above its content and the same below it.
+/// section's title band on top, and below it `body` on [`theme::section_body_background`], with
+/// square corners at the top and the rounded corners of a control at the bottom. The body has
+/// [`SPACING`] above its content and the same below it.
 fn section_card<'a>(
     icon: Icon,
     title: &'a str,
@@ -329,7 +311,7 @@ fn section_card<'a>(
             .width(Fill)
             .style(|theme: &Theme| {
                 container::Style::default()
-                    .background(darker(window_background(theme), SECTION_BODY_DARKENING))
+                    .background(theme::section_body_background(theme))
                     .border(border::rounded(border::bottom(CONTROL_RADIUS)))
             }),
     ]
@@ -337,10 +319,10 @@ fn section_card<'a>(
 }
 
 /// The title band of a section card: the section's icon and bold text, both in
-/// [`SECTION_TITLE_COLOR`], on a band across the column, lighter than the window by
-/// [`SECTION_TITLE_LIGHTENING`], with the rounded corners of a control at the top and square
-/// corners at the bottom, where the card's body joins it. Its icon starts where the text of a row
-/// starts, its text follows after [`ICON_GAP`], and both sit centered on the band's middle.
+/// [`SECTION_TITLE_COLOR`], on a band across the column in [`theme::section_title_background`],
+/// with the rounded corners of a control at the top and square corners at the bottom, where the
+/// card's body joins it. Its icon starts where the text of a row starts, its text follows after
+/// [`ICON_GAP`], and both sit centered on the band's middle.
 fn section_title(icon: Icon, title: &str) -> Element<'_, Message> {
     let color = *SECTION_TITLE_COLOR;
     container(
@@ -355,7 +337,7 @@ fn section_title(icon: Icon, title: &str) -> Element<'_, Message> {
     .width(Fill)
     .style(|theme: &Theme| {
         container::Style::default()
-            .background(lighter(window_background(theme), SECTION_TITLE_LIGHTENING))
+            .background(theme::section_title_background(theme))
             .border(border::rounded(border::top(CONTROL_RADIUS)))
     })
     .into()
@@ -486,22 +468,4 @@ fn rounded(style: ButtonStyle) -> impl Fn(&Theme, button::Status) -> button::Sty
             ..base
         }
     }
-}
-
-/// Returns the window's background color in `theme`, the color the header and the section cards
-/// are shaded from.
-fn window_background(theme: &Theme) -> Color {
-    theme.extended_palette().background.base.color
-}
-
-/// Returns `color` lightened by `share`, the share of the way to white it moves, keeping its
-/// opacity.
-fn lighter(color: Color, share: f32) -> Color {
-    theme::mix(color, Color::WHITE, share)
-}
-
-/// Returns `color` darkened by `share`, the share of its brightness it loses, keeping its
-/// opacity.
-fn darker(color: Color, share: f32) -> Color {
-    theme::mix(color, Color::BLACK, share)
 }
