@@ -56,20 +56,50 @@ pub enum Sidebar<'a> {
     /// A note that stands in for the sections while there is no configuration.
     Note(&'a str),
     /// The sections, devices first.
-    Sections(Vec<SidebarSection<'a>>),
+    Sections(Vec<Section<'a, SidebarRow<'a>>>),
 }
 
-/// One section of the sidebar, such as the devices.
+/// One section of the sidebar or the detail, such as the devices or a device's commands, with
+/// rows of the type `Row`.
 #[derive(Debug, PartialEq, Eq)]
-pub struct SidebarSection<'a> {
+pub struct Section<'a, Row> {
     /// The icon in front of the section's title.
     pub icon: Icon,
     /// The section's title.
     pub title: &'a str,
-    /// The note shown instead of rows when the section has none.
-    pub empty_note: &'a str,
-    /// The rows, in the order of the configuration.
-    pub rows: Vec<SidebarRow<'a>>,
+    /// The section's rows, or the note that stands in for them.
+    pub body: SectionBody<'a, Row>,
+}
+
+/// What a section shows below its title.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SectionBody<'a, Row> {
+    /// The rows, in the order the section decides.
+    Rows(Vec<Row>),
+    /// A note that stands in for the rows of a section that has none.
+    Note(&'a str),
+}
+
+impl<'a, Row> Section<'a, Row> {
+    /// A section that shows `rows`, or `empty_note` when there are none.
+    fn listing(icon: Icon, title: &'a str, rows: Vec<Row>, empty_note: &'a str) -> Self {
+        let body = if rows.is_empty() {
+            SectionBody::Note(empty_note)
+        } else {
+            SectionBody::Rows(rows)
+        };
+        Self { icon, title, body }
+    }
+
+    /// A section that shows `rows`, or `None` when there are none, for a section that is left
+    /// out when empty.
+    fn unless_empty(icon: Icon, title: &'a str, rows: Vec<Row>) -> Option<Self> {
+        (!rows.is_empty()).then_some(Self {
+            icon,
+            title,
+            body: SectionBody::Rows(rows),
+        })
+    }
 }
 
 /// One row of the sidebar.
@@ -89,21 +119,7 @@ pub struct Detail<'a> {
     /// The name of the device or activity.
     pub title: &'a str,
     /// The sections, top to bottom.
-    pub sections: Vec<DetailSection<'a>>,
-}
-
-/// One section of the detail, such as a device's commands.
-#[derive(Debug, PartialEq, Eq)]
-pub struct DetailSection<'a> {
-    /// The icon in front of the section's title.
-    pub icon: Icon,
-    /// The section's title.
-    pub title: &'a str,
-    /// The rows, or an empty list when the section shows its note.
-    pub rows: Vec<DetailRow>,
-    /// The note shown instead of rows when there are none, or `None` for a section that is left
-    /// out when empty.
-    pub empty_note: Option<&'a str>,
+    pub sections: Vec<Section<'a, DetailRow>>,
 }
 
 /// One row of a detail section: a label and the lines beside it.
@@ -146,26 +162,26 @@ pub fn sidebar<'a>(
         is_selected: selection == Some(item),
     };
     Sidebar::Sections(vec![
-        SidebarSection {
-            icon: Icon::Devices,
-            title: texts.devices_title,
-            empty_note: texts.no_devices,
-            rows: configuration
+        Section::listing(
+            Icon::Devices,
+            texts.devices_title,
+            configuration
                 .devices
                 .iter()
                 .map(|device| row(&device.name, Selection::Device(device.id)))
                 .collect(),
-        },
-        SidebarSection {
-            icon: Icon::Play,
-            title: texts.activities_title,
-            empty_note: texts.no_activities,
-            rows: configuration
+            texts.no_devices,
+        ),
+        Section::listing(
+            Icon::Play,
+            texts.activities_title,
+            configuration
                 .activities
                 .iter()
                 .map(|activity| row(&activity.name, Selection::Activity(activity.id)))
                 .collect(),
-        },
+            texts.no_activities,
+        ),
     ])
 }
 
@@ -206,28 +222,25 @@ fn device_detail<'a>(
     configuration: &'a Configuration,
     device: &'a Device,
 ) -> Detail<'a> {
-    let mut sections = vec![
-        DetailSection {
-            icon: Icon::Info,
-            title: texts.device_title,
-            rows: vec![
-                DetailRow::labeled(texts.manufacturer_label, &device.manufacturer),
-                DetailRow::labeled(texts.model_label, &device.model),
-                DetailRow::labeled(texts.kind_label, &device.kind),
-            ],
-            empty_note: None,
-        },
-        DetailSection {
-            icon: Icon::ListBullets,
-            title: texts.commands_title,
-            rows: device
-                .commands
-                .iter()
-                .map(|command| DetailRow::name(&command.name))
-                .collect(),
-            empty_note: Some(texts.no_commands),
-        },
+    let facts = vec![
+        DetailRow::labeled(texts.manufacturer_label, &device.manufacturer),
+        DetailRow::labeled(texts.model_label, &device.model),
+        DetailRow::labeled(texts.kind_label, &device.kind),
     ];
+    let commands = device
+        .commands
+        .iter()
+        .map(|command| DetailRow::name(&command.name))
+        .collect();
+    let mut sections: Vec<_> = Section::unless_empty(Icon::Info, texts.device_title, facts)
+        .into_iter()
+        .collect();
+    sections.push(Section::listing(
+        Icon::ListBullets,
+        texts.commands_title,
+        commands,
+        texts.no_commands,
+    ));
     sections.extend(button_sections(texts, configuration, &device.buttons));
     Detail {
         title: &device.name,
@@ -241,16 +254,16 @@ fn activity_detail<'a>(
     configuration: &'a Configuration,
     activity: &'a Activity,
 ) -> Detail<'a> {
-    let mut sections = vec![DetailSection {
-        icon: Icon::Devices,
-        title: texts.devices_title,
-        rows: activity
+    let mut sections = vec![Section::listing(
+        Icon::Devices,
+        texts.devices_title,
+        activity
             .devices
             .iter()
             .map(|id| DetailRow::name(device_name(texts, configuration, *id)))
             .collect(),
-        empty_note: Some(texts.no_activity_devices),
-    }];
+        texts.no_activity_devices,
+    )];
     sections.extend(button_sections(texts, configuration, &activity.buttons));
     Detail {
         title: &activity.name,
@@ -265,7 +278,7 @@ fn button_sections<'a>(
     texts: &'a Texts,
     configuration: &Configuration,
     buttons: &[Assignment],
-) -> Vec<DetailSection<'a>> {
+) -> Vec<Section<'a, DetailRow>> {
     let mut keys = Vec::new();
     let mut screen = Vec::new();
     let mut gestures = Vec::new();
@@ -300,13 +313,7 @@ fn button_sections<'a>(
         (Icon::HandSwipeRight, texts.gestures_title, gestures),
     ]
     .into_iter()
-    .filter(|(_, _, rows)| !rows.is_empty())
-    .map(|(icon, title, rows)| DetailSection {
-        icon,
-        title,
-        rows,
-        empty_note: None,
-    })
+    .filter_map(|(icon, title, rows)| Section::unless_empty(icon, title, rows))
     .collect()
 }
 
@@ -358,4 +365,35 @@ fn device_name<'a>(texts: &'a Texts, configuration: &'a Configuration, id: Devic
     configuration
         .device(id)
         .map_or(texts.unknown_device, |device| device.name.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Title of the sections the tests build.
+    const TITLE: &str = "Title";
+
+    /// Note of the sections the tests build.
+    const NOTE: &str = "Nothing here.";
+
+    /// A listing with rows shows them, and one without rows shows its note.
+    #[test]
+    fn shows_the_note_of_an_empty_listing() {
+        assert_eq!(
+            Section::listing(Icon::Info, TITLE, vec![DetailRow::name(TITLE)], NOTE).body,
+            SectionBody::Rows(vec![DetailRow::name(TITLE)])
+        );
+        assert_eq!(
+            Section::<DetailRow>::listing(Icon::Info, TITLE, Vec::new(), NOTE).body,
+            SectionBody::Note(NOTE)
+        );
+    }
+
+    /// A section that is left out when empty exists only with rows.
+    #[test]
+    fn leaves_out_an_empty_section() {
+        assert!(Section::<DetailRow>::unless_empty(Icon::Info, TITLE, Vec::new()).is_none());
+        assert!(Section::unless_empty(Icon::Info, TITLE, vec![DetailRow::name(TITLE)]).is_some());
+    }
 }

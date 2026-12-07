@@ -13,7 +13,7 @@ use iced::{Color, Element, Fill, Font, Padding, Theme};
 
 use crate::app::Message;
 use crate::content::{
-    Content, Detail, DetailRow, DetailSection, Sidebar, SidebarRow, SidebarSection, Status,
+    Content, Detail, DetailRow, Section, SectionBody, Sidebar, SidebarRow, Status,
 };
 use crate::fonts;
 use crate::icons::Icon;
@@ -164,23 +164,22 @@ fn header<'a>(
 fn sidebar(sidebar: Sidebar<'_>) -> Element<'_, Message> {
     let body: Element<'_, Message> = match sidebar {
         Sidebar::Note(note) => dimmed(note),
-        Sidebar::Sections(sections) => column(sections.into_iter().map(sidebar_section))
-            .spacing(PADDING)
-            .into(),
+        Sidebar::Sections(sections) => column(
+            sections
+                .into_iter()
+                .map(|section| section_card(section, sidebar_rows)),
+        )
+        .spacing(PADDING)
+        .into(),
     };
     scrollable(container(body).padding(PADDING).width(Fill))
         .height(Fill)
         .into()
 }
 
-/// One sidebar section as a card: its title, then its rows or its note.
-fn sidebar_section(section: SidebarSection<'_>) -> Element<'_, Message> {
-    let rows: Element<'_, Message> = if section.rows.is_empty() {
-        inset(dimmed(section.empty_note))
-    } else {
-        column(section.rows.into_iter().map(sidebar_row)).into()
-    };
-    section_card(section.icon, section.title, rows)
+/// The rows of a sidebar section, one under the other, each across the card.
+fn sidebar_rows(rows: Vec<SidebarRow<'_>>) -> Element<'_, Message> {
+    column(rows.into_iter().map(sidebar_row)).into()
 }
 
 /// One sidebar row: the name as a button that selects it, lit while it is the selection.
@@ -251,7 +250,10 @@ fn detail(detail: Option<Detail<'_>>) -> Element<'_, Message> {
     let Some(detail) = detail else {
         return Space::new().into();
     };
-    let sections = detail.sections.into_iter().map(detail_section);
+    let sections = detail
+        .sections
+        .into_iter()
+        .map(|section| section_card(section, detail_rows));
     scrollable(
         container(
             column![inset(
@@ -269,15 +271,10 @@ fn detail(detail: Option<Detail<'_>>) -> Element<'_, Message> {
     .into()
 }
 
-/// One detail section as a card: its title, then its rows or its note.
-fn detail_section(section: DetailSection<'_>) -> Element<'_, Message> {
-    let body: Element<'_, Message> = match (section.rows.is_empty(), section.empty_note) {
-        (true, Some(note)) => dimmed(note),
-        _ => column(section.rows.into_iter().map(detail_row))
-            .spacing(SPACING)
-            .into(),
-    };
-    section_card(section.icon, section.title, inset(body))
+/// The rows of a detail section, [`SPACING`] apart and moved in to where a section title's icon
+/// starts.
+fn detail_rows<'a>(rows: Vec<DetailRow>) -> Element<'a, Message> {
+    inset(column(rows.into_iter().map(detail_row)).spacing(SPACING))
 }
 
 /// One detail row: the label, and its lines dimmed below it.
@@ -292,16 +289,20 @@ fn detail_row<'a>(row: DetailRow) -> Element<'a, Message> {
 }
 
 /// A section of the sidebar or the detail column as one card that stands out from the window: the
-/// section's title band on top, and below it `body` on [`theme::section_body_background`], with
-/// square corners at the top and the rounded corners of a control at the bottom. The body has
-/// [`SPACING`] above its content and the same below it.
-fn section_card<'a>(
-    icon: Icon,
-    title: &'a str,
-    body: impl Into<Element<'a, Message>>,
+/// section's title band on top, and below it the body on [`theme::section_body_background`], with
+/// square corners at the top and the rounded corners of a control at the bottom. The body holds
+/// the section's rows laid out by `rows`, or its note, dimmed and moved in to where the title's
+/// icon starts. It has [`SPACING`] above its content and the same below it.
+fn section_card<'a, Row>(
+    section: Section<'a, Row>,
+    rows: fn(Vec<Row>) -> Element<'a, Message>,
 ) -> Element<'a, Message> {
+    let body = match section.body {
+        SectionBody::Rows(list) => rows(list),
+        SectionBody::Note(note) => inset(dimmed(note)),
+    };
     column![
-        section_title(icon, title),
+        section_title(section.icon, section.title),
         container(body)
             .padding(Padding {
                 top: SPACING,

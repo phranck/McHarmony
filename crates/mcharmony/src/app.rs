@@ -244,7 +244,7 @@ fn rescaled(event: &Event) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content::{Detail, DetailRow, DetailSection, SidebarRow, SidebarSection};
+    use crate::content::{Detail, DetailRow, Section, SectionBody, SidebarRow};
     use crate::icons::Icon;
     use crate::texts::{ENGLISH, GERMAN};
     use iced::theme::{Base, Mode};
@@ -282,6 +282,14 @@ mod tests {
             })),
         );
         app
+    }
+
+    /// Returns the rows of `section`, which must show rows rather than a note.
+    fn rows<'a, Row>(section: &'a Section<'_, Row>) -> &'a [Row] {
+        match &section.body {
+            SectionBody::Rows(rows) => rows,
+            SectionBody::Note(note) => panic!("the section shows the note {note:?}"),
+        }
     }
 
     /// A detail row of only a name.
@@ -365,11 +373,10 @@ mod tests {
         assert_eq!(
             content.sidebar,
             Sidebar::Sections(vec![
-                SidebarSection {
+                Section {
                     icon: Icon::Devices,
                     title: ENGLISH.devices_title,
-                    empty_note: ENGLISH.no_devices,
-                    rows: vec![
+                    body: SectionBody::Rows(vec![
                         SidebarRow {
                             name: RECEIVER_NAME,
                             selection: Selection::Device(RECEIVER),
@@ -380,13 +387,12 @@ mod tests {
                             selection: Selection::Device(TV),
                             is_selected: false,
                         },
-                    ],
+                    ]),
                 },
-                SidebarSection {
+                Section {
                     icon: Icon::Play,
                     title: ENGLISH.activities_title,
-                    empty_note: ENGLISH.no_activities,
-                    rows: vec![
+                    body: SectionBody::Rows(vec![
                         SidebarRow {
                             name: WATCH_TV_NAME,
                             selection: Selection::Activity(WATCH_TV),
@@ -397,7 +403,7 @@ mod tests {
                             selection: Selection::Activity(LISTEN_TO_MUSIC),
                             is_selected: false,
                         },
-                    ],
+                    ]),
                 },
             ])
         );
@@ -419,29 +425,31 @@ mod tests {
             Some(Detail {
                 title: TV_NAME,
                 sections: vec![
-                    DetailSection {
+                    Section {
                         icon: Icon::Info,
                         title: ENGLISH.device_title,
-                        rows: vec![
+                        body: SectionBody::Rows(vec![
                             row(ENGLISH.manufacturer_label, &["Example"]),
                             row(ENGLISH.model_label, &["TV-100"]),
                             row(ENGLISH.kind_label, &["Television"]),
-                        ],
-                        empty_note: None,
+                        ]),
                     },
-                    DetailSection {
+                    Section {
                         icon: Icon::ListBullets,
                         title: ENGLISH.commands_title,
-                        rows: ["PowerOn", "PowerOff", "InputHdmi1", "Guide", "ChannelUp"]
-                            .map(name_row)
-                            .into(),
-                        empty_note: Some(ENGLISH.no_commands),
+                        body: SectionBody::Rows(
+                            ["PowerOn", "PowerOff", "InputHdmi1", "Guide", "ChannelUp"]
+                                .map(name_row)
+                                .into()
+                        ),
                     },
-                    DetailSection {
+                    Section {
                         icon: Icon::Keyboard,
                         title: ENGLISH.keys_title,
-                        rows: vec![row("ChannelUp", &["Example TV · ChannelUp"])],
-                        empty_note: None,
+                        body: SectionBody::Rows(vec![row(
+                            "ChannelUp",
+                            &["Example TV · ChannelUp"]
+                        )]),
                     },
                 ],
             })
@@ -471,11 +479,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            detail.sections[0].rows,
+            rows(&detail.sections[0]),
             [name_row(TV_NAME), name_row(RECEIVER_NAME)]
         );
         assert_eq!(
-            detail.sections[1].rows,
+            rows(&detail.sections[1]),
             [
                 row("VolumeUp", &["Example Receiver · VolumeUp"]),
                 row(
@@ -488,7 +496,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            detail.sections[2].rows,
+            rows(&detail.sections[2]),
             [
                 row("Guide", &["Example TV · Guide"]),
                 row("Channel +", &["Example TV · ChannelUp"]),
@@ -496,7 +504,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            detail.sections[3].rows,
+            rows(&detail.sections[3]),
             [row(
                 "SwipeUp",
                 &[
@@ -520,7 +528,7 @@ mod tests {
         };
         let selected: Vec<_> = sections
             .iter()
-            .flat_map(|section| &section.rows)
+            .flat_map(|section| rows(section))
             .filter(|row| row.is_selected)
             .map(|row| row.name)
             .collect();
