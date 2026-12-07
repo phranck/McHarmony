@@ -326,8 +326,11 @@ What follows from that, without being measured on a Touch:
 
 - `1` sets a flag that the firmware keeps as `/etc/tdeenable` on flash. A `1` that is not taken back would therefore survive a reboot.
 - At boot, the flag starts whatever HarmonyNG's rooting staged before. What the firmware does at boot with the flag set and nothing staged is not known.
-- Writing `0` takes the flag back, as Freebeam does after every read and as HarmonyNG's function offers. Whether `0` deletes `/etc/tdeenable` or keeps it with another value is not known. The hardware factory reset also removes it.
-What is not known: whether `0` takes `/etc/tdeenable` away, which the check for production mode needs, since it asks only whether the file exists; what else the flag changes on the remote; and what the firmware does when a host fails between the two writes, apart from the flag staying set. On 2026-12-07, after Freebeam's last `0`, the file requests were refused, so the check saw no flag then.
+- Writing `0` takes the flag back, as Freebeam does after every read and as HarmonyNG's function offers. The hardware factory reset also removes it.
+
+On 2026-12-07, after Freebeam's last `0`, the Touch refused McHarmony's file requests with `594`. So after a `0`, the check for production mode no longer sees the flag.
+
+What is not known: whether `0` deletes `/etc/tdeenable` or keeps it with another value that the check treats as no flag, what else the flag changes on the remote, and what the firmware does when a host fails between the two writes, apart from the flag staying set.
 
 ### How McHarmony reads the configuration
 
@@ -339,7 +342,7 @@ What is not known: whether `0` takes `/etc/tdeenable` away, which the check for 
 4. The file request for `index.json`, then one for every resource of type `application/json` it lists, in the order of their names. Images are not read, and neither is `preferences`, which `index.json` does not list.
 5. A new session: every report still waiting is dropped until none arrives for 500 ms, then the handshake, a read of `/tde/enable`, a write of `0`, and a read of `/tde/enable` that must give `0`.
 
-Once step 3 has been sent, step 5 runs on every path: after a refused file request, after an answer whose `result` is not text, after a burst that brings more packets than it counted, after a failed write of `1`, and after a cancel. It runs in a new session because a read that fails in the middle of a burst leaves data packets behind, which would otherwise be taken for the answers to the clear. `mcharmony-read-config --clear-flag` runs step 5 on its own and prints the value of `/tde/enable` before and after. Ctrl-C in the tool sets the cancel, which takes effect before the next file request. When the write of `0` or the read after it fails, or the read gives another value, the read reports that the flag may still be set, and that report takes precedence over any earlier error.
+Once step 3 has been sent, step 5 runs on every path: after a refused file request, after an answer whose `result` is not text, after a burst that brings more packets than it counted, after a failed write of `1`, after a cancel, and after a panic, which continues once the flag is cleared. It runs in a new session because a read that fails in the middle of a burst leaves data packets behind, which would otherwise be taken for the answers to the clear. `mcharmony-read-config --clear-flag` runs step 5 on its own and prints the value of `/tde/enable` before and after. Ctrl-C, SIGTERM and SIGHUP set the tool's cancel, which takes effect before the next file request. When the write of `0` or the read after it fails, or the read gives another value, the read reports that the flag may still be set, and that report takes precedence over any earlier error.
 
 The writes to `/tde/enable` use the frames that the hlapi requests use, as "Writing a file" shows them: an open that declares two parameters, and a burst counted with one byte that ends with its data packet. Freebeam's open declares three, and its burst counts with two bytes. The Touch has taken McHarmony's form for `/sys/hlapi` and for both values of `/tde/enable`.
 

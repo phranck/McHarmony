@@ -6,7 +6,8 @@ McHarmony programs a Logitech Harmony Touch from a desktop app on macOS and Linu
 
 | Path | What it holds |
 |------|---------------|
-| `crates/mcharmony-protocol` | The library crate: the MH frame codec, the USB HID transport, the handshake, file reads, `/sys/sysinfo`, the hlapi channel and the proxy loop of a sync. It has no user interface. Its binary `mcharmony-capture` stores a reverse sync in a file outside the repository, and `mcharmony-read-config` stores the configuration files in a directory outside the repository. |
+| `crates/mcharmony-protocol` | The library crate: the MH frame codec, the USB HID transport, the handshake, file reads, `/sys/sysinfo`, the hlapi channel and the proxy loop of a sync. It has no user interface. Its binary `mcharmony-capture` stores a reverse sync in a file outside the repository. |
+| `crates/mcharmony-read-config` | The tool `mcharmony-read-config`, which stores the configuration files in a directory outside the repository or only clears the developer flag. It alone depends on `ctrlc`, which turns Ctrl-C, SIGTERM and SIGHUP into a cancel. |
 | `crates/mcharmony` | The app binary: the iced window, the picture of the connected remote, the watcher that follows plugging and unplugging, and the English and German texts. |
 | `model/touch` | The 3D model of the Harmony Touch, the scripts that render it, and the renders the window shows. Its `README.md` describes the pipeline. |
 | `docs/protocol/HARMONY-TOUCH-PROTOCOL.md` | The USB protocol as far as it is known. It is the reference for every frame the code sends. |
@@ -45,7 +46,7 @@ A Harmony Touch is somebody's daily remote, so the code and every test run on ha
 
 Tests never need a remote. The protocol crate tests against a fake remote in `crates/mcharmony-protocol/src/fake.rs`, and the app tests its update function without a screen. What the measured Touch reported lives once in `crates/mcharmony-protocol/src/fixtures.rs`, which the app's tests reach through the `fixtures` feature.
 
-The tests in `crates/mcharmony-protocol/src/session/hardware_tests.rs` talk to a real Touch and are ignored by default. They send only the handshake and file reads, and run while a Touch is plugged in:
+The tests in `crates/mcharmony-protocol/src/session/hardware_tests.rs` talk to a real Touch and are ignored by default. They send only the handshake, file reads and the read-only file request of the hlapi channel, and run while a Touch is plugged in:
 
 ```bash
 cargo test -p mcharmony-protocol --locked -- --ignored --nocapture --test-threads=1
