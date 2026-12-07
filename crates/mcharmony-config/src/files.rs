@@ -13,10 +13,15 @@ pub const ACTIVITY_LIST: &str = "ActivityList.json";
 /// Name of the file that says what every key and every touch screen button does.
 pub const MAP_LIST: &str = "MapList.json";
 
+/// Name of the file with the Touch's account settings, among them the Logitech access token. A
+/// backup leaves it out, because McHarmony needs none of it and a backup would otherwise give
+/// access to the account.
+pub const PREFERENCES: &str = "preferences";
+
 /// Every configuration file the Touch sent, by name, each with its text exactly as sent.
 ///
 /// The names are the ones `docs/protocol/HARMONY-TOUCH-PROTOCOL.md` uses under "The configuration
-/// files", such as [`DEVICE_LIST`] or `preferences`. The set holds every file of a read, also the
+/// files", such as [`DEVICE_LIST`] or [`PREFERENCES`]. The set holds every file of a read, also the
 /// ones McHarmony does not parse, so that a backup keeps the complete configuration. The texts are
 /// kept unchanged, including the `\/` the Touch writes for every `/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +53,15 @@ impl ConfigurationFiles {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// Returns a copy of the set without the file `name`. The copy equals the set when it does
+    /// not hold that file.
+    #[must_use]
+    pub fn without(&self, name: &str) -> Self {
+        let mut files = self.files.clone();
+        files.remove(name);
+        Self { files }
     }
 }
 

@@ -1,4 +1,5 @@
-//! The backup file: every configuration file of a read in one JSON document.
+//! The backup file: every configuration file of a read in one JSON document, apart from the
+//! account settings in [`PREFERENCES`].
 //!
 //! The document names its format and its version, and holds each file under its name with its
 //! text exactly as the Touch sent it.
@@ -12,7 +13,7 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::files::ConfigurationFiles;
+use crate::files::{ConfigurationFiles, PREFERENCES};
 
 /// The extension of a backup file, without the dot. The save panel adds it to the suggested name,
 /// and the open panel offers only files that carry it.
@@ -37,6 +38,7 @@ struct Document<'a> {
 }
 
 /// Turns `files` into the bytes of a backup file, pretty printed so that a person can read it.
+/// The backup holds every file except [`PREFERENCES`].
 ///
 /// # Panics
 ///
@@ -47,7 +49,7 @@ pub fn encode_backup(files: &ConfigurationFiles) -> Vec<u8> {
     let document = Document {
         format: Cow::Borrowed(FORMAT),
         version: VERSION,
-        files: Cow::Borrowed(files),
+        files: Cow::Owned(files.without(PREFERENCES)),
     };
     serde_json::to_vec_pretty(&document)
         .expect("a document of strings always serializes, since every key is a string")
@@ -73,7 +75,7 @@ pub fn decode_backup(bytes: &[u8]) -> Result<ConfigurationFiles, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::DEVICE_LIST;
+    use crate::files::{DEVICE_LIST, PREFERENCES};
     use crate::fixtures;
 
     /// A backup opens again with every file and every byte of each file.
@@ -88,6 +90,21 @@ mod tests {
                 .get(DEVICE_LIST)
                 .is_some_and(|text| text.contains(r"\/Date("))
         );
+    }
+
+    /// A backup leaves out the Touch's `preferences`, which hold the account's access token, and
+    /// keeps every other file.
+    #[test]
+    fn leaves_the_preferences_out_of_a_backup() {
+        let configuration = fixtures::files();
+        let files: ConfigurationFiles = configuration
+            .names()
+            .map(|name| (name, configuration.get(name).unwrap_or_default()))
+            .chain([(PREFERENCES, r#"{"authToken":"invented"}"#)])
+            .collect();
+        let opened = decode_backup(&encode_backup(&files)).expect("the backup opens");
+        assert_eq!(opened.get(PREFERENCES), None);
+        assert_eq!(opened, configuration);
     }
 
     /// A file that is no JSON, or JSON of another kind, is not a backup.
