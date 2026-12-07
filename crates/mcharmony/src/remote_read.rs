@@ -10,13 +10,21 @@
 //! itself cancel it as well. A cancelled read stops before the next file and clears the flag before
 //! the child exits. The child writes how the read ended to its standard output as one JSON value
 //! of [`ReadOutcome`], and its progress to standard error.
+//!
+//! The child runs in a process group of its own, so that a signal to the window's group does not
+//! reach it. It holds an exclusive lock on [`READ_LOCK_FILE`] from before it opens the remote
+//! until it exits, so that a read never starts while a child of an earlier window still clears
+//! the flag.
 
 use std::env;
-use std::io::{self, Read};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use iced::futures::channel::oneshot;
 use mcharmony_config::ConfigurationFiles;
@@ -30,6 +38,29 @@ pub const READ_REMOTE_ARGUMENT: &str = "--read-remote";
 /// What McHarmony writes to standard error, before the error, when the system gives no access to
 /// USB devices.
 pub const USB_UNAVAILABLE: &str = "USB access is not available";
+
+/// The file whose exclusive lock a child holds while it reads, in the directory
+/// [`read_lock_path`] names.
+const READ_LOCK_FILE: &str = "mcharmony-read.lock";
+
+/// The environment variable that names the user's runtime directory on Linux, where the lock file
+/// lies. Without it, the lock file lies in the system's temporary directory, which macOS keeps per
+/// user.
+const RUNTIME_DIRECTORY_VARIABLE: &str = "XDG_RUNTIME_DIR";
+
+/// How long a child waits for the lock of another child before it gives up and reads nothing.
+/// The other child stops after the file it is reading. That file arrives, or the read ends at the
+/// first missed deadline, at most the 30 seconds of an hlapi step. The clear that follows waits at
+/// most a few 2-second deadlines, so two minutes cover both with room.
+const READ_LOCK_WAIT: Duration = Duration::from_secs(120);
+
+/// Writes one line to standard error, and ignores a failed write, so that a closed terminal or a
+/// gone reader can never end the read with a panic.
+macro_rules! log {
+    ($($line:tt)*) => {{
+        let _ = writeln!(io::stderr(), $($line)*);
+    }};
+}
 
 /// How a read of the remote's configuration ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,10 +129,12 @@ pub fn read() -> (CancelHandle, impl Future<Output = ReadOutcome>) {
             Ok(program) => {
                 let mut command = Command::new(program);
                 command.arg(READ_REMOTE_ARGUMENT);
+                #[cfg(unix)]
+                std::os::unix::process::CommandExt::process_group(&mut command, 0);
                 command
             }
             Err(error) => {
-                eprintln!("McHarmony cannot find its own program to read the remote: {error}");
+                log!("McHarmony cannot find its own program to read the remote: {error}");
                 return ReadOutcome::Failed;
             }
         };
@@ -119,12 +152,14 @@ pub fn read() -> (CancelHandle, impl Future<Output = ReadOutcome>) {
 /// receives a cancel or its sender is gone, and returns the outcome the child reported.
 ///
 /// The thread that closes the input lives on after the child has ended, until the sender of
-/// `cancel` is gone, so that waiting for the child never waits for the window.
+/// `cancel` is gone, so that waiting for the child never waits for the window. The wait for the
+/// child ends, because every receive of the protocol has a deadline, the drain of a new session
+/// has a limit, and the lock wait has [`READ_LOCK_WAIT`].
 fn run_child(mut command: Command, cancel: mpsc::Receiver<()>) -> ReadOutcome {
     let mut child = match command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() {
         Ok(child) => child,
         Err(error) => {
-            eprintln!("The process that reads the remote could not be started: {error}");
+            log!("The process that reads the remote could not be started: {error}");
             return ReadOutcome::Failed;
         }
     };
@@ -136,7 +171,7 @@ fn run_child(mut command: Command, cancel: mpsc::Receiver<()>) -> ReadOutcome {
     match child.wait_with_output() {
         Ok(output) => ReadOutcome::from_report(&output.stdout),
         Err(error) => {
-            eprintln!("The process that reads the remote could not be awaited: {error}");
+            log!("The process that reads the remote could not be awaited: {error}");
             ReadOutcome::Failed
         }
     }
@@ -147,14 +182,16 @@ fn run_child(mut command: Command, cancel: mpsc::Receiver<()>) -> ReadOutcome {
 ///
 /// The read is cancelled when standard input ends or the process receives Ctrl-C, SIGTERM or
 /// SIGHUP. Without a way to catch those signals it reads nothing and reports
-/// [`ReadOutcome::Failed`], because a signal could then end the read with the flag set.
+/// [`ReadOutcome::Failed`], because a signal could then end the read with the flag set. It reads
+/// only once it holds the lock [`read_lock_path`] names, and reports [`ReadOutcome::Failed`]
+/// without touching the remote when the lock cannot be had within [`READ_LOCK_WAIT`].
 #[must_use]
 pub fn serve() -> ExitCode {
     let outcome = read_until_cancelled();
     match serde_json::to_writer(io::stdout(), &outcome) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("The outcome of the read could not be reported: {error}");
+            log!("The outcome of the read could not be reported: {error}");
             ExitCode::FAILURE
         }
     }
@@ -166,25 +203,63 @@ fn read_until_cancelled() -> ReadOutcome {
     let cancel = Arc::new(AtomicBool::new(false));
     let on_signal = Arc::clone(&cancel);
     if let Err(error) = ctrlc::set_handler(move || on_signal.store(true, Ordering::SeqCst)) {
-        eprintln!(
-            "Ctrl-C, SIGTERM and SIGHUP cannot be caught, so the remote is not read: {error}"
-        );
+        log!("Ctrl-C, SIGTERM and SIGHUP cannot be caught, so the remote is not read: {error}");
         return ReadOutcome::Failed;
     }
     let on_end = Arc::clone(&cancel);
     thread::spawn(move || cancel_at_end_of(io::stdin(), &on_end));
-    let api = match HidApi::new() {
-        Ok(api) => api,
+    let _lock = match lock_reads(&read_lock_path(), READ_LOCK_WAIT) {
+        Ok(lock) => lock,
         Err(error) => {
-            eprintln!("{USB_UNAVAILABLE}: {error}");
+            log!("The lock of the reads could not be taken, so the remote is not read: {error}");
             return ReadOutcome::Failed;
         }
     };
-    let result = read_configuration(&api, &cancel, |line| eprintln!("{line}"));
+    let api = match HidApi::new() {
+        Ok(api) => api,
+        Err(error) => {
+            log!("{USB_UNAVAILABLE}: {error}");
+            return ReadOutcome::Failed;
+        }
+    };
+    let result = read_configuration(&api, &cancel, |line| log!("{line}"));
     if let Err(error) = &result {
-        eprintln!("The remote's configuration could not be read: {error}");
+        log!("The remote's configuration could not be read: {error}");
     }
     ReadOutcome::of(result)
+}
+
+/// Returns the path of the lock file every read takes: [`READ_LOCK_FILE`] in the directory
+/// [`RUNTIME_DIRECTORY_VARIABLE`] names, or in the system's temporary directory.
+fn read_lock_path() -> PathBuf {
+    env::var_os(RUNTIME_DIRECTORY_VARIABLE)
+        .map_or_else(env::temp_dir, PathBuf::from)
+        .join(READ_LOCK_FILE)
+}
+
+/// Opens the file at `path`, creating it when it is missing, waits up to `wait` for an exclusive
+/// lock on it, and returns the file, which holds the lock until it is dropped or the process ends.
+///
+/// # Errors
+///
+/// Returns the error of opening or locking the file, and an error of the kind
+/// [`io::ErrorKind::TimedOut`] when another holder keeps the lock longer than `wait`. The thread
+/// that waited for the lock then releases it as soon as it gets it.
+fn lock_reads(path: &Path, wait: Duration) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let locked = file.lock().map(|()| file);
+        // After a timeout nobody waits any more, and the file and its lock go with this thread.
+        let _ = sender.send(locked);
+    });
+    receiver
+        .recv_timeout(wait)
+        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
 }
 
 /// Waits until `input` ends, or cannot be read any more, and then sets `cancel`. The window's
@@ -313,5 +388,44 @@ mod tests {
         let cancel = AtomicBool::new(false);
         cancel_at_end_of(io::empty(), &cancel);
         assert!(cancel.load(Ordering::SeqCst));
+    }
+
+    /// The child's cancel follows the end of a real pipe: it stays unset while the writer lives
+    /// and writes, and is set once the writer is dropped.
+    #[test]
+    fn cancels_the_read_when_the_writer_of_the_pipe_ends() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let on_end = Arc::clone(&cancel);
+        let reading = thread::spawn(move || cancel_at_end_of(reader, &on_end));
+        writer.write_all(FILE_TEXT.as_bytes()).unwrap();
+        assert!(!cancel.load(Ordering::SeqCst));
+        drop(writer);
+        reading.join().unwrap();
+        assert!(cancel.load(Ordering::SeqCst));
+    }
+
+    /// How long the test of the lock lets a second reader wait for a held lock.
+    const SHORT_LOCK_WAIT: Duration = Duration::from_millis(50);
+
+    /// A second reader waits for a held lock and gives up after its wait, and gets the lock once
+    /// the first holder has let it go.
+    #[test]
+    fn lets_one_read_at_a_time_hold_the_lock() {
+        let path = env::temp_dir().join(format!(
+            "mcharmony-test-{}-{READ_LOCK_FILE}",
+            std::process::id()
+        ));
+        let first = lock_reads(&path, SHORT_LOCK_WAIT).unwrap();
+        let second = lock_reads(&path, SHORT_LOCK_WAIT);
+        assert_eq!(
+            second.map(drop).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        drop(first);
+        let third = lock_reads(&path, READ_LOCK_WAIT);
+        assert!(third.is_ok());
+        drop(third);
+        std::fs::remove_file(&path).unwrap();
     }
 }
