@@ -29,17 +29,20 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import bezier  # noqa: E402
 import images  # noqa: E402
 import layout  # noqa: E402
-import outline  # noqa: E402
 import pipeline  # noqa: E402
 from images import ALPHA_CHANNEL, COLOR_CHANNELS  # noqa: E402
 from pipeline import LayerState  # noqa: E402
 
 #: The scale the checks run on.
 CHECK_SCALE = 2
-#: Share of a key's rendered alpha that its outline must cover.
+#: Share of a key's rendered alpha that its outline must cover, grown by OUTLINE_TOLERANCE_PIXELS.
 REQUIRED_COVERAGE = 0.99
+#: Pixels of CHECK_SCALE by which an outline is grown before its coverage is measured, half an @1x pixel. The outline
+#: is the key's exact edge, and the pixel filter spreads that edge over the pixel on either side of it.
+OUTLINE_TOLERANCE_PIXELS = 1
 #: Alpha from which a render pixel counts as part of the body.
 OPAQUE = 0.5
 #: Allowed deviation of the measured body size from the official size, as a fraction.
@@ -67,8 +70,8 @@ PHOTO_EDGE_STRENGTH = 0.05
 #: Spacing of the samples along an outline, in millimeters.
 SAMPLE_SPACING_MM = 0.25
 #: A sample closer than this to another key's outline lies on an edge two keys share, in millimeters. Two outlines
-#: that share an edge lie within the tracing tolerance of each other, a quarter @2x pixel, while the narrowest gap
-#: between two separate keys, OK and the four way pad, keeps their outlines about 0.25 mm apart.
+#: that share an edge lie within the allowed deviation of `keypaths.py` of each other, a fiftieth of an @1x pixel,
+#: while the narrowest gap between two separate keys, OK and the four way pad, keeps their outlines 0.4 mm apart.
 SHARED_EDGE_DISTANCE_MM = 0.12
 #: Farthest distance searched for a key's rim along an outline's normal, on either side, in millimeters. It stays
 #: below the distance from a key's edge to its label, whose own edges would otherwise be taken for the rim.
@@ -184,16 +187,52 @@ def measure_body(alpha, document):
     return (columns[-1] - columns[0] + 1) / pixels_per_mm, (rows[-1] - rows[0] + 1) / pixels_per_mm
 
 
+def outline_polygon(button):
+    """Return a button's outline path from `buttons.json` as a polygon in @1x pixels, without its closing point."""
+    return bezier.flatten(button["outline"])[:-1]
+
+
+def inside(polygon, width, height):
+    """Return a boolean image that is true at every pixel whose center lies inside the polygon.
+
+    @param polygon: the polygon in pixel coordinates.
+    @param width: image width in pixels.
+    @param height: image height in pixels.
+    @returns: the image, with the even-odd rule deciding inside.
+    """
+    grid_x, grid_y = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
+    result = np.zeros((height, width), dtype=bool)
+    for index, (x0, y0) in enumerate(polygon):
+        x1, y1 = polygon[(index + 1) % len(polygon)]
+        if y0 == y1:
+            continue
+        crosses = (grid_y >= min(y0, y1)) & (grid_y < max(y0, y1))
+        result ^= crosses & (grid_x < x0 + (grid_y - y0) * (x1 - x0) / (y1 - y0))
+    return result
+
+
+def grown(mask, pixels):
+    """Return a mask grown by `pixels` pixels in every direction, diagonals included."""
+    result = mask.copy()
+    for _step in range(pixels):
+        padded = np.pad(result, 1)
+        result = np.zeros_like(result)
+        for row_shift in (0, 1, 2):
+            for column_shift in (0, 1, 2):
+                result |= padded[row_shift : row_shift + mask.shape[0], column_shift : column_shift + mask.shape[1]]
+    return result
+
+
 def check_outlines(renders, document):
     """Return an `OutlineResult` per button."""
     width, height = canvas_size(document)
     results = []
     for button in document["buttons"]:
-        polygon = [(point_x * CHECK_SCALE, point_y * CHECK_SCALE) for point_x, point_y in button["outline"]]
-        mask = outline.inside(polygon, width * CHECK_SCALE, height * CHECK_SCALE)
+        polygon = [(point_x * CHECK_SCALE, point_y * CHECK_SCALE) for point_x, point_y in outline_polygon(button)]
+        mask = inside(polygon, width * CHECK_SCALE, height * CHECK_SCALE)
         layer = renders / LayerState.LIT / images.scaled_name(button["id"], CHECK_SCALE)
         alpha = images.layer_alpha_on_canvas(layer, button["layer"], CHECK_SCALE, canvas_size(document))
-        coverage = float((alpha * mask).sum() / alpha.sum())
+        coverage = float((alpha * grown(mask, OUTLINE_TOLERANCE_PIXELS)).sum() / alpha.sum())
         spill = float(np.count_nonzero(mask & (alpha < OPAQUE)) / np.count_nonzero(mask))
         results.append(OutlineResult(button, coverage, spill, mask))
     return results
@@ -225,7 +264,7 @@ def outline_samples_mm(button, document):
     width, height = canvas_size(document)
     polygon = [
         ((point_x - width / 2) / pixels_per_mm, (point_y - height / 2) / pixels_per_mm)
-        for point_x, point_y in button["outline"]
+        for point_x, point_y in outline_polygon(button)
     ]
     samples, normals = [], []
     for index, start in enumerate(polygon):
@@ -388,7 +427,8 @@ def draw_overlay(base, document, photo, path):
     """
     scale = CHECK_SCALE
     polygons = [
-        [(point_x * scale, point_y * scale) for point_x, point_y in button["outline"]] for button in document["buttons"]
+        [(point_x * scale, point_y * scale) for point_x, point_y in outline_polygon(button)]
+        for button in document["buttons"]
     ]
     color = slice(COLOR_CHANNELS)
     alpha_channel = slice(ALPHA_CHANNEL, ALPHA_CHANNEL + 1)
@@ -457,7 +497,7 @@ def main():
     results = check_outlines(renders, document)
     for button, coverage, spill, _mask in results:
         print(
-            f"  {button['id']:<12} points {len(button['outline']):>3}  coverage {coverage:.4f}  "
+            f"  {button['id']:<12} curves {len(button['outline']['curves']):>3}  coverage {coverage:.4f}  "
             f"outside the key {spill:.4f}"
         )
         if coverage < REQUIRED_COVERAGE:
