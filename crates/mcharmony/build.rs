@@ -1,10 +1,10 @@
 //! Generates the constants of the Touch's picture from `model/touch/renders/buttons.json`, and
-//! the color of the Touch's blue key from `model/touch/layout.py`.
+//! the color of the Touch's green key from `model/touch/layout.py`.
 //!
 //! The render pipeline writes `buttons.json` with the canvas size, the scales and the display
 //! area of the renders. This script turns them into Rust constants and embeds every scale of the
 //! base render, so the app and the renders cannot disagree about either. The model's layout holds
-//! the base color of every material, and the window takes its accent color from the blue key's.
+//! the base color of every material, and the window takes its accent color from the green key's.
 
 use std::env;
 use std::fmt::Write as _;
@@ -32,9 +32,9 @@ const GENERATED_FILE: &str = "touch_render.rs";
 /// The model's layout, relative to this crate's manifest, which holds the materials' colors.
 const MODEL_LAYOUT: &str = "../../model/touch/layout.py";
 
-/// The start of the line in [`MODEL_LAYOUT`] that defines the material of the blue color key, with
-/// its color as the first `#rrggbb` string after it.
-const BLUE_KEY_DEFINITION: &str = "COLOR_BLUE = Material(";
+/// The start of the line in [`MODEL_LAYOUT`] that defines the material of the green color key,
+/// with its color as the first `#rrggbb` string after it.
+const GREEN_KEY_DEFINITION: &str = "COLOR_GREEN = Material(";
 
 /// The file the generated colors go to, inside Cargo's `OUT_DIR`.
 const GENERATED_COLORS_FILE: &str = "touch_colors.rs";
@@ -69,34 +69,34 @@ fn main() {
     fs::write(out.join(GENERATED_COLORS_FILE), colors(&layout)).expect("OUT_DIR is writable");
 }
 
-/// Returns the Rust source of the colors read from the model's `layout`: the blue key's base
+/// Returns the Rust source of the colors read from the model's `layout`: the green key's base
 /// color as an iced `Color`. A layout without that definition, or with a color that is not
 /// `#rrggbb`, fails the build.
 fn colors(layout: &str) -> String {
     let line = layout
         .lines()
-        .find(|line| line.starts_with(BLUE_KEY_DEFINITION))
-        .expect("model/touch/layout.py defines COLOR_BLUE");
+        .find(|line| line.starts_with(GREEN_KEY_DEFINITION))
+        .expect("model/touch/layout.py defines COLOR_GREEN");
     let hex = line
         .split('"')
         .find_map(|part| part.strip_prefix('#'))
-        .expect("COLOR_BLUE names its color as #rrggbb");
+        .expect("COLOR_GREEN names its color as #rrggbb");
     assert_eq!(
         hex.len(),
         CHANNEL_DIGITS * CHANNELS,
-        "COLOR_BLUE names its color as #rrggbb"
+        "COLOR_GREEN names its color as #rrggbb"
     );
     let channels: Vec<String> = (0..CHANNELS)
         .map(|channel| {
             let digits = &hex[channel * CHANNEL_DIGITS..(channel + 1) * CHANNEL_DIGITS];
             u8::from_str_radix(digits, HEX_RADIX)
-                .expect("COLOR_BLUE names its color in hexadecimal digits")
+                .expect("COLOR_GREEN names its color in hexadecimal digits")
                 .to_string()
         })
         .collect();
     format!(
-        "/// Base color of the bar of the Touch's blue color key, `COLOR_BLUE` in \
-         `model/touch/layout.py` (`#{hex}`).\nconst BLUE_KEY_COLOR: Color = Color::from_rgb8({});\n",
+        "/// Base color of the bar of the Touch's green color key, `COLOR_GREEN` in \
+         `model/touch/layout.py` (`#{hex}`).\nconst GREEN_KEY_COLOR: Color = Color::from_rgb8({});\n",
         channels.join(", ")
     )
 }
