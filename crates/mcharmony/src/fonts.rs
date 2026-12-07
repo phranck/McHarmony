@@ -20,15 +20,24 @@ pub const TITLE: Font = Font {
     ..BODY
 };
 
+/// Barlow in semibold, for the name in a selected sidebar row.
+pub const SELECTED: Font = Font {
+    weight: font::Weight::Semibold,
+    ..BODY
+};
+
 /// The file of Barlow Regular, the weight of [`BODY`].
 const REGULAR_FILE: &[u8] = include_bytes!("../assets/fonts/barlow/Barlow-Regular.ttf");
+
+/// The file of Barlow in semibold, `Barlow-SemiBold.ttf`, the weight of [`SELECTED`].
+const SEMIBOLD_FILE: &[u8] = include_bytes!("../assets/fonts/barlow/Barlow-SemiBold.ttf");
 
 /// The file of Barlow Bold, the weight of [`TITLE`].
 const BOLD_FILE: &[u8] = include_bytes!("../assets/fonts/barlow/Barlow-Bold.ttf");
 
 /// The font files the window loads at start. A weight the window asks for without its file here
 /// is drawn by a fallback font.
-pub const FILES: [&[u8]; 2] = [REGULAR_FILE, BOLD_FILE];
+pub const FILES: [&[u8]; 3] = [REGULAR_FILE, SEMIBOLD_FILE, BOLD_FILE];
 
 /// How far the middle of [`BODY`]'s capital letters sits below the middle of its line, as a share
 /// of the font size.

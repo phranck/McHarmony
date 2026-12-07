@@ -9,7 +9,7 @@ use iced::border::{self, Border};
 use iced::widget::{
     Space, button, column, container, image, responsive, row, scrollable, stack, text,
 };
-use iced::{Color, Element, Fill, Padding, Theme};
+use iced::{Color, Element, Fill, Font, Padding, Theme};
 
 use crate::app::Message;
 use crate::content::{
@@ -19,6 +19,9 @@ use crate::fonts;
 use crate::picture::{Picture, Pictures};
 use crate::texts::Texts;
 use crate::theme::ACCENT_TEXT;
+
+/// The style function of a button, such as iced's `button::secondary` or [`selected`].
+type ButtonStyle = fn(&Theme, button::Status) -> button::Style;
 
 /// Font size of ordinary text.
 const TEXT_SIZE: f32 = 15.0;
@@ -117,13 +120,15 @@ fn header<'a>(
         control(
             texts.open_backup,
             BUTTON_VERTICAL_PADDING,
-            button::secondary
+            button::secondary,
+            fonts::BODY
         )
         .on_press(Message::OpenBackup),
         control(
             texts.save_backup,
             BUTTON_VERTICAL_PADDING,
-            button::secondary
+            button::secondary,
+            fonts::BODY
         )
         .on_press_maybe(can_save.then_some(Message::SaveBackup)),
     ]
@@ -189,12 +194,12 @@ fn sidebar_section(section: SidebarSection<'_>) -> Element<'_, Message> {
 
 /// One sidebar row: the name as a button that selects it, lit while it is the selection.
 fn sidebar_row(row: SidebarRow<'_>) -> Element<'_, Message> {
-    let style = if row.is_selected {
-        selected
+    let (style, font) = if row.is_selected {
+        (selected as ButtonStyle, fonts::SELECTED)
     } else {
-        button::text
+        (button::text as ButtonStyle, fonts::BODY)
     };
-    control(row.name, ROW_VERTICAL_PADDING, style)
+    control(row.name, ROW_VERTICAL_PADDING, style, font)
         .on_press(Message::Select(row.selection))
         .width(Fill)
         .into()
@@ -336,9 +341,10 @@ fn dimmed(note: &str) -> Element<'_, Message> {
     text(note).size(TEXT_SIZE).style(text::secondary).into()
 }
 
-/// A control with a text label, such as a button or a sidebar row: the label in ordinary text,
-/// [`CONTROL_HORIZONTAL_PADDING`] to its left and right and `vertical_padding` above and below
-/// it, drawn in `style` with the rounded corners of every control.
+/// A control with a text label, such as a button or a sidebar row: the label in `font` at the
+/// ordinary text size, [`CONTROL_HORIZONTAL_PADDING`] to its left and right and
+/// `vertical_padding` above and below it, drawn in `style` with the rounded corners of every
+/// control.
 ///
 /// The label's capital letters sit centered between the top and the bottom of the control. iced
 /// centers the label's line box, in which Barlow's capitals sit lower than the middle by
@@ -347,9 +353,10 @@ fn dimmed(note: &str) -> Element<'_, Message> {
 fn control(
     label: &str,
     vertical_padding: f32,
-    style: fn(&Theme, button::Status) -> button::Style,
+    style: ButtonStyle,
+    font: Font,
 ) -> button::Button<'_, Message> {
-    button(text(label).size(TEXT_SIZE))
+    button(text(label).size(TEXT_SIZE).font(font))
         .padding(label_padding(vertical_padding))
         .style(rounded(style))
 }
@@ -388,7 +395,8 @@ fn capitals_centered<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a
 }
 
 /// The style of a selected sidebar row: filled with the accent like iced's primary button, with
-/// its text in [`ACCENT_TEXT`], white on every accent.
+/// its text in [`ACCENT_TEXT`], white on every accent. The row sets its name in
+/// [`fonts::SELECTED`].
 fn selected(theme: &Theme, status: button::Status) -> button::Style {
     button::Style {
         text_color: ACCENT_TEXT,
@@ -397,9 +405,7 @@ fn selected(theme: &Theme, status: button::Status) -> button::Style {
 }
 
 /// Gives the buttons of `style` the rounded corners of every control.
-fn rounded(
-    style: fn(&Theme, button::Status) -> button::Style,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
+fn rounded(style: ButtonStyle) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let base = style(theme, status);
         button::Style {
