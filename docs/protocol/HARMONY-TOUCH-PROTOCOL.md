@@ -218,7 +218,7 @@ The capture stops when the remote sends `proxy://Finished` or `proxy://Abort`, a
 
 ## Reading the configuration
 
-[Freebeam](https://github.com/freebeamremote/freebeam), a closed source desktop app for Harmony remotes, reads the whole configuration from the Touch over USB. It logs every frame it sends, and it keeps what it read as a backup ZIP file. This section describes what its log and its backup show for two reads of a Touch with firmware 4.15.330 on 2026-12-06. Freebeam's program itself was not examined. McHarmony has not sent any of these requests.
+[Freebeam](https://github.com/freebeamremote/freebeam), a closed source desktop app for Harmony remotes, reads the whole configuration from the Touch over USB. It logs every frame it sends, and it keeps what it read as a backup ZIP file. This section describes what its log and its backup show for two reads of a Touch with firmware 4.15.330 on 2026-12-06, and what the firmware image 4.15.330 for the Touch adds to it. Freebeam's program itself was not examined. McHarmony has sent the file request for `index.json` once, without the flag, and has not written `/tde/enable`.
 
 The log has two limits. It shows at most 46 bytes of a data packet's payload, so longer requests are cut off. It names the size of each answer, but not its content.
 
@@ -248,7 +248,30 @@ Freebeam starts the sequence numbers at 0 for every open of `/tde/enable` and `/
 
 ### The file request
 
-A file request is an hlapi request. Its text starts with `vnd.logitech.connect/vnd.logitech.jsonfiletran`, and its second data packet holds the rest. For a resource, that packet is `sources&file=<name>`, such as `sources&file=index.json`. For `preferences`, it is `aworks/provision&file=preferences`. In every request, the log shows 46 of the first packet's 62 bytes, so 16 bytes of the text are missing, and the complete request text is not known. In a request for a resource, 75 bytes precede the file name.
+A file request is an hlapi request. For a resource, its text is this, with the file name at the end.
+
+```text
+vnd.logitech.connect/vnd.logitech.jsonfiletransfer?get&path=resources&file=index.json
+```
+
+For `preferences`, the path is `luaworks/provision`. In every request, Freebeam's log shows 46 of the first packet's 62 bytes and the whole second packet, such as `sources&file=index.json`. The missing 16 bytes come from the firmware image 4.15.330 that Logitech's update service offers for the Touch. Its Lua runtime registers a handler for `connect.jsonfiletransfer` with the methods `get` and `put`, and the handler reads the parameters `path` and `file`. `get` reads the file, and only `put` writes, with a further parameter `content`. This fills the gap with `sfer?get&path=re`, and the result has every length the log shows.
+
+The handler answers with these status codes besides success.
+
+| Code | Meaning, as the handler's message or check says |
+|------|--------------------------------------------------|
+| `594` | "Cannot access this API in production mode." The handler checks the developer flag first. |
+| `595` | The parameter `file` is missing. |
+| `596` | The parameter `path` is missing. |
+| `597` | The parameter `content` of `put` is missing. |
+| `598` | Reading or writing the file failed. |
+| `599` | The request has no parameters. |
+
+On 2026-12-07, the Touch answered McHarmony's request for `index.json`, sent while the flag was not set, with this answer of 167 bytes.
+
+```text
+Response,{"errorMessage":"Cannot access this API in production mode.","mime":"vnd.logitech.connect\/vnd.logitech.jsonfiletransfer?get","result":null,"errorCode":"594"}
+```
 
 Freebeam writes the request as a burst counted with a two-byte number, one plus the data packets plus one. A data packet with the length 0 ends the burst and takes the next sequence number, such as `04 00`. The desktop app ends such a burst with `7E` instead. This is the write of the request for `index.json`, 85 bytes long, with the data packets cut as in the log.
 
@@ -290,6 +313,7 @@ What is measured, from Freebeam's log: the Touch takes `1` and `0` with the fram
 
 What the sources say:
 
+- In the firmware image 4.15.330 for the Touch, the check for production mode asks whether the file `/etc/tdeenable` exists, through the attributes of the path rather than its content. The boot script starts an SSH server only if `/etc/tdeenable` can be read and `/usr/sbin/dropbear` exists. The stock image has no `/usr/sbin/dropbear`, so on a stock Touch the flag starts nothing at boot. The hardware layer's program names both `/tde/enable` and `/etc/tdeenable`.
 - Logitech's desktop app lists a template named `toggledebugmode` for skin 99, the Touch. The template calls the path `/tde/enable` the file that enables debug mode. It opens the path for reading and reads its value, and then opens it for writing and writes one byte, `toggle.value`. The template passes the packets it read to a class named `ToggleDebugAction` and never sets `toggle.value` itself. That this class works out the byte from the value it read is an inference. The excerpts of the app's script never name the template, so nothing shows the app using it during a sync.
 - HarmonyNG, replacement firmware for Harmony remotes, writes `1` or `0` to `/tde/enable` in a function whose description says it sets the file `/etc/tdeenable` on the device. Its rooting guide puts a payload on the remote, "arms" `/tde/enable` and reboots. Its software revert, which removes HarmonyNG and puts back the stock boot script, also removes "the boot trigger `/etc/tdeenable`" together with the SSH files. For a Harmony Ultimate with firmware 4.15.330, it says that `/etc` lies on a writable flash layer, that the hardware factory reset (Menu and Off held for about 20 seconds) wipes that layer, and that `/etc/tdeenable` is gone afterwards.
 - Freebeam calls the switch the "developer file API". Its backup records that the switch was turned off at the end. Its website does not mention the switch.
@@ -301,7 +325,23 @@ What follows from that, without being measured on a Touch:
 - Writing `0` takes the flag back, as Freebeam does after every read and as HarmonyNG's function offers. Whether `0` deletes `/etc/tdeenable` or keeps it with another value is not known. The hardware factory reset also removes it.
 - The current value can probably be read, since Logitech's template reads it. This has not been tried.
 
-What is not known: whether the file requests are answered while the value is `0`, since Freebeam always writes `1` first; what else the flag changes on the remote; and what the firmware does when a host fails between the two writes, apart from the flag staying set.
+What is not known: whether `0` takes `/etc/tdeenable` away, which the check for production mode needs, since it asks only whether the file exists; what else the flag changes on the remote; and what the firmware does when a host fails between the two writes, apart from the flag staying set. On 2026-12-07, after Freebeam's last `0`, the file requests were refused, so the check saw no flag then.
+
+### How McHarmony reads the configuration
+
+`read_configuration` in `crates/mcharmony-protocol/src/configuration.rs` and the tool `mcharmony-read-config <directory>` read the configuration in these steps.
+
+1. The handshake and a read of `/sys/sysinfo`.
+2. A read of `/tde/enable`. When it fails, or the read was cancelled already, nothing is written.
+3. A write of `1` to `/tde/enable`.
+4. The file request for `index.json`, then one for every resource of type `application/json` it lists, in the order of their names. Images are not read, and neither is `preferences`, which `index.json` does not list.
+5. A write of `0` to `/tde/enable`, and a read of `/tde/enable` that must give `0`.
+
+Once step 3 has been sent, steps 5 run on every path: after a refused file request, after an answer whose `result` is not text, after a failed write of `1`, and after a cancel. Ctrl-C in the tool sets the cancel, which takes effect before the next file request. When the write of `0` or the read after it fails, or the read gives another value, the read reports that the flag may still be set, and that report takes precedence over any earlier error.
+
+The writes to `/tde/enable` use the frames that the hlapi requests use, as "Writing a file" shows them: an open that declares two parameters, and a burst counted with one byte that ends with its data packet. Freebeam's open declares three, and its burst counts with two bytes. The Touch has answered McHarmony's form for `/sys/hlapi`. For `/tde/enable`, it has not been tried.
+
+The tool stores each file under the name it was requested with, and only after the flag has been cleared and confirmed. Its console shows every name that holds an id masked.
 
 ### The configuration files
 
@@ -787,9 +827,9 @@ The account the remote is bound to. It holds `email`, `accountId`, `remoteId`, `
 
 ## Open
 
-The complete text of the file request is not known, because Freebeam's log cuts off 16 of its bytes. Neither is the form of its answer, which the log names only by size.
+The form of a successful answer to a file request has not been seen, because Freebeam's log names it only by size. McHarmony expects the file as text in `result`.
 
-For `/tde/enable`, it is not known whether the file requests are answered while the value is `0`, what else the flag changes on the remote, whether `0` deletes `/etc/tdeenable`, what the firmware does at boot while the flag is set, and whether the path can be read.
+For `/tde/enable`, it is not known what else the flag changes on the remote, whether `0` deletes `/etc/tdeenable`, whether the path can be read, and whether the Touch takes McHarmony's frames for it.
 
 In the configuration files, the meaning of these fields is not known: `Type`, `ActivityGroup` and `State` of an activity, `ButtonState` and `FunctionGroupType` of a button, the number at the end of a `KeyCode`, and the values of `DeviceCapability`.
 
