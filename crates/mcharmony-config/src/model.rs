@@ -37,14 +37,15 @@ impl Configuration {
 pub struct Device {
     /// The device's id.
     pub id: DeviceId,
-    /// The name the remote shows.
-    pub name: String,
-    /// The manufacturer, such as `Example`.
-    pub manufacturer: String,
-    /// The model, such as `TV-100`.
-    pub model: String,
-    /// The kind of device in Logitech's words, such as `Television`, the `DeviceTypeDisplayName`.
-    pub kind: String,
+    /// The name the remote shows, or `None` when the configuration gives none.
+    pub name: Option<String>,
+    /// The manufacturer, such as `Example`, or `None` when the configuration gives none.
+    pub manufacturer: Option<String>,
+    /// The model, such as `TV-100`, or `None` when the configuration gives none.
+    pub model: Option<String>,
+    /// The kind of device in Logitech's words, such as `Television`, the `DeviceTypeDisplayName`,
+    /// or `None` when the configuration gives none.
+    pub kind: Option<String>,
     /// The device's commands, in the order of `DeviceList.json`.
     pub commands: Vec<Command>,
     /// What the keys and touch screen buttons do while the device is shown on its own, from its
@@ -64,8 +65,8 @@ pub struct Command {
 pub struct Activity {
     /// The activity's id.
     pub id: ActivityId,
-    /// The name the remote shows.
-    pub name: String,
+    /// The name the remote shows, or `None` when the configuration gives none.
+    pub name: Option<String>,
     /// The devices the activity uses, each once, in the order the activity switches them on.
     pub devices: Vec<DeviceId>,
     /// What the keys and touch screen buttons do during the activity, from its
@@ -93,10 +94,12 @@ pub enum Button {
     Key(String),
     /// A button on the touch screen.
     Screen {
-        /// The label the button shows, its `TextOnRemote`.
-        label: String,
-        /// Its place in the menu of the activity or device, counted from 0, its `IndexInMenu`.
-        position: u32,
+        /// The label the button shows, its `TextOnRemote`, or `None` for a button that shows only
+        /// an image or whose label the configuration does not give.
+        label: Option<String>,
+        /// Its place in the menu of the activity or device, counted from 0, its `IndexInMenu`, or
+        /// `None` when the configuration does not give it.
+        position: Option<u32>,
     },
     /// A gesture on the touch screen, named as in `ButtonKey`, such as `SwipeUp`.
     Gesture(String),

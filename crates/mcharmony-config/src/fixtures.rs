@@ -52,3 +52,21 @@ const FILES: [(&str, &str); 5] = [
 pub fn files() -> ConfigurationFiles {
     FILES.into_iter().collect()
 }
+
+/// Returns every file of the invented configuration with the file `name` replaced by `text`, for
+/// a test that needs one file in another shape. The set is unchanged when it holds no file
+/// `name`.
+#[must_use]
+pub fn files_with(name: &str, text: &str) -> ConfigurationFiles {
+    let all = files();
+    all.names()
+        .map(|file| {
+            let replaced = if file == name {
+                text
+            } else {
+                all.get(file).unwrap_or_default()
+            };
+            (file, replaced)
+        })
+        .collect()
+}

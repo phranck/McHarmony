@@ -17,22 +17,27 @@ use crate::raw::{
 impl Configuration {
     /// Parses the devices, activities, commands and button assignments from `files`.
     ///
-    /// Devices are ordered by `DeviceOrder` and then by name, activities by `ActivityOrder`. A
-    /// button map, a button or an action of a kind McHarmony does not know is skipped, so that a
-    /// configuration with something new in it still shows everything else.
+    /// Devices are ordered by `DeviceOrder` and then by name, activities by `ActivityOrder`, and
+    /// an item without its order comes after those with one. A button map, a button or an action
+    /// of a kind McHarmony does not know is skipped, so that a configuration with something new in
+    /// it still shows everything else. A field the format does not guarantee is `None` when it is
+    /// missing or of another type, and an item that cannot be identified, such as a device
+    /// without a valid id, is skipped while the rest is kept.
     ///
     /// # Errors
     ///
     /// Returns [`Error::MissingFile`] when `files` lacks `DeviceList.json`, `ActivityList.json`
-    /// or `MapList.json`, and [`Error::Malformed`] when one of them is not of its format.
+    /// or `MapList.json`, and [`Error::Malformed`] when one of them is no JSON or lacks its list
+    /// of devices, activities or maps.
     pub fn parse(files: &ConfigurationFiles) -> Result<Self, Error> {
         let device_list: DeviceList = parse_file(files, DEVICE_LIST)?;
         let activity_list: ActivityList = parse_file(files, ACTIVITY_LIST)?;
         let map_list: MapList = parse_file(files, MAP_LIST)?;
         let mut maps = ButtonMaps::from(map_list);
 
-        let mut devices: Vec<(i64, Device)> = device_list
+        let mut devices: Vec<(Option<i64>, Device)> = device_list
             .devices
+            .0
             .into_iter()
             .map(|entry| {
                 let RawDevice {
@@ -61,17 +66,18 @@ impl Configuration {
             })
             .collect();
         devices.sort_by(|(first_order, first), (second_order, second)| {
-            first_order
-                .cmp(second_order)
+            listed_first(*first_order)
+                .cmp(&listed_first(*second_order))
                 .then_with(|| first.name.cmp(&second.name))
         });
 
-        let mut activities: Vec<(i64, Activity)> = activity_list
+        let mut activities: Vec<(Option<i64>, Activity)> = activity_list
             .activities
+            .0
             .into_iter()
             .map(|activity| (activity.order, activity_of(activity, &mut maps)))
             .collect();
-        activities.sort_by_key(|(order, _)| *order);
+        activities.sort_by_key(|(order, _)| listed_first(*order));
 
         Ok(Self {
             devices: devices.into_iter().map(|(_, device)| device).collect(),
@@ -96,7 +102,7 @@ impl From<MapList> for ButtonMaps {
     /// Sorts the maps of `map_list` by their owner and skips maps of an unknown kind.
     fn from(map_list: MapList) -> Self {
         let mut maps = Self::default();
-        for map in map_list.maps {
+        for map in map_list.maps.0 {
             match map {
                 RawButtonMap::ActivityButtonMap { activity, buttons } => {
                     maps.activities
@@ -110,6 +116,12 @@ impl From<MapList> for ButtonMaps {
         }
         maps
     }
+}
+
+/// Returns the sort key of an item's place in a list of the remote: the places in their order,
+/// and an item without a place after all of them.
+fn listed_first(order: Option<i64>) -> (bool, Option<i64>) {
+    (order.is_none(), order)
 }
 
 /// Parses the file `name` of `files` as JSON of the shape `Shape`.
@@ -133,7 +145,7 @@ fn parse_file<Shape: DeserializeOwned>(
 fn activity_of(activity: RawActivity, maps: &mut ButtonMaps) -> Activity {
     let id = ActivityId(activity.id);
     let mut roles = activity.roles;
-    roles.sort_by_key(|role| role.power_on_order);
+    roles.sort_by_key(|role| listed_first(role.power_on_order));
     let mut devices: Vec<DeviceId> = Vec::new();
     for role in roles {
         let device = DeviceId(role.device);
@@ -159,7 +171,7 @@ fn assignments(buttons: Vec<RawButton>) -> Vec<Assignment> {
                 RawButtonKind::HardRemoteButton { key } => Button::Key(key),
                 RawButtonKind::SoftRemoteButton { label, menu_item } => Button::Screen {
                     label,
-                    position: menu_item.index,
+                    position: menu_item.map(|item| item.index),
                 },
                 RawButtonKind::GestureRemoteButton { key } => Button::Gesture(key),
                 RawButtonKind::Unknown => return None,
@@ -189,7 +201,7 @@ fn action(raw: RawAction) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::{DEVICE_LIST, MAP_LIST};
+    use crate::files::{ACTIVITY_LIST, DEVICE_LIST, MAP_LIST};
     use crate::fixtures::{
         self, LISTEN_TO_MUSIC, RECEIVER, RECEIVER_NAME, TV, TV_NAME, WATCH_TV, WATCH_TV_NAME,
     };
@@ -198,6 +210,11 @@ mod tests {
     /// Parses the fixtures, which must succeed.
     fn parsed() -> Configuration {
         Configuration::parse(&fixtures::files()).expect("the fixtures parse")
+    }
+
+    /// Parses the fixtures with the file `name` replaced by `text`, which must succeed.
+    fn parsed_with(name: &str, text: &str) -> Configuration {
+        Configuration::parse(&fixtures::files_with(name, text)).expect("the configuration parses")
     }
 
     /// An action that sends `command` to `device`.
@@ -216,13 +233,13 @@ mod tests {
         let names: Vec<_> = configuration
             .devices
             .iter()
-            .map(|device| device.name.as_str())
+            .map(|device| device.name.as_deref())
             .collect();
-        assert_eq!(names, [RECEIVER_NAME, TV_NAME]);
+        assert_eq!(names, [Some(RECEIVER_NAME), Some(TV_NAME)]);
         let tv = configuration.device(TV).expect("the TV");
-        assert_eq!(tv.manufacturer, "Example");
-        assert_eq!(tv.model, "TV-100");
-        assert_eq!(tv.kind, "Television");
+        assert_eq!(tv.manufacturer.as_deref(), Some("Example"));
+        assert_eq!(tv.model.as_deref(), Some("TV-100"));
+        assert_eq!(tv.kind.as_deref(), Some("Television"));
     }
 
     /// A device's commands keep the order of `DeviceList.json`.
@@ -250,7 +267,7 @@ mod tests {
             .collect();
         assert_eq!(ids, [WATCH_TV, LISTEN_TO_MUSIC]);
         let watch_tv = configuration.activity(WATCH_TV).expect("Watch TV");
-        assert_eq!(watch_tv.name, WATCH_TV_NAME);
+        assert_eq!(watch_tv.name.as_deref(), Some(WATCH_TV_NAME));
         assert_eq!(watch_tv.devices, [TV, RECEIVER]);
     }
 
@@ -274,8 +291,8 @@ mod tests {
         assert_eq!(
             buttons[0].button,
             Button::Screen {
-                label: "Channel +".to_owned(),
-                position: 1
+                label: Some("Channel +".to_owned()),
+                position: Some(1)
             }
         );
         assert_eq!(
@@ -302,6 +319,84 @@ mod tests {
         );
     }
 
+    /// A device without a manufacturer, a model, a kind or an order is kept with what is known,
+    /// and a command without a name is left out.
+    #[test]
+    fn keeps_a_device_without_a_manufacturer() {
+        let configuration = parsed_with(
+            DEVICE_LIST,
+            r#"{"DevicesWithFeatures":[{"Device":{"Id-":3000001,"Name":"Example TV","Manufacturer":null},"Commands":[{"Name":"PowerOn"},{"Name":7}]}]}"#,
+        );
+        let tv = configuration.device(TV).expect("the TV");
+        assert_eq!(tv.name.as_deref(), Some(TV_NAME));
+        assert_eq!(
+            (&tv.manufacturer, &tv.model, &tv.kind),
+            (&None, &None, &None)
+        );
+        let commands: Vec<_> = tv
+            .commands
+            .iter()
+            .map(|command| command.name.as_str())
+            .collect();
+        assert_eq!(commands, ["PowerOn"]);
+    }
+
+    /// A device or an activity whose id is not a valid id is skipped, and the others are kept.
+    #[test]
+    fn skips_an_item_with_a_broken_id_and_keeps_the_rest() {
+        let devices = parsed_with(
+            DEVICE_LIST,
+            r#"{"DevicesWithFeatures":[{"Device":{"Id-":"broken","Name":"Broken"}},{"Device":{"Id-":3000001,"Name":"Example TV"}}]}"#,
+        );
+        let ids: Vec<_> = devices.devices.iter().map(|device| device.id).collect();
+        assert_eq!(ids, [TV]);
+        let activities = parsed_with(
+            ACTIVITY_LIST,
+            r#"{"Activities":[{"Id-":-1,"Name":"Broken"},{"Id-":1000001,"Name":"Watch TV","Roles":[{"DeviceId-":null},{"DeviceId-":3000001}]}]}"#,
+        );
+        assert_eq!(activities.activities.len(), 1);
+        assert_eq!(activities.activities[0].id, WATCH_TV);
+        assert_eq!(activities.activities[0].devices, [TV]);
+    }
+
+    /// A touch screen button with a `null` label, one that shows only an image, and a key without
+    /// a `ButtonAction` are kept, with no label and no press.
+    #[test]
+    fn keeps_buttons_without_a_label_or_an_action() {
+        let configuration = parsed_with(
+            MAP_LIST,
+            r#"{"ButtonMaps":[{"__type":"ActivityButtonMap","ActivityId-":1000001,"Buttons":[
+                {"__type":"SoftRemoteButton","TextOnRemote":null,"MenuItem":{"IndexInMenu":0},"ButtonAction":null},
+                {"__type":"SoftRemoteButton","ImageId-":5,"ButtonImageKey":"Image\/5.png","MenuItem":{"IndexInMenu":1},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Guide"}},
+                {"__type":"HardRemoteButton","ButtonKey":"Mute"}]}]}"#,
+        );
+        let buttons = &configuration.activity(WATCH_TV).expect("Watch TV").buttons;
+        let shown: Vec<_> = buttons
+            .iter()
+            .map(|assignment| (&assignment.button, &assignment.press))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    &Button::Screen {
+                        label: None,
+                        position: Some(0)
+                    },
+                    &None
+                ),
+                (
+                    &Button::Screen {
+                        label: None,
+                        position: Some(1)
+                    },
+                    &Some(send(TV, "Guide"))
+                ),
+                (&Button::Key("Mute".to_owned()), &None),
+            ]
+        );
+    }
+
     /// A file the configuration needs is reported by name when it is missing.
     #[test]
     fn names_a_missing_file() {
@@ -320,20 +415,11 @@ mod tests {
     /// A file that is not of its format is reported by name.
     #[test]
     fn names_a_malformed_file() {
-        let all = fixtures::files();
-        let files: ConfigurationFiles = all
-            .names()
-            .map(|name| {
-                let text = if name == DEVICE_LIST {
-                    r#"{"DevicesWithFeatures":7}"#
-                } else {
-                    all.get(name).unwrap_or_default()
-                };
-                (name, text)
-            })
-            .collect();
         assert!(matches!(
-            Configuration::parse(&files),
+            Configuration::parse(&fixtures::files_with(
+                DEVICE_LIST,
+                r#"{"DevicesWithFeatures":7}"#
+            )),
             Err(Error::Malformed(DEVICE_LIST, _))
         ));
     }

@@ -168,7 +168,7 @@ pub fn sidebar<'a>(
             configuration
                 .devices
                 .iter()
-                .map(|device| row(&device.name, Selection::Device(device.id)))
+                .map(|device| row(named_device(texts, device), Selection::Device(device.id)))
                 .collect(),
             texts.no_devices,
         ),
@@ -178,7 +178,12 @@ pub fn sidebar<'a>(
             configuration
                 .activities
                 .iter()
-                .map(|activity| row(&activity.name, Selection::Activity(activity.id)))
+                .map(|activity| {
+                    row(
+                        named_activity(texts, activity),
+                        Selection::Activity(activity.id),
+                    )
+                })
                 .collect(),
             texts.no_activities,
         ),
@@ -222,11 +227,18 @@ fn device_detail<'a>(
     configuration: &'a Configuration,
     device: &'a Device,
 ) -> Detail<'a> {
-    let facts = vec![
-        DetailRow::labeled(texts.manufacturer_label, &device.manufacturer),
-        DetailRow::labeled(texts.model_label, &device.model),
-        DetailRow::labeled(texts.kind_label, &device.kind),
-    ];
+    let facts = [
+        (texts.manufacturer_label, &device.manufacturer),
+        (texts.model_label, &device.model),
+        (texts.kind_label, &device.kind),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| {
+        value
+            .as_deref()
+            .map(|value| DetailRow::labeled(label, value))
+    })
+    .collect();
     let commands = device
         .commands
         .iter()
@@ -243,7 +255,7 @@ fn device_detail<'a>(
     ));
     sections.extend(button_sections(texts, configuration, &device.buttons));
     Detail {
-        title: &device.name,
+        title: named_device(texts, device),
         sections,
     }
 }
@@ -266,14 +278,15 @@ fn activity_detail<'a>(
     )];
     sections.extend(button_sections(texts, configuration, &activity.buttons));
     Detail {
-        title: &activity.name,
+        title: named_activity(texts, activity),
         sections,
     }
 }
 
 /// The sections of keys, touch screen buttons and gestures, each left out when it has no row.
-/// Touch screen buttons are ordered by their place in the menu, keys and gestures keep the order
-/// of the configuration.
+/// Touch screen buttons are ordered by their place in the menu, those without a place after the
+/// others, and keys and gestures keep the order of the configuration. A touch screen button
+/// without a label is named by [`Texts::image_button`].
 fn button_sections<'a>(
     texts: &'a Texts,
     configuration: &Configuration,
@@ -290,9 +303,9 @@ fn button_sections<'a>(
                 lines,
             }),
             Button::Screen { label, position } => screen.push((
-                *position,
+                (position.is_none(), *position),
                 DetailRow {
-                    label: label.clone(),
+                    label: label.as_deref().unwrap_or(texts.image_button).to_owned(),
                     lines,
                 },
             )),
@@ -364,7 +377,17 @@ fn action_text(texts: &Texts, configuration: &Configuration, action: &Action) ->
 fn device_name<'a>(texts: &'a Texts, configuration: &'a Configuration, id: DeviceId) -> &'a str {
     configuration
         .device(id)
-        .map_or(texts.unknown_device, |device| device.name.as_str())
+        .map_or(texts.unknown_device, |device| named_device(texts, device))
+}
+
+/// Returns the name of `device`, or the text for a device without a name.
+fn named_device<'a>(texts: &'a Texts, device: &'a Device) -> &'a str {
+    device.name.as_deref().unwrap_or(texts.unnamed_device)
+}
+
+/// Returns the name of `activity`, or the text for an activity without a name.
+fn named_activity<'a>(texts: &'a Texts, activity: &'a Activity) -> &'a str {
+    activity.name.as_deref().unwrap_or(texts.unnamed_activity)
 }
 
 #[cfg(test)]

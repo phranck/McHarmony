@@ -248,11 +248,11 @@ mod tests {
     use crate::icons::Icon;
     use crate::texts::{ENGLISH, GERMAN};
     use iced::theme::{Base, Mode};
-    use mcharmony_config::BACKUP_FILE_EXTENSION;
     use mcharmony_config::fixtures::{
         self, LISTEN_TO_MUSIC, LISTEN_TO_MUSIC_NAME, RECEIVER, RECEIVER_NAME, TV, TV_NAME,
         WATCH_TV, WATCH_TV_NAME,
     };
+    use mcharmony_config::{BACKUP_FILE_EXTENSION, DEVICE_LIST, MAP_LIST};
     use mcharmony_protocol::fixtures::{TOUCH_FIRMWARE, touch};
 
     /// Name of the backup file the tests open, before its extension.
@@ -449,6 +449,68 @@ mod tests {
                         body: SectionBody::Rows(vec![row(
                             "ChannelUp",
                             &["Example TV · ChannelUp"]
+                        )]),
+                    },
+                ],
+            })
+        );
+    }
+
+    /// A device without a name and a manufacturer is shown by the text for an unnamed device with
+    /// the facts the configuration gives, and a touch screen button without a label by the text
+    /// for a button with an image.
+    #[test]
+    fn shows_what_is_known_of_an_incomplete_device() {
+        let mut app = App::new(Language::English);
+        let without_names = fixtures::files_with(
+            DEVICE_LIST,
+            r#"{"DevicesWithFeatures":[{"Device":{"Id-":3000001,"Model":"TV-100"}}]}"#,
+        );
+        let incomplete: ConfigurationFiles = without_names
+            .names()
+            .map(|name| {
+                let text = if name == MAP_LIST {
+                    r#"{"ButtonMaps":[{"__type":"DeviceButtonMap","DeviceId-":3000001,"Buttons":[{"__type":"SoftRemoteButton","ImageId-":5,"MenuItem":{"IndexInMenu":0},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Guide"}}]}]}"#
+                } else {
+                    without_names.get(name).unwrap_or_default()
+                };
+                (name, text)
+            })
+            .collect();
+        send(
+            &mut app,
+            Message::BackupOpened(FileOutcome::Done(OpenedBackup {
+                name: backup_file_name(BACKUP_STEM),
+                files: incomplete,
+            })),
+        );
+        let content = app.content();
+        let Sidebar::Sections(sections) = content.sidebar else {
+            panic!("the sidebar shows sections");
+        };
+        let names: Vec<_> = rows(&sections[0]).iter().map(|row| row.name).collect();
+        assert_eq!(names, [ENGLISH.unnamed_device]);
+        assert_eq!(
+            content.detail,
+            Some(Detail {
+                title: ENGLISH.unnamed_device,
+                sections: vec![
+                    Section {
+                        icon: Icon::Info,
+                        title: ENGLISH.device_title,
+                        body: SectionBody::Rows(vec![row(ENGLISH.model_label, &["TV-100"])]),
+                    },
+                    Section {
+                        icon: Icon::ListBullets,
+                        title: ENGLISH.commands_title,
+                        body: SectionBody::Note(ENGLISH.no_commands),
+                    },
+                    Section {
+                        icon: Icon::HandTap,
+                        title: ENGLISH.screen_title,
+                        body: SectionBody::Rows(vec![row(
+                            ENGLISH.image_button,
+                            &["Unnamed device · Guide"]
                         )]),
                     },
                 ],

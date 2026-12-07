@@ -125,6 +125,12 @@ pub struct Texts {
     pub remote_function_label: &'static str,
     /// Stands for a device that a button refers to but the configuration does not hold.
     pub unknown_device: &'static str,
+    /// Stands for the name of a device whose name the configuration does not give.
+    pub unnamed_device: &'static str,
+    /// Stands for the name of an activity whose name the configuration does not give.
+    pub unnamed_activity: &'static str,
+    /// Names a touch screen button that shows an image instead of a label.
+    pub image_button: &'static str,
     /// Stands between a label and what follows it, such as `Long press` and the action.
     pub label_separator: &'static str,
     /// Stands between a device's name and the command a button sends to it.
@@ -164,6 +170,9 @@ pub const ENGLISH: Texts = Texts {
     double_press_label: "Double press",
     remote_function_label: "Remote",
     unknown_device: "Unknown device",
+    unnamed_device: "Unnamed device",
+    unnamed_activity: "Unnamed activity",
+    image_button: "Button with an image",
     label_separator: ": ",
     command_separator: " · ",
 };
@@ -201,6 +210,9 @@ pub const GERMAN: Texts = Texts {
     double_press_label: "Doppelter Druck",
     remote_function_label: "Fernbedienung",
     unknown_device: "Unbekanntes Gerät",
+    unnamed_device: "Unbenanntes Gerät",
+    unnamed_activity: "Unbenannte Aktivität",
+    image_button: "Button mit Bild",
     label_separator: ": ",
     command_separator: " · ",
 };
