@@ -303,8 +303,9 @@ fn detail_row<'a>(row: DetailRow) -> Element<'a, Message> {
 }
 
 /// The title of a section in the sidebar or the detail column: dimmed bold text on a band
-/// across the column, a little darker than the window, with the rounded corners of a control.
-/// Its text starts where the text of a row starts and its capitals sit centered in the band.
+/// across the column, a little darker than the window, with the rounded corners of a control at
+/// the top and square corners at the bottom. Its text starts where the text of a row starts and
+/// its capitals sit centered in the band.
 fn section_title(title: &str) -> Element<'_, Message> {
     container(
         text(title)
@@ -320,7 +321,7 @@ fn section_title(title: &str) -> Element<'_, Message> {
                 theme.extended_palette().background.base.color,
                 SECTION_TITLE_DARKENING,
             ))
-            .border(border::rounded(CONTROL_RADIUS))
+            .border(border::rounded(border::top(CONTROL_RADIUS)))
     })
     .into()
 }
