@@ -9,12 +9,13 @@ use iced::border::{self, Border};
 use iced::widget::{
     Space, button, column, container, image, responsive, row, scrollable, stack, text,
 };
-use iced::{Color, Element, Fill, Font, Padding, Theme, font};
+use iced::{Color, Element, Fill, Padding, Theme};
 
 use crate::app::Message;
 use crate::content::{
     Content, Detail, DetailRow, DetailSection, Sidebar, SidebarRow, SidebarSection, Status,
 };
+use crate::fonts;
 use crate::picture::{Picture, Pictures};
 use crate::texts::Texts;
 
@@ -50,12 +51,6 @@ const ROW_PADDING: f32 = 6.0;
 /// Color the window draws behind the transparent display area of a remote's picture. It shows a
 /// screen that is switched off, which is black and sits darker than the background of the theme.
 const SCREEN_OFF_COLOR: Color = Color::BLACK;
-
-/// The font of section titles: the default family in bold.
-const TITLE_FONT: Font = Font {
-    weight: font::Weight::Bold,
-    ..Font::DEFAULT
-};
 
 /// Lays out the whole window: the top bar above the three columns.
 pub fn window<'a>(
@@ -241,9 +236,13 @@ fn detail(detail: Option<Detail<'_>>) -> Element<'_, Message> {
     let sections = detail.sections.into_iter().map(detail_section);
     scrollable(
         container(
-            column![text(detail.title).size(DETAIL_TITLE_SIZE).font(TITLE_FONT)]
-                .extend(sections)
-                .spacing(PADDING),
+            column![
+                text(detail.title)
+                    .size(DETAIL_TITLE_SIZE)
+                    .font(fonts::TITLE)
+            ]
+            .extend(sections)
+            .spacing(PADDING),
         )
         .padding(PADDING)
         .width(Fill),
@@ -280,7 +279,7 @@ fn detail_row<'a>(row: DetailRow) -> Element<'a, Message> {
 fn section_title(title: &str) -> Element<'_, Message> {
     text(title)
         .size(TEXT_SIZE)
-        .font(TITLE_FONT)
+        .font(fonts::TITLE)
         .style(text::secondary)
         .into()
 }

@@ -4,6 +4,7 @@
 mod app;
 mod backup_file;
 mod content;
+mod fonts;
 mod layout;
 mod picture;
 mod texts;
@@ -20,13 +21,18 @@ const WINDOW_WIDTH: f32 = 1100.0;
 /// top bar and the padding, so it shows the Touch at about 650 points high.
 const WINDOW_HEIGHT: f32 = 760.0;
 
-/// Opens the window in the system's language and the dark theme, and runs it until it is closed.
+/// Opens the window in the system's language, the dark theme and the Barlow font, and runs it
+/// until it is closed.
 fn main() -> iced::Result {
     let language = Language::system();
-    iced::application(move || App::boot(language), App::update, App::view)
+    let application = iced::application(move || App::boot(language), App::update, App::view)
         .title(App::title)
         .theme(App::theme)
         .subscription(App::subscription)
         .window_size((WINDOW_WIDTH, WINDOW_HEIGHT))
+        .default_font(fonts::BODY);
+    fonts::FILES
+        .into_iter()
+        .fold(application, iced::Application::font)
         .run()
 }

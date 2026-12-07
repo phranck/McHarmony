@@ -40,6 +40,10 @@ Then unplug the remote and plug it in again.
 
 The Harmony Touch, USB id `046d:c12b`, is the first and for now the only remote McHarmony supports.
 
+## Third-party material
+
+The window uses the typeface [Barlow](https://github.com/jpt/barlow) by The Barlow Project Authors, taken from [Google's font repository](https://github.com/google/fonts/tree/main/ofl/barlow). Barlow is licensed under the SIL Open Font License 1.1. Its files and the license text are in [crates/mcharmony/assets/fonts/barlow](crates/mcharmony/assets/fonts/barlow).
+
 ## Trademarks
 
 Logitech and Harmony are trademarks of Logitech. McHarmony is not affiliated with or endorsed by Logitech.
