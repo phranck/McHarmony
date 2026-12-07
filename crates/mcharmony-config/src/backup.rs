@@ -118,10 +118,12 @@ mod tests {
     /// A backup of a later format version is refused with its version.
     #[test]
     fn refuses_an_unknown_version() {
-        let bytes = br#"{"format":"McHarmony backup","version":99,"files":{}}"#;
+        let later = VERSION + 1;
+        let bytes =
+            serde_json::json!({"format": FORMAT, "version": later, "files": {}}).to_string();
         assert!(matches!(
-            decode_backup(bytes),
-            Err(Error::UnknownBackupVersion(99))
+            decode_backup(bytes.as_bytes()),
+            Err(Error::UnknownBackupVersion(version)) if version == later
         ));
     }
 }

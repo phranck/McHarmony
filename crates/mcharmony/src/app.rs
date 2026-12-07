@@ -248,14 +248,23 @@ mod tests {
     use crate::icons::Icon;
     use crate::texts::{ENGLISH, GERMAN};
     use iced::theme::{Base, Mode};
+    use mcharmony_config::BACKUP_FILE_EXTENSION;
     use mcharmony_config::fixtures::{
         self, LISTEN_TO_MUSIC, LISTEN_TO_MUSIC_NAME, RECEIVER, RECEIVER_NAME, TV, TV_NAME,
         WATCH_TV, WATCH_TV_NAME,
     };
     use mcharmony_protocol::fixtures::{TOUCH_FIRMWARE, touch};
 
-    /// Name of the backup file the tests open.
-    const BACKUP_NAME: &str = "Example.mcharmony";
+    /// Name of the backup file the tests open, before its extension.
+    const BACKUP_STEM: &str = "Example";
+
+    /// Name of a backup file without a configuration, before its extension.
+    const EMPTY_BACKUP_STEM: &str = "Empty";
+
+    /// Returns the name of the backup file `stem` with the extension of every backup.
+    fn backup_file_name(stem: &str) -> String {
+        format!("{stem}.{BACKUP_FILE_EXTENSION}")
+    }
 
     /// Applies `message` to `app` and drops the task it starts, which a test does not run.
     fn send(app: &mut App, message: Message) {
@@ -268,7 +277,7 @@ mod tests {
         send(
             &mut app,
             Message::BackupOpened(FileOutcome::Done(OpenedBackup {
-                name: BACKUP_NAME.to_owned(),
+                name: backup_file_name(BACKUP_STEM),
                 files: fixtures::files(),
             })),
         );
@@ -393,7 +402,10 @@ mod tests {
             ])
         );
         assert_eq!(content.picture, Some(Picture::HarmonyTouch));
-        assert_eq!(content.backup_name, Some(BACKUP_NAME));
+        assert_eq!(
+            content.backup_name,
+            Some(backup_file_name(BACKUP_STEM).as_str())
+        );
         assert!(content.can_save);
     }
 
@@ -525,13 +537,16 @@ mod tests {
         send(
             &mut app,
             Message::BackupOpened(FileOutcome::Done(OpenedBackup {
-                name: "Empty.mcharmony".to_owned(),
+                name: backup_file_name(EMPTY_BACKUP_STEM),
                 files: ConfigurationFiles::default(),
             })),
         );
         let content = app.content();
         assert_eq!(content.problem, Some(ENGLISH.backup_open_failed));
-        assert_eq!(content.backup_name, Some(BACKUP_NAME));
+        assert_eq!(
+            content.backup_name,
+            Some(backup_file_name(BACKUP_STEM).as_str())
+        );
     }
 
     /// A failed save is reported, a cancelled one changes nothing, and a successful one clears
