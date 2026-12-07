@@ -44,9 +44,16 @@ const CONTROL_RADIUS: f32 = 8.0;
 /// loses: `0.0` keeps the background's color, `1.0` makes it black.
 const HEADER_DARKENING: f32 = 0.25;
 
-/// Padding inside a sidebar row, in logical pixels, so that the highlight of a selected row
-/// leaves room around its name.
-const ROW_PADDING: f32 = 6.0;
+/// Space in logical pixels between the left or right edge of a control and its label, the same
+/// in a button and in a sidebar row, so that a row's name stays in place when it is selected.
+const CONTROL_HORIZONTAL_PADDING: f32 = 14.0;
+
+/// Space in logical pixels above and below the label of a button in the header.
+const BUTTON_VERTICAL_PADDING: f32 = 5.0;
+
+/// Space in logical pixels above and below the name in a sidebar row, so that the highlight of a
+/// selected row leaves room around it.
+const ROW_VERTICAL_PADDING: f32 = 6.0;
 
 /// Color the window draws behind the transparent display area of a remote's picture. It shows a
 /// screen that is switched off, which is black and sits darker than the background of the theme.
@@ -100,13 +107,13 @@ fn header<'a>(
     let mut bar = row![
         control(
             texts.open_backup,
-            button::DEFAULT_PADDING,
+            BUTTON_VERTICAL_PADDING,
             button::secondary
         )
         .on_press(Message::OpenBackup),
         control(
             texts.save_backup,
-            button::DEFAULT_PADDING,
+            BUTTON_VERTICAL_PADDING,
             button::secondary
         )
         .on_press_maybe(can_save.then_some(Message::SaveBackup)),
@@ -176,7 +183,7 @@ fn sidebar_row(row: SidebarRow<'_>) -> Element<'_, Message> {
     } else {
         button::text
     };
-    control(row.name, Padding::new(ROW_PADDING), style)
+    control(row.name, ROW_VERTICAL_PADDING, style)
         .on_press(Message::Select(row.selection))
         .width(Fill)
         .into()
@@ -293,8 +300,9 @@ fn dimmed(note: &str) -> Element<'_, Message> {
     text(note).size(TEXT_SIZE).style(text::secondary).into()
 }
 
-/// A control with a text label, such as a button or a sidebar row: the label in ordinary text
-/// with `padding` around it, drawn in `style` with the rounded corners of every control.
+/// A control with a text label, such as a button or a sidebar row: the label in ordinary text,
+/// [`CONTROL_HORIZONTAL_PADDING`] to its left and right and `vertical_padding` above and below
+/// it, drawn in `style` with the rounded corners of every control.
 ///
 /// The label's capital letters sit centered between the top and the bottom of the control. iced
 /// centers the label's line box, in which Barlow's capitals sit lower than the middle by
@@ -302,15 +310,16 @@ fn dimmed(note: &str) -> Element<'_, Message> {
 /// the bottom. The control keeps its height.
 fn control(
     label: &str,
-    padding: Padding,
+    vertical_padding: f32,
     style: fn(&Theme, button::Status) -> button::Style,
 ) -> button::Button<'_, Message> {
     let lift = *fonts::CAP_CENTER_DROP * TEXT_SIZE;
     button(text(label).size(TEXT_SIZE))
         .padding(Padding {
-            top: padding.top - lift,
-            bottom: padding.bottom + lift,
-            ..padding
+            top: vertical_padding - lift,
+            bottom: vertical_padding + lift,
+            left: CONTROL_HORIZONTAL_PADDING,
+            right: CONTROL_HORIZONTAL_PADDING,
         })
         .style(rounded(style))
 }
