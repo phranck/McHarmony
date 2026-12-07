@@ -1,6 +1,6 @@
 # Harmony Touch USB protocol
 
-This document describes how a desktop computer talks to a Logitech Harmony Touch over USB. The frames, the handshake, reading files and the `getprovisioninfo` request were tested on a Touch with firmware 4.15.330. The sync flow is read from the scripts of Logitech's Harmony Desktop app and has not been tested yet.
+This document describes how a desktop computer talks to a Logitech Harmony Touch over USB. The frames, the handshake, reading files and writing the `getprovisioninfo` request were tested on a Touch with firmware 4.15.330. The sync flow is read from the scripts of Logitech's Harmony Desktop app and has not been run on a Touch yet.
 
 The protocol family is the one the open source project [concordance](https://github.com/jaymzh/concordance) calls "MH". The Touch speaks it with additions that Logitech's own desktop app uses for its cloud sync.
 
@@ -39,7 +39,7 @@ Sequence numbers run from 0 to 63 and then wrap. The host keeps one counter, and
 |------|---------|------------|
 | `0x00` | Handshake | Sent only during the handshake. |
 | `0x01` | Open a file | Path string, mode string `R` or `W`, and for `W` the size as a four-byte number. |
-| `0x03` | Write a burst | Handle, then the number of packets in the burst, counted as one plus the data packets that follow. |
+| `0x03` | Write a burst | Handle, then the number of packets in the burst, counted as one plus the data packets that follow, and one more where a done packet ends the burst. |
 | `0x04` | Read a burst | Handle, then the number of packets the remote may send. |
 | `0x07` | Close a file | Handle. |
 | `0xFF` | Control | `0x66` resets the file system state. `0x00` reboots the remote. |
@@ -90,12 +90,27 @@ The Touch counts its handles up with every open, so the next open in the same co
 
 ## Writing a file
 
-1. Open the file with mode `W` and the size of the data.
-2. Send a write burst command, then the data packets of that burst, and wait for the remote to acknowledge the burst.
-3. Repeat for each burst of up to 50 packets.
-4. Close the handle.
+1. Open the file with mode `W` and the size of the data as a four-byte number. The frame declares two parameters, although three follow. Logitech's desktop app writes it this way, and the Touch answered it with a handle. libconcord declares three.
+2. Send a write burst with the handle and the packet count. The remote does not answer this frame on its own.
+3. Send the data packets. A data packet from the host has the same layout as one from the remote, a sequence number, a length byte and up to 62 bytes, but both header bytes keep the top bit clear. The packets take their sequence numbers from the host's counter, like command frames.
+4. Wait for the remote to answer the burst with a `0x03` frame.
+5. Close the handle.
 
-In libconcord the data packets the host writes take their numbers from the host's counter, like its command frames. Writing has not been tried on the Touch.
+Logitech's desktop app writes `/sys/hlapi` in one burst and counts it in one of two ways.
+
+- A request is counted with a one-byte number, one plus the data packets, and the burst ends with its last data packet.
+- An answer the host posts during a sync is counted with a two-byte number, one plus the data packets plus one, and the byte `7E` follows the last data packet as a done packet. The done packet takes no sequence number.
+
+These are the frames the host sent for the request `vnd.logitech.setup/vnd.logitech.account?getprovisioninfo`, 56 bytes long, with the handle 1. The data packet shows only its header. The Touch answered the open, the burst and the close.
+
+```text
+FF 01 03 02 80 /sys/hlapi 00 80 57 00 04 00 00 00 38
+FF 03 04 02 01 01 01 02
+05 38
+FF 07 06 01 01 01
+```
+
+Which sequence number the answer to the burst carries is not settled, so McHarmony does not check it. Files other than `/sys/hlapi` have not been written to the Touch.
 
 ## The hlapi channel
 
@@ -104,6 +119,8 @@ In libconcord the data packets the host writes take their numbers from the host'
 1. Write the request to `/sys/hlapi`, as described above.
 2. Close the handle.
 3. Read `/sys/hlapi`. The content is the answer.
+
+The remote may work on a request before it answers. Logitech's desktop app allows between 25 and 120 seconds for one step, and McHarmony waits up to 30 seconds for each answer to a command frame of an hlapi exchange.
 
 The request is a query string with a service, a resource and arguments. The answer is the word `Response`, a comma, and a JSON object.
 
@@ -142,17 +159,37 @@ The desktop app runs a sync in these steps.
 4. It runs a reverse sync.
 5. It polls the proxy for requests, up to 20 times, three seconds apart, and answers each one.
 
-A proxy read answers with a list of requests.
+A reverse sync runs in these steps, as the desktop app's scripts do it.
+
+1. Write `vnd.logitech.setup/vnd.logitech.syncRemoteChanges`. The answer only has to be a valid `Response`.
+2. Poll with `vnd.logitech.proxy/vnd.logitech.request?read&sessionId=<guid>`, with a new guid for every poll. The guid has the hex form 8-4-4-4-12.
+3. A poll without requests is repeated after three seconds, up to 20 times.
+4. A poll with requests is answered in two writes, each counted with a done packet. The first is `Content-Length: <n>`, where `n` is the length of the URL-encoded answers in bytes. The second is `vnd.logitech.proxy/vnd.logitech.response?write&sessionId=<guid>&responses=<answers>` with the guid of the poll.
+5. The sync ends after the answers to a poll that held `proxy://Finished` or `proxy://Abort` are written.
+
+An hlapi write holds only the values of the request's properties, without their names, so the `Content-Length` announcement is a request of its own.
+
+A proxy read answers with a list of requests. A `put` carries its resource as URL-encoded JSON, with `+` for spaces. The values below are invented.
 
 ```json
-{"errorCode":"200","result":{"requests":[{"uri":"...","verb":"get","resource":"..."}]}}
+{"errorCode":"200","result":{"requests":[{"uri":"content://Example/1","verb":"get","resource":""}]}}
 ```
 
-Each answer written back has this shape, URL-encoded into the `responses` argument.
+The answers to one poll are written back together, in the order of the requests, as JSON URL-encoded the way JavaScript's `encodeURIComponent` does it.
 
 ```json
-{"responses":[{"statusCode":"200","uri":"...","body-type":"application/json","etag":"...","resource":"..."}]}
+{"responses":[{"statusCode":"200","uri":"content://Example/1","body-type":"application/json","etag":"00000000-0000-0000-0000-000000000000","resource":"..."}]}
 ```
+
+When the cloud fails a request, the desktop app answers it with the status, the URI, the content type and a fresh etag, and leaves the resource out. The answer to `proxy://Finished` and `proxy://Abort` holds only the status and the URI.
+
+## Capturing a reverse sync
+
+`mcharmony-capture <file>` runs a reverse sync and stores every hlapi exchange, so that the formats of the configuration can be studied. It runs the handshake, reads `/sys/sysinfo`, and then the reverse sync above. Every request of the remote is answered like a failed cloud request: success, the URI, the content type and a fresh etag, and no resource. The host hands the remote nothing of its own.
+
+The file gets one JSON line per exchange, with the request the host wrote and the remote's raw answer. The poll answers hold every request with its resource exactly as the remote sent it. The tool never overwrites a file. Because the file holds the remote's configuration and account data, it belongs outside the repository. The console shows each request masked, so no id or email address appears there.
+
+The capture stops when the remote sends `proxy://Finished` or `proxy://Abort`, after 20 polls in a row without requests, after 500 polls with requests, at the first error, or on Ctrl-C.
 
 The remote asks for these kinds of URI.
 
@@ -168,6 +205,8 @@ The remote asks for these kinds of URI.
 
 ## Open
 
-The JSON format of the resources behind `content://`, `harmony://`, `/CommandList` and `/Context` is not known yet. They are the configuration itself: devices, activities, commands and button assignments. Capturing them is the first step of McHarmony's work.
+The JSON format of the resources behind `content://`, `harmony://`, `/CommandList` and `/Context` is not known yet. They are the configuration itself: devices, activities, commands and button assignments. A capture with `mcharmony-capture` is to show them.
+
+It is not known how the firmware takes a `get` answered without a resource, and whether a reverse sync sends the whole configuration or only what changed since the last sync.
 
 Access on Linux has not been tried. The remote should appear as a hidraw device there, which a normal user can open only when a udev rule allows it.

@@ -14,7 +14,7 @@ McHarmony programs a Logitech Harmony Touch remote from a desktop app on macOS a
 
 ## Status
 
-McHarmony is at its start. Its window shows a connected Harmony Touch as a picture rendered from a 3D model, with its model and firmware version beside it, or says that no remote is connected. It only reads from the remote so far. The protocol the remote speaks over USB is described in [docs/protocol/HARMONY-TOUCH-PROTOCOL.md](docs/protocol/HARMONY-TOUCH-PROTOCOL.md). The work is planned in the [issues](https://github.com/phranck/McHarmony/issues).
+McHarmony is at its start. Its window shows a connected Harmony Touch as a picture rendered from a 3D model, with its model and firmware version beside it, or says that no remote is connected. The window only reads from the remote so far. The command line tool `mcharmony-capture` runs a reverse sync and stores what the remote sends, so that the formats of its configuration can be studied. The protocol the remote speaks over USB is described in [docs/protocol/HARMONY-TOUCH-PROTOCOL.md](docs/protocol/HARMONY-TOUCH-PROTOCOL.md). The work is planned in the [issues](https://github.com/phranck/McHarmony/issues).
 
 ## Building
 
