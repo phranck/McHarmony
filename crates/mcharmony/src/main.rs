@@ -17,11 +17,12 @@ const WINDOW_WIDTH: f32 = 560.0;
 /// padding, so it shows the Touch at about 700 points high.
 const WINDOW_HEIGHT: f32 = 760.0;
 
-/// Opens the window in the system's language and runs it until it is closed.
+/// Opens the window in the system's language and the dark theme, and runs it until it is closed.
 fn main() -> iced::Result {
     let language = Language::system();
     iced::application(move || App::boot(language), App::update, App::view)
         .title(App::title)
+        .theme(App::theme)
         .subscription(App::subscription)
         .window_size((WINDOW_WIDTH, WINDOW_HEIGHT))
         .run()

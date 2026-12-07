@@ -20,8 +20,12 @@ const SPACING: f32 = 12.0;
 /// the remote and the rows beside it.
 const PADDING: f32 = 24.0;
 
-/// Color the window draws behind the transparent display area of a remote's picture: a screen
-/// that is switched off, black in light and dark mode alike.
+/// The window's only theme. McHarmony has no light theme, so the window is dark whatever the
+/// system appearance is. [`App::theme`] hands it to iced.
+const THEME: Theme = Theme::Dark;
+
+/// Color the window draws behind the transparent display area of a remote's picture. It shows a
+/// screen that is switched off, which is black and sits darker than the background of [`THEME`].
 const SCREEN_OFF_COLOR: Color = Color::BLACK;
 
 /// Device pixels per logical pixel until the window reports its own. 1 picks the smallest render
@@ -118,6 +122,16 @@ impl App {
         self.texts.window_title.to_owned()
     }
 
+    /// Returns the window's theme, which is [`THEME`] in every state.
+    ///
+    /// iced follows the system appearance only when the theme function returns no theme, so
+    /// returning one here keeps the window and its title bar dark with the system set to light.
+    /// It takes the state only because iced hands it to every theme function.
+    #[must_use]
+    pub fn theme(_state: &Self) -> Theme {
+        THEME
+    }
+
     /// Lays out [`App::content`]. A notice sits in the middle of the window. A connected remote's
     /// picture sits at the window's left edge and fills its height, scaling with the window, with
     /// the screen drawn behind its display area. The rows sit beside it.
@@ -192,6 +206,7 @@ fn rescaled(event: &Event) -> Option<Message> {
 mod tests {
     use super::*;
     use crate::texts::{ENGLISH, GERMAN};
+    use iced::theme::{Base, Mode};
     use mcharmony_protocol::fixtures::{TOUCH_FIRMWARE, touch};
 
     /// The window starts by saying that no remote is connected.
@@ -267,6 +282,15 @@ mod tests {
         assert!((app.scale_factor - INITIAL_SCALE_FACTOR).abs() < f32::EPSILON);
         app.update(Message::ScaleFactor(2.0));
         assert!((app.scale_factor - 2.0).abs() < f32::EPSILON);
+    }
+
+    /// The window is dark in every state, because McHarmony has no light theme.
+    #[test]
+    fn uses_a_dark_theme_in_every_state() {
+        let mut app = App::new(Language::English);
+        assert_eq!(App::theme(&app).mode(), Mode::Dark);
+        app.update(Message::Remote(RemoteState::Identified(touch())));
+        assert_eq!(App::theme(&app).mode(), Mode::Dark);
     }
 
     /// Only a change of the scale factor becomes a message.
