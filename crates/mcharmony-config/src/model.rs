@@ -1,0 +1,120 @@
+//! The configuration of a Touch as McHarmony shows it: devices, activities, commands and what
+//! each key and touch screen button does.
+
+/// Id the Touch gives a device, the `Id-` of a device in `DeviceList.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeviceId(pub u64);
+
+/// Id the Touch gives an activity, the `Id-` of an activity in `ActivityList.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ActivityId(pub u64);
+
+/// The parsed configuration of a Touch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Configuration {
+    /// The devices, ordered by their `DeviceOrder` and then by name.
+    pub devices: Vec<Device>,
+    /// The activities, ordered by their `ActivityOrder`.
+    pub activities: Vec<Activity>,
+}
+
+impl Configuration {
+    /// Returns the device with `id`, or `None` when the configuration has no such device.
+    #[must_use]
+    pub fn device(&self, id: DeviceId) -> Option<&Device> {
+        self.devices.iter().find(|device| device.id == id)
+    }
+
+    /// Returns the activity with `id`, or `None` when the configuration has no such activity.
+    #[must_use]
+    pub fn activity(&self, id: ActivityId) -> Option<&Activity> {
+        self.activities.iter().find(|activity| activity.id == id)
+    }
+}
+
+/// A device the Touch controls, such as a television.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    /// The device's id.
+    pub id: DeviceId,
+    /// The name the remote shows, or `None` when the configuration gives none.
+    pub name: Option<String>,
+    /// The manufacturer, such as `Example`, or `None` when the configuration gives none.
+    pub manufacturer: Option<String>,
+    /// The model, such as `TV-100`, or `None` when the configuration gives none.
+    pub model: Option<String>,
+    /// The kind of device in Logitech's words, such as `Television`, the `DeviceTypeDisplayName`,
+    /// or `None` when the configuration gives none.
+    pub kind: Option<String>,
+    /// The device's commands, in the order of `DeviceList.json`.
+    pub commands: Vec<Command>,
+    /// What the keys and touch screen buttons do while the device is shown on its own, from its
+    /// `DeviceButtonMap`, in the order of `MapList.json`. Empty when the device has no map.
+    pub buttons: Vec<Assignment>,
+}
+
+/// One command of a device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    /// The name the remote shows and a button's action refers to, such as `VolumeUp`.
+    pub name: String,
+}
+
+/// An activity, such as watching TV, which switches several devices on and sets their inputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Activity {
+    /// The activity's id.
+    pub id: ActivityId,
+    /// The name the remote shows, or `None` when the configuration gives none.
+    pub name: Option<String>,
+    /// The devices the activity uses, each once, in the order the activity switches them on.
+    pub devices: Vec<DeviceId>,
+    /// What the keys and touch screen buttons do during the activity, from its
+    /// `ActivityButtonMap`, in the order of `MapList.json`. Empty when the activity has no map.
+    pub buttons: Vec<Assignment>,
+}
+
+/// What one key, touch screen button or gesture does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Assignment {
+    /// The key, touch screen button or gesture.
+    pub button: Button,
+    /// What a press does, or `None` when it does nothing.
+    pub press: Option<Action>,
+    /// What a long press does, or `None` when it does nothing.
+    pub long_press: Option<Action>,
+    /// What a double press does, or `None` when it does nothing.
+    pub double_press: Option<Action>,
+}
+
+/// Something on the Touch that can be pressed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Button {
+    /// A physical key, named as in `ButtonKey`, such as `VolumeUp`.
+    Key(String),
+    /// A button on the touch screen.
+    Screen {
+        /// The label the button shows, its `TextOnRemote`, or `None` for a button that shows only
+        /// an image or whose label the configuration does not give.
+        label: Option<String>,
+        /// Its place in the menu of the activity or device, counted from 0, its `IndexInMenu`, or
+        /// `None` when the configuration does not give it.
+        position: Option<u32>,
+    },
+    /// A gesture on the touch screen, named as in `ButtonKey`, such as `SwipeUp`.
+    Gesture(String),
+}
+
+/// What pressing a button does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Sends a command of a device.
+    Command {
+        /// The device that receives the command.
+        device: DeviceId,
+        /// The command's name, as in [`Command::name`].
+        command: String,
+    },
+    /// Runs a function of the remote itself, named as in `ActionName`, such as `Numpad`.
+    Function(String),
+}

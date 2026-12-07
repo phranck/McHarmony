@@ -7,8 +7,9 @@ McHarmony programs a Logitech Harmony Touch from a desktop app on macOS and Linu
 | Path | What it holds |
 |------|---------------|
 | `crates/mcharmony-protocol` | The library crate: the MH frame codec, the USB HID transport, the handshake, file reads, `/sys/sysinfo`, the hlapi channel and the proxy loop of a sync. It has no user interface. Its binary `mcharmony-capture` stores a reverse sync in a file outside the repository. |
-| `crates/mcharmony-read-config` | The tool `mcharmony-read-config`, which stores the configuration files in a directory outside the repository or only clears the developer flag. It alone depends on `ctrlc`, which turns Ctrl-C, SIGTERM and SIGHUP into a cancel. |
-| `crates/mcharmony` | The app binary: the iced window, the picture of the connected remote, the watcher that follows plugging and unplugging, and the English and German texts. |
+| `crates/mcharmony-read-config` | The tool `mcharmony-read-config`, which stores the configuration files in a directory outside the repository or only clears the developer flag. It and the app's read of the remote depend on `ctrlc`, which turns Ctrl-C, SIGTERM and SIGHUP into a cancel. |
+| `crates/mcharmony-config` | The library crate for the configuration, without USB and without a screen: the configuration files as the Touch sends them, the model of devices, activities, commands and button assignments parsed from them, and the backup file format. Its `fixtures` feature holds an invented configuration for tests. |
+| `crates/mcharmony` | The app binary: the iced window with the sidebar of devices and activities, the picture of the connected remote and the detail column, saving and opening backups, the watcher that follows plugging and unplugging, the read of a connected remote's configuration in a child process that clears the developer flag however the window's process ends, the English and German texts, the Barlow font it builds in from `assets/fonts/barlow`, and the Phosphor icons it builds in from `assets/icons/phosphor`. |
 | `model/touch` | The 3D model of the Harmony Touch, the scripts that render it, and the renders the window shows. Its `README.md` describes the pipeline. |
 | `docs/protocol/HARMONY-TOUCH-PROTOCOL.md` | The USB protocol as far as it is known. It is the reference for every frame the code sends. |
 | `rust-toolchain.toml` | The exact Rust release that local builds and CI use. |
@@ -35,7 +36,7 @@ On Linux, `hidapi` builds its libusb backend and needs the libusb headers, which
 
 ## Rules for a real remote
 
-A Harmony Touch is somebody's daily remote, so the code and every test run on hardware follow these rules.
+A Harmony Touch is somebody's daily remote, so the code and every test run on hardware follow these rules. These rules govern what an agent or a test sends to a real Touch; what the app does while its owner runs it is the owner's choice. The app runs the same flag sequence as `read_configuration` once each time a Touch is plugged in, and once at start when one is already connected.
 
 - Allowed without asking the owner: the handshake, file reads and read-only hlapi requests.
 - Only with the owner's OK for that run: a reverse or full sync, which includes every run of `mcharmony-capture`, any configuration write, `configChanged`, a language change, and every run of `mcharmony-read-config`.

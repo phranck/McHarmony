@@ -14,11 +14,11 @@ McHarmony programs a Logitech Harmony Touch remote from a desktop app on macOS a
 
 ## Status
 
-McHarmony is at its start. Its window shows a connected Harmony Touch as a picture rendered from a 3D model, with its model and firmware version beside it, or says that no remote is connected. The window only reads from the remote so far. The command line tool `mcharmony-capture` runs a reverse sync and stores every request the remote sends during it. The command line tool `mcharmony-read-config` reads the remote's configuration files into a directory. The protocol the remote speaks over USB is described in [docs/protocol/HARMONY-TOUCH-PROTOCOL.md](docs/protocol/HARMONY-TOUCH-PROTOCOL.md). The work is planned in the [issues](https://github.com/phranck/McHarmony/issues).
+McHarmony is at its start. Its window shows a connected Harmony Touch as a picture rendered from a 3D model, with its model and firmware version in the header, or says there that no remote is connected. It opens a McHarmony backup file and lists the devices and activities it holds in the sidebar. The detail column shows a device's commands, the devices an activity uses, and what every key, touch screen button and gesture does. The window saves that configuration as a backup file again. When a Harmony Touch is plugged in, the window reads its configuration once. A Touch that is already connected at start is read the same way. The configuration it reads replaces whatever the window showed. The read turns on the remote's developer mode and turns it off again when it ends. It does so however McHarmony is quit during the read. The command line tool `mcharmony-capture` runs a reverse sync and stores every request the remote sends during it. The command line tool `mcharmony-read-config` reads the remote's configuration files into a directory. The protocol the remote speaks over USB is described in [docs/protocol/HARMONY-TOUCH-PROTOCOL.md](docs/protocol/HARMONY-TOUCH-PROTOCOL.md). The work is planned in the [issues](https://github.com/phranck/McHarmony/issues).
 
 ## Building
 
-McHarmony needs the Rust release that `rust-toolchain.toml` names, which `rustup` installs on the first build. On Linux it also needs the libusb headers, which Debian and Ubuntu ship as `libusb-1.0-0-dev`.
+McHarmony needs the Rust release that `rust-toolchain.toml` names, which `rustup` installs on the first build. On Linux it also needs the libusb headers, which Debian and Ubuntu ship as `libusb-1.0-0-dev`. The open and save panels on Linux come from the desktop portal, `xdg-desktop-portal`.
 
 ```bash
 cargo run --release -p mcharmony
@@ -39,6 +39,12 @@ Then unplug the remote and plug it in again.
 ## Supported remotes
 
 The Harmony Touch, USB id `046d:c12b`, is the first and for now the only remote McHarmony supports.
+
+## Third-party material
+
+The window uses the typeface [Barlow](https://github.com/jpt/barlow) by The Barlow Project Authors, taken from [Google's font repository](https://github.com/google/fonts/tree/main/ofl/barlow). Barlow is licensed under the SIL Open Font License 1.1. Its files and the license text are in [crates/mcharmony/assets/fonts/barlow](crates/mcharmony/assets/fonts/barlow).
+
+The icons are [Phosphor Icons](https://github.com/phosphor-icons/core) in the duotone weight, by Phosphor Icons. They are licensed under the MIT License. The icons the window uses and the license text are in [crates/mcharmony/assets/icons/phosphor](crates/mcharmony/assets/icons/phosphor).
 
 ## Trademarks
 

@@ -41,6 +41,8 @@ blender --background --factory-startup --python hero.py -- renders/base@5x.png .
 
 `layout.py` is the only place that holds dimensions, positions and materials. The body has the size Logitech gives. Its outline, the key positions and the label positions come from a straight front view of the Touch, and the size of the display window was measured on the remote. `glyphs.py` holds the stroke font and the icons printed on the keys, and `shapes.py` the plane outlines both are built from.
 
+The app takes its accent color from `layout.py` as well. Its build reads the color of `COLOR_GREEN`, the bar of the green color key, from the line that starts with `COLOR_GREEN = Material(`, so that line keeps its `#rrggbb` string.
+
 The model shows the front of the remote: the glossy top face with its display window, every hard key with its label, the favorite and home icons printed above the display, and the matte grip at the bottom end, which meets the glossy face flush. The play and pause key and the volume and channel rockers dip toward their middle. It does not model the swell of the grip below the remote, which a view from above does not show. The Logitech wordmark is left out.
 
 ## Output

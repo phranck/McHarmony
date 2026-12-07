@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mcharmony-protocol", "crates/mcharmony", "crates/mcharmony-read-config"]
+members = ["crates/mcharmony-config", "crates/mcharmony-protocol", "crates/mcharmony", "crates/mcharmony-read-config"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,19 +9,29 @@ license = "MIT"
 repository = "https://github.com/phranck/McHarmony"
 
 [workspace.dependencies]
-# `mcharmony-read-config` turns Ctrl-C, and through `termination` also SIGTERM and SIGHUP, into a
-# cancel, so that the developer flag is cleared before the process ends. Only that crate uses it.
+# `mcharmony-read-config` and the app's child process that reads the remote turn Ctrl-C, and
+# through `termination` also SIGTERM and SIGHUP, into a cancel, so that the developer flag is
+# cleared before the process ends.
 ctrlc = { version = "3.5.4", features = ["termination"] }
 # The default features pick the hidraw backend on Linux, which never sees a Harmony remote.
 # `mcharmony-protocol` picks the Linux backend itself.
 hidapi = { version = "2.6.7", default-features = false }
-iced = { version = "0.14.0", features = ["image-without-codecs"] }
+# The `svg` feature draws the icons in `crates/mcharmony/assets/icons`.
+iced = { version = "0.14.0", features = ["image-without-codecs", "svg"] }
 # iced decodes images through this crate. Only the PNG decoder is switched on, because the
 # renders the window shows are PNG files.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+# Native open and save panels. On Linux the default xdg-portal backend talks to the desktop portal
+# over D-Bus, so no GTK headers are needed to build.
+rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.156"
 sys-locale = "0.3.2"
 thiserror = "2.0.21"
+# Reads the vertical metrics of the font the window builds in. iced's text stack already uses this
+# version through fontdb.
+ttf-parser = "0.25.1"
+mcharmony-config = { path = "crates/mcharmony-config" }
 mcharmony-protocol = { path = "crates/mcharmony-protocol" }
 
 [workspace.lints.rust]

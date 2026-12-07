@@ -1,0 +1,85 @@
+//! The window's typeface, Barlow, built into the binary so that every text looks the same on
+//! macOS and Linux, whatever fonts the system has.
+//!
+//! The files come from Google's font repository and are under the SIL Open Font License 1.1,
+//! which `assets/fonts/barlow/OFL.txt` holds.
+
+use std::sync::LazyLock;
+
+use iced::{Font, font};
+
+/// The family name the Barlow files declare, by which iced finds them once they are loaded.
+const FAMILY: &str = "Barlow";
+
+/// Barlow in its regular weight, the window's default font for every text.
+pub const BODY: Font = Font::with_name(FAMILY);
+
+/// Barlow in bold, for titles such as a section's or the selection's name.
+pub const TITLE: Font = Font {
+    weight: font::Weight::Bold,
+    ..BODY
+};
+
+/// Barlow in semibold, for the label of a filled control: a button's text and the name in a
+/// selected sidebar row.
+pub const CONTROL_LABEL: Font = Font {
+    weight: font::Weight::Semibold,
+    ..BODY
+};
+
+/// Expands to the path of the Barlow file `$file`, relative to this source file. The folder is
+/// written here once, and every `include_bytes!` of a Barlow file goes through it.
+macro_rules! barlow_file {
+    ($file:literal) => {
+        concat!("../assets/fonts/barlow/", $file)
+    };
+}
+
+/// The file of Barlow Regular, the weight of [`BODY`].
+const REGULAR_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-Regular.ttf"));
+
+/// The file of Barlow in semibold, `Barlow-SemiBold.ttf`, the weight of [`CONTROL_LABEL`].
+const SEMIBOLD_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-SemiBold.ttf"));
+
+/// The file of Barlow Bold, the weight of [`TITLE`].
+const BOLD_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-Bold.ttf"));
+
+/// The font files the window loads at start. A weight the window asks for without its file here
+/// is drawn by a fallback font.
+pub const FILES: [&[u8]; 3] = [REGULAR_FILE, SEMIBOLD_FILE, BOLD_FILE];
+
+/// How far the middle of [`BODY`]'s capital letters sits below the middle of its line, as a share
+/// of the font size.
+///
+/// iced's text layout centers the box from the font's ascender down to its descender in the line,
+/// so the middle of that box is the line's middle. The capital letters reach from the baseline up
+/// to the cap height, which is less than the ascender, so their middle sits lower by half of
+/// ascender plus descender minus cap height (the descender counts negative). The value comes from
+/// the font file's own tables: `head` for the units per em, `hhea` or `OS/2` for the ascender and
+/// descender, the one the font marks for use, as iced's layout picks it, and `OS/2` for the cap
+/// height. A control shifts its text up by this share of the text size to center the capitals.
+pub static CAP_CENTER_DROP: LazyLock<f32> = LazyLock::new(|| {
+    let face = ttf_parser::Face::parse(REGULAR_FILE, 0).expect("the built-in Barlow file parses");
+    let capital_height = face
+        .capital_height()
+        .expect("Barlow's OS/2 table names its cap height");
+    let ascender = f32::from(face.ascender());
+    let descender = f32::from(face.descender());
+    ((ascender + descender - f32::from(capital_height)) / 2.0) / f32::from(face.units_per_em())
+});
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The middle of Barlow's capitals sits below the middle of the line, by less than a tenth of
+    /// the font size: the ascender is taller than the cap height, and the shift stays a small one.
+    #[test]
+    fn capitals_sit_slightly_below_the_middle_of_the_line() {
+        assert!(
+            *CAP_CENTER_DROP > 0.0 && *CAP_CENTER_DROP < 0.1,
+            "{}",
+            *CAP_CENTER_DROP
+        );
+    }
+}

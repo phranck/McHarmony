@@ -290,7 +290,8 @@ fn dropped_reports_line(dropped: usize) -> String {
 ///
 /// [`Session::restart`] drops every report still waiting before the handshake, so that packets a
 /// failed exchange left behind cannot pass for an answer. `progress` receives how many reports
-/// were dropped and the flag's value before and after.
+/// were dropped and the flag's value before and after, but only once every step of the clear has
+/// run or failed, so that a `progress` that panics can never skip the write of [`FLAG_CLEARED`].
 ///
 /// # Errors
 ///
@@ -300,13 +301,31 @@ fn clear_in_new_session<T: Transport>(
     session: &mut Session<T>,
     progress: &mut impl FnMut(&str),
 ) -> Result<String, ConfigurationError> {
+    let mut lines = Vec::new();
+    let cleared = clear(session, &mut lines);
+    for line in &lines {
+        progress(line);
+    }
+    cleared
+}
+
+/// Runs the steps of [`clear_in_new_session`] without calling anything outside the protocol, and
+/// adds a progress line to `lines` for each step that succeeded.
+///
+/// # Errors
+///
+/// As [`clear_in_new_session`].
+fn clear<T: Transport>(
+    session: &mut Session<T>,
+    lines: &mut Vec<String>,
+) -> Result<String, ConfigurationError> {
     let dropped = session.restart().map_err(ConfigurationError::ClearFailed)?;
-    progress(&dropped_reports_line(dropped));
+    lines.push(dropped_reports_line(dropped));
     let before = session
         .read_file(FLAG_PATH)
         .map_err(ConfigurationError::ClearFailed)?;
     let before = flag_text(&before);
-    progress(&format!("{FLAG_PATH} holds {before:?} before the clear"));
+    lines.push(format!("{FLAG_PATH} holds {before:?} before the clear"));
     let after = session
         .write_file(
             FLAG_PATH,
@@ -317,7 +336,7 @@ fn clear_in_new_session<T: Transport>(
         .and_then(|()| session.read_file(FLAG_PATH))
         .map_err(ConfigurationError::ClearFailed)?;
     confirm_cleared(&after)?;
-    progress(&format!(
+    lines.push(format!(
         "{FLAG_PATH} holds {FLAG_CLEARED:?} after the clear"
     ));
     Ok(before)
@@ -517,6 +536,38 @@ mod tests {
     /// read before setting, the set, and in the clear's new session the read, the write and the
     /// read back.
     const CLEARED_OPENS: [&str; 5] = [READ_MODE, WRITE_MODE, READ_MODE, WRITE_MODE, READ_MODE];
+
+    /// Runs a read whose `progress` panics on every call from the line `first_panic` on, and
+    /// returns what the session wrote. The panic reaches the caller.
+    fn written_with_panicking_progress(first_panic: &str) -> Vec<(String, String)> {
+        let mut session = flag_session(FakeRemote::default(), answer_with_file);
+        let mut panicking = false;
+        let payload = panic::catch_unwind(AssertUnwindSafe(|| {
+            read_with_flag(&mut session, &AtomicBool::new(false), |line| {
+                panicking |= line == first_panic;
+                if panicking {
+                    panic::panic_any(PANIC_MESSAGE);
+                }
+            })
+        }))
+        .expect_err("the panic reaches the caller");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&PANIC_MESSAGE));
+        written(&session)
+    }
+
+    /// A `progress` that panics on every call, from the start or from the set of the flag on,
+    /// never keeps the clear from writing [`FLAG_CLEARED`] last.
+    #[test]
+    fn clears_the_flag_when_every_progress_call_panics() {
+        let set_line = format!("{FLAG_PATH} set");
+        let from_start =
+            written_with_panicking_progress(&format!("{FLAG_PATH} holds {FLAG_CLEARED:?}"));
+        assert_eq!(from_start, []);
+        assert_eq!(
+            written_with_panicking_progress(&set_line),
+            [entry(FLAG_PATH, FLAG_SET), entry(FLAG_PATH, FLAG_CLEARED)]
+        );
+    }
 
     /// Returns `(path, content)` as owned strings, for comparing with [`written`].
     fn entry(path: &str, content: &str) -> (String, String) {

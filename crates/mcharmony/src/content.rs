@@ -1,0 +1,422 @@
+//! What the window shows, decided without drawing it: the sidebar's sections and rows, and the
+//! detail of the selected device or activity.
+//!
+//! [`App::content`](crate::app::App::content) puts these parts together, and
+//! [`App::view`](crate::app::App::view) only lays them out.
+
+use mcharmony_config::{
+    Action, Activity, ActivityId, Assignment, Button, Configuration, Device, DeviceId,
+};
+
+use crate::icons::Icon;
+use crate::picture::Picture;
+use crate::texts::Texts;
+
+/// What the sidebar or the detail can point at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    /// A device.
+    Device(DeviceId),
+    /// An activity.
+    Activity(ActivityId),
+}
+
+/// Everything the window shows.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Content<'a> {
+    /// Whether the top bar offers to save a backup, which needs a configuration.
+    pub can_save: bool,
+    /// The name of the opened backup file, or `None` while no backup is open.
+    pub backup_name: Option<&'a str>,
+    /// Why the last opening or saving of a backup failed, or `None`.
+    pub problem: Option<&'a str>,
+    /// The picture in the middle of the window, or `None` while there is neither a remote nor a
+    /// configuration.
+    pub picture: Option<Picture>,
+    /// The state of the remote on the right of the header.
+    pub status: Status<'a>,
+    /// The sidebar's sections, or the note that stands in for them.
+    pub sidebar: Sidebar<'a>,
+    /// The detail of the selection, or `None` while nothing is selected.
+    pub detail: Option<Detail<'a>>,
+}
+
+/// The state of the remote on the right of the header.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Status<'a> {
+    /// A sentence, such as that no remote is connected.
+    Notice(&'a str),
+    /// The connected remote, as rows of a label and a value.
+    Remote(Vec<(&'a str, &'a str)>),
+}
+
+/// The sidebar's content.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sidebar<'a> {
+    /// A note that stands in for the sections while there is no configuration.
+    Note(&'a str),
+    /// The sections, devices first.
+    Sections(Vec<Section<'a, SidebarRow<'a>>>),
+}
+
+/// One section of the sidebar or the detail, such as the devices or a device's commands, with
+/// rows of the type `Row`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Section<'a, Row> {
+    /// The icon in front of the section's title.
+    pub icon: Icon,
+    /// The section's title.
+    pub title: &'a str,
+    /// The section's rows, or the note that stands in for them.
+    pub body: SectionBody<'a, Row>,
+}
+
+/// What a section shows below its title.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SectionBody<'a, Row> {
+    /// The rows, in the order the section decides.
+    Rows(Vec<Row>),
+    /// A note that stands in for the rows of a section that has none.
+    Note(&'a str),
+}
+
+impl<'a, Row> Section<'a, Row> {
+    /// A section that shows `rows`, or `empty_note` when there are none.
+    fn listing(icon: Icon, title: &'a str, rows: Vec<Row>, empty_note: &'a str) -> Self {
+        let body = if rows.is_empty() {
+            SectionBody::Note(empty_note)
+        } else {
+            SectionBody::Rows(rows)
+        };
+        Self { icon, title, body }
+    }
+
+    /// A section that shows `rows`, or `None` when there are none, for a section that is left
+    /// out when empty.
+    fn unless_empty(icon: Icon, title: &'a str, rows: Vec<Row>) -> Option<Self> {
+        (!rows.is_empty()).then_some(Self {
+            icon,
+            title,
+            body: SectionBody::Rows(rows),
+        })
+    }
+}
+
+/// One row of the sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidebarRow<'a> {
+    /// The name of the device or activity.
+    pub name: &'a str,
+    /// What a click on the row selects.
+    pub selection: Selection,
+    /// Whether the row is the current selection.
+    pub is_selected: bool,
+}
+
+/// The detail of a device or an activity.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Detail<'a> {
+    /// The name of the device or activity.
+    pub title: &'a str,
+    /// The sections, top to bottom.
+    pub sections: Vec<Section<'a, DetailRow>>,
+}
+
+/// One row of a detail section: a label and the lines beside it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DetailRow {
+    /// The label, such as a command's name or a key.
+    pub label: String,
+    /// The lines beside the label, such as what a key's presses do. Empty for a row that is only
+    /// a name.
+    pub lines: Vec<String>,
+}
+
+impl DetailRow {
+    /// A row of only a name.
+    fn name(name: &str) -> Self {
+        Self {
+            label: name.to_owned(),
+            lines: Vec::new(),
+        }
+    }
+
+    /// A row of a label and one value.
+    fn labeled(label: &str, value: &str) -> Self {
+        Self {
+            label: label.to_owned(),
+            lines: vec![value.to_owned()],
+        }
+    }
+}
+
+/// Builds the sidebar's sections for `configuration`, devices first, with `selection` marked.
+pub fn sidebar<'a>(
+    texts: &'a Texts,
+    configuration: &'a Configuration,
+    selection: Option<Selection>,
+) -> Sidebar<'a> {
+    let row = |name: &'a str, item: Selection| SidebarRow {
+        name,
+        selection: item,
+        is_selected: selection == Some(item),
+    };
+    Sidebar::Sections(vec![
+        Section::listing(
+            Icon::Devices,
+            texts.devices_title,
+            configuration
+                .devices
+                .iter()
+                .map(|device| row(named_device(texts, device), Selection::Device(device.id)))
+                .collect(),
+            texts.no_devices,
+        ),
+        Section::listing(
+            Icon::Play,
+            texts.activities_title,
+            configuration
+                .activities
+                .iter()
+                .map(|activity| {
+                    row(
+                        named_activity(texts, activity),
+                        Selection::Activity(activity.id),
+                    )
+                })
+                .collect(),
+            texts.no_activities,
+        ),
+    ])
+}
+
+/// Returns what the sidebar selects first in `configuration`: its first device, else its first
+/// activity, else nothing.
+pub fn first_selection(configuration: &Configuration) -> Option<Selection> {
+    configuration
+        .devices
+        .first()
+        .map(|device| Selection::Device(device.id))
+        .or_else(|| {
+            configuration
+                .activities
+                .first()
+                .map(|activity| Selection::Activity(activity.id))
+        })
+}
+
+/// Builds the detail of `selection`, or `None` when `configuration` does not hold it.
+pub fn detail<'a>(
+    texts: &'a Texts,
+    configuration: &'a Configuration,
+    selection: Selection,
+) -> Option<Detail<'a>> {
+    match selection {
+        Selection::Device(id) => configuration
+            .device(id)
+            .map(|device| device_detail(texts, configuration, device)),
+        Selection::Activity(id) => configuration
+            .activity(id)
+            .map(|activity| activity_detail(texts, configuration, activity)),
+    }
+}
+
+/// The detail of a device: what it is, its commands, and what its own keys and buttons do.
+fn device_detail<'a>(
+    texts: &'a Texts,
+    configuration: &'a Configuration,
+    device: &'a Device,
+) -> Detail<'a> {
+    let facts = [
+        (texts.manufacturer_label, &device.manufacturer),
+        (texts.model_label, &device.model),
+        (texts.kind_label, &device.kind),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| {
+        value
+            .as_deref()
+            .map(|value| DetailRow::labeled(label, value))
+    })
+    .collect();
+    let commands = device
+        .commands
+        .iter()
+        .map(|command| DetailRow::name(&command.name))
+        .collect();
+    let mut sections: Vec<_> = Section::unless_empty(Icon::Info, texts.device_title, facts)
+        .into_iter()
+        .collect();
+    sections.push(Section::listing(
+        Icon::ListBullets,
+        texts.commands_title,
+        commands,
+        texts.no_commands,
+    ));
+    sections.extend(button_sections(texts, configuration, &device.buttons));
+    Detail {
+        title: named_device(texts, device),
+        sections,
+    }
+}
+
+/// The detail of an activity: the devices it uses and what its keys and buttons do.
+fn activity_detail<'a>(
+    texts: &'a Texts,
+    configuration: &'a Configuration,
+    activity: &'a Activity,
+) -> Detail<'a> {
+    let mut sections = vec![Section::listing(
+        Icon::Devices,
+        texts.devices_title,
+        activity
+            .devices
+            .iter()
+            .map(|id| DetailRow::name(device_name(texts, configuration, *id)))
+            .collect(),
+        texts.no_activity_devices,
+    )];
+    sections.extend(button_sections(texts, configuration, &activity.buttons));
+    Detail {
+        title: named_activity(texts, activity),
+        sections,
+    }
+}
+
+/// The sections of keys, touch screen buttons and gestures, each left out when it has no row.
+/// Touch screen buttons are ordered by their place in the menu, those without a place after the
+/// others, and keys and gestures keep the order of the configuration. A touch screen button
+/// without a label is named by [`Texts::image_button`].
+fn button_sections<'a>(
+    texts: &'a Texts,
+    configuration: &Configuration,
+    buttons: &[Assignment],
+) -> Vec<Section<'a, DetailRow>> {
+    let mut keys = Vec::new();
+    let mut screen = Vec::new();
+    let mut gestures = Vec::new();
+    for assignment in buttons {
+        let lines = press_lines(texts, configuration, assignment);
+        match &assignment.button {
+            Button::Key(name) => keys.push(DetailRow {
+                label: name.clone(),
+                lines,
+            }),
+            Button::Screen { label, position } => screen.push((
+                (position.is_none(), *position),
+                DetailRow {
+                    label: label.as_deref().unwrap_or(texts.image_button).to_owned(),
+                    lines,
+                },
+            )),
+            Button::Gesture(name) => gestures.push(DetailRow {
+                label: name.clone(),
+                lines,
+            }),
+        }
+    }
+    screen.sort_by_key(|(position, _)| *position);
+    [
+        (Icon::Keyboard, texts.keys_title, keys),
+        (
+            Icon::HandTap,
+            texts.screen_title,
+            screen.into_iter().map(|(_, row)| row).collect(),
+        ),
+        (Icon::HandSwipeRight, texts.gestures_title, gestures),
+    ]
+    .into_iter()
+    .filter_map(|(icon, title, rows)| Section::unless_empty(icon, title, rows))
+    .collect()
+}
+
+/// What the presses of a button do, one line each: the press without a label, then the long
+/// and the double press after their labels. A press that does nothing has no line.
+fn press_lines(
+    texts: &Texts,
+    configuration: &Configuration,
+    assignment: &Assignment,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(action) = &assignment.press {
+        lines.push(action_text(texts, configuration, action));
+    }
+    for (label, action) in [
+        (texts.long_press_label, &assignment.long_press),
+        (texts.double_press_label, &assignment.double_press),
+    ] {
+        if let Some(action) = action {
+            lines.push(format!(
+                "{label}{}{}",
+                texts.label_separator,
+                action_text(texts, configuration, action)
+            ));
+        }
+    }
+    lines
+}
+
+/// Describes an action: the device and its command, or the remote's own function.
+fn action_text(texts: &Texts, configuration: &Configuration, action: &Action) -> String {
+    match action {
+        Action::Command { device, command } => {
+            format!(
+                "{}{}{command}",
+                device_name(texts, configuration, *device),
+                texts.command_separator
+            )
+        }
+        Action::Function(name) => format!(
+            "{}{}{name}",
+            texts.remote_function_label, texts.label_separator
+        ),
+    }
+}
+
+/// Returns the name of the device `id`, or the text for an unknown device.
+fn device_name<'a>(texts: &'a Texts, configuration: &'a Configuration, id: DeviceId) -> &'a str {
+    configuration
+        .device(id)
+        .map_or(texts.unknown_device, |device| named_device(texts, device))
+}
+
+/// Returns the name of `device`, or the text for a device without a name.
+fn named_device<'a>(texts: &'a Texts, device: &'a Device) -> &'a str {
+    device.name.as_deref().unwrap_or(texts.unnamed_device)
+}
+
+/// Returns the name of `activity`, or the text for an activity without a name.
+fn named_activity<'a>(texts: &'a Texts, activity: &'a Activity) -> &'a str {
+    activity.name.as_deref().unwrap_or(texts.unnamed_activity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Title of the sections the tests build.
+    const TITLE: &str = "Title";
+
+    /// Note of the sections the tests build.
+    const NOTE: &str = "Nothing here.";
+
+    /// A listing with rows shows them, and one without rows shows its note.
+    #[test]
+    fn shows_the_note_of_an_empty_listing() {
+        assert_eq!(
+            Section::listing(Icon::Info, TITLE, vec![DetailRow::name(TITLE)], NOTE).body,
+            SectionBody::Rows(vec![DetailRow::name(TITLE)])
+        );
+        assert_eq!(
+            Section::<DetailRow>::listing(Icon::Info, TITLE, Vec::new(), NOTE).body,
+            SectionBody::Note(NOTE)
+        );
+    }
+
+    /// A section that is left out when empty exists only with rows.
+    #[test]
+    fn leaves_out_an_empty_section() {
+        assert!(Section::<DetailRow>::unless_empty(Icon::Info, TITLE, Vec::new()).is_none());
+        assert!(Section::unless_empty(Icon::Info, TITLE, vec![DetailRow::name(TITLE)]).is_some());
+    }
+}
