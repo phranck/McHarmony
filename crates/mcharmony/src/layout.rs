@@ -18,6 +18,7 @@ use crate::content::{
 use crate::fonts;
 use crate::picture::{Picture, Pictures};
 use crate::texts::Texts;
+use crate::theme::ACCENT_TEXT;
 
 /// Font size of ordinary text.
 const TEXT_SIZE: f32 = 15.0;
@@ -185,7 +186,7 @@ fn sidebar_section(section: SidebarSection<'_>) -> Element<'_, Message> {
 /// One sidebar row: the name as a button that selects it, lit while it is the selection.
 fn sidebar_row(row: SidebarRow<'_>) -> Element<'_, Message> {
     let style = if row.is_selected {
-        button::primary
+        selected
     } else {
         button::text
     };
@@ -347,6 +348,15 @@ fn capitals_centered<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a
             ..Padding::ZERO
         })
         .into()
+}
+
+/// The style of a selected sidebar row: filled with the accent like iced's primary button, with
+/// its text in [`ACCENT_TEXT`] so that it stays light on every accent.
+fn selected(theme: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        text_color: ACCENT_TEXT,
+        ..button::primary(theme, status)
+    }
 }
 
 /// Gives the buttons of `style` the rounded corners of every control.
