@@ -60,9 +60,14 @@ const HEADER_VERTICAL_PADDING: f32 = 14.0;
 /// Space in logical pixels above and below the label of a button in the header.
 const BUTTON_VERTICAL_PADDING: f32 = 5.0;
 
-/// How much darker a section title's band is than the window's background, as the share of
-/// brightness it loses, subtler than [`HEADER_DARKENING`].
-const SECTION_TITLE_DARKENING: f32 = 0.12;
+/// How much darker the body of a section card is than the window's background, as the share of
+/// brightness it loses, subtler than [`HEADER_DARKENING`]: `0.0` keeps the background's color,
+/// `1.0` makes it black.
+const SECTION_BODY_DARKENING: f32 = 0.08;
+
+/// How much lighter the title band of a section card is than the window's background, as the
+/// share of the way to white it moves: `0.0` keeps the background's color, `1.0` makes it white.
+const SECTION_TITLE_LIGHTENING: f32 = 0.06;
 
 /// Width and height of an icon in logical pixels, a little more than the cap height of ordinary
 /// text, so that an icon beside a label looks as tall as its capitals.
@@ -167,10 +172,8 @@ fn header<'a>(
         .padding(Padding::from([HEADER_VERTICAL_PADDING, PADDING]))
         .width(Fill)
         .style(|theme: &Theme| {
-            container::Style::default().background(darker(
-                theme.extended_palette().background.base.color,
-                HEADER_DARKENING,
-            ))
+            container::Style::default()
+                .background(darker(window_background(theme), HEADER_DARKENING))
         })
         .into()
 }
@@ -188,16 +191,14 @@ fn sidebar(sidebar: Sidebar<'_>) -> Element<'_, Message> {
         .into()
 }
 
-/// One sidebar section: its title, then its rows or its note.
+/// One sidebar section as a card: its title, then its rows or its note.
 fn sidebar_section(section: SidebarSection<'_>) -> Element<'_, Message> {
     let rows: Element<'_, Message> = if section.rows.is_empty() {
         inset(dimmed(section.empty_note))
     } else {
         column(section.rows.into_iter().map(sidebar_row)).into()
     };
-    column![section_title(section.icon, section.title), rows]
-        .spacing(SPACING)
-        .into()
+    section_card(section.icon, section.title, rows)
 }
 
 /// One sidebar row: the name as a button that selects it, lit while it is the selection.
@@ -286,7 +287,7 @@ fn detail(detail: Option<Detail<'_>>) -> Element<'_, Message> {
     .into()
 }
 
-/// One detail section: its title, then its rows or its note.
+/// One detail section as a card: its title, then its rows or its note.
 fn detail_section(section: DetailSection<'_>) -> Element<'_, Message> {
     let body: Element<'_, Message> = match (section.rows.is_empty(), section.empty_note) {
         (true, Some(note)) => dimmed(note),
@@ -294,9 +295,7 @@ fn detail_section(section: DetailSection<'_>) -> Element<'_, Message> {
             .spacing(SPACING)
             .into(),
     };
-    column![section_title(section.icon, section.title), inset(body)]
-        .spacing(SPACING)
-        .into()
+    section_card(section.icon, section.title, inset(body))
 }
 
 /// One detail row: the label, and its lines dimmed below it.
@@ -310,10 +309,38 @@ fn detail_row<'a>(row: DetailRow) -> Element<'a, Message> {
         .into()
 }
 
-/// The title of a section in the sidebar or the detail column: its icon and dimmed bold text on a
-/// band across the column, a little darker than the window, with the rounded corners of a control
-/// at the top and square corners at the bottom. Its icon starts where the text of a row starts,
-/// its text follows after [`ICON_GAP`], and both sit centered on the band's middle.
+/// A section of the sidebar or the detail column as one card that stands out from the window: the
+/// section's title band on top, and below it `body` on a background darker than the window by
+/// [`SECTION_BODY_DARKENING`], with square corners at the top and the rounded corners of a control
+/// at the bottom. The body has [`SPACING`] above its content and the same below it.
+fn section_card<'a>(
+    icon: Icon,
+    title: &'a str,
+    body: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    column![
+        section_title(icon, title),
+        container(body)
+            .padding(Padding {
+                top: SPACING,
+                bottom: SPACING,
+                ..Padding::ZERO
+            })
+            .width(Fill)
+            .style(|theme: &Theme| {
+                container::Style::default()
+                    .background(darker(window_background(theme), SECTION_BODY_DARKENING))
+                    .border(border::rounded(border::bottom(CONTROL_RADIUS)))
+            }),
+    ]
+    .into()
+}
+
+/// The title band of a section card: the section's icon and dimmed bold text on a band across the
+/// column, lighter than the window by [`SECTION_TITLE_LIGHTENING`], with the rounded corners of a
+/// control at the top and square corners at the bottom, where the card's body joins it. Its icon
+/// starts where the text of a row starts, its text follows after [`ICON_GAP`], and both sit
+/// centered on the band's middle.
 fn section_title(icon: Icon, title: &str) -> Element<'_, Message> {
     container(
         row![
@@ -330,10 +357,7 @@ fn section_title(icon: Icon, title: &str) -> Element<'_, Message> {
     .width(Fill)
     .style(|theme: &Theme| {
         container::Style::default()
-            .background(darker(
-                theme.extended_palette().background.base.color,
-                SECTION_TITLE_DARKENING,
-            ))
+            .background(lighter(window_background(theme), SECTION_TITLE_LIGHTENING))
             .border(border::rounded(border::top(CONTROL_RADIUS)))
     })
     .into()
@@ -462,6 +486,23 @@ fn rounded(style: ButtonStyle) -> impl Fn(&Theme, button::Status) -> button::Sty
             },
             ..base
         }
+    }
+}
+
+/// Returns the window's background color in `theme`, the color the header and the section cards
+/// are shaded from.
+fn window_background(theme: &Theme) -> Color {
+    theme.extended_palette().background.base.color
+}
+
+/// Returns `color` lightened by `share`, the share of the way to white it moves, keeping its
+/// opacity.
+fn lighter(color: Color, share: f32) -> Color {
+    Color {
+        r: color.r + (1.0 - color.r) * share,
+        g: color.g + (1.0 - color.g) * share,
+        b: color.b + (1.0 - color.b) * share,
+        ..color
     }
 }
 
