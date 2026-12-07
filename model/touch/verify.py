@@ -6,8 +6,9 @@ Usage:
 Prints the measured body size, the coverage of every outline, overlaps
 between outlines, and the key ids missing from or added to the layout. Checks
 that every image exists in every scale at the size its rectangle gives, that
-no key layer is cut off at the edge of its rectangle, and that the renders
-stay within their size budget. Writes the @2x base render with every outline
+the display area of the base image is transparent, that no key layer is cut
+off at the edge of its rectangle, and that the renders stay within their size
+budget. Writes the @2x base render with every outline
 drawn on it.
 
 With a front photo, a straight top view of the real Touch whose image edges
@@ -19,8 +20,10 @@ Exits with status 1 when a check fails.
 """
 
 import json
+import math
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -29,6 +32,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import images  # noqa: E402
 import layout  # noqa: E402
 import outline  # noqa: E402
+import pipeline  # noqa: E402
+from images import ALPHA_CHANNEL, COLOR_CHANNELS  # noqa: E402
+from pipeline import LayerState  # noqa: E402
 
 #: The scale the checks run on.
 CHECK_SCALE = 2
@@ -38,15 +44,17 @@ REQUIRED_COVERAGE = 0.99
 OPAQUE = 0.5
 #: Allowed deviation of the measured body size from the official size, as a fraction.
 SIZE_TOLERANCE = 0.01
-#: Overlay colors: the background behind the transparent render, and the outline lines.
+#: Overlay color behind the transparent render, as RGB from 0 to 1.
 OVERLAY_BACKGROUND = (0.12, 0.12, 0.13)
+#: Overlay color of the outline lines, as RGB from 0 to 1.
 OVERLAY_LINE = (0.2, 0.85, 1.0)
 #: Opacity of the render over the photo in the overlay.
 OVERLAY_RENDER_OPACITY = 0.5
 #: Line points drawn per pixel of an outline edge, so a line has no gaps.
 LINE_STEPS_PER_PIXEL = 2
-#: The folders of the key layers inside the renders directory.
-LAYER_STATES = ("lit", "pressed")
+#: Pixels along the inside of the display rectangle that may keep some alpha, because the pixel filter spreads the
+#: display's edge over them. Every pixel farther inside must be fully transparent.
+DISPLAY_EDGE_PIXELS = 1
 #: Largest size of the renders directory in bytes, 35 MiB, because the app embeds the renders.
 RENDERS_BUDGET = 35 * 1024 * 1024
 #: Photo pixels darker than this mean brightness belong to the body; the background is white.
@@ -77,10 +85,30 @@ REQUIRED_KEY_SHIFT_MM = 2 / 3
 REQUIRED_LAYOUT_SHIFT_MM = 1 / 3
 
 
+#: Number of the arguments that every run needs: the renders directory and the overlay path. A photo may follow.
+REQUIRED_ARGUMENTS = 2
+
+
+class OutlineResult(NamedTuple):
+    """How one button's outline matches its rendered key.
+
+    @property button: the button's entry in `buttons.json`.
+    @property coverage: share of the key's rendered alpha that the outline covers, from 0 to 1.
+    @property spill: share of the outline's pixels where the key is less than OPAQUE, from 0 to 1.
+    @property mask: the outline's pixels at CHECK_SCALE, a boolean array of the canvas size.
+    """
+
+    button: dict
+    coverage: float
+    spill: float
+    mask: np.ndarray
+
+
 def arguments():
     """Return the renders directory, the overlay path and the photo path or None."""
-    args = sys.argv[sys.argv.index("--") + 1 :]
-    return Path(args[0]), Path(args[1]), Path(args[2]) if len(args) > 2 else None
+    args = pipeline.script_arguments()
+    photo = Path(args[REQUIRED_ARGUMENTS]) if len(args) > REQUIRED_ARGUMENTS else None
+    return Path(args[0]), Path(args[1]), photo
 
 
 def canvas_size(document):
@@ -88,31 +116,50 @@ def canvas_size(document):
     return document["imageSize"]["width"], document["imageSize"]["height"]
 
 
+def display_interior(display, scale):
+    """Return the rows and columns of a base image that lie inside the display, apart from its soft edge.
+
+    @param display: the display rectangle of `buttons.json` in @1x pixels.
+    @param scale: the scale of the image.
+    @returns: a pair of slices, rows first, that leaves out DISPLAY_EDGE_PIXELS along each side of the pixels the
+        rectangle covers wholly.
+    """
+    left = math.ceil(display["x"] * scale) + DISPLAY_EDGE_PIXELS
+    top = math.ceil(display["y"] * scale) + DISPLAY_EDGE_PIXELS
+    right = math.floor((display["x"] + display["width"]) * scale) - DISPLAY_EDGE_PIXELS
+    bottom = math.floor((display["y"] + display["height"]) * scale) - DISPLAY_EDGE_PIXELS
+    return slice(top, bottom), slice(left, right)
+
+
 def check_images(renders, document):
     """Return the problems with the image files, empty when every file is right.
 
     Every image must exist in every scale of the document. The base image has
     the canvas size, every layer the size of its rectangle, both times the
-    scale. A layer must be transparent along its whole border, because a key
-    that reaches the border of its rectangle is cut off there.
+    scale. The base image is transparent inside the display area, where the
+    app draws the screen. A layer must be transparent along its whole border,
+    because a key that reaches the border of its rectangle is cut off there.
     """
     problems = []
     width, height = canvas_size(document)
     for scale in document["scales"]:
-        path = renders / images.scaled_name("base", scale)
+        path = renders / images.scaled_name(pipeline.BASE_IMAGE, scale)
         if not path.exists() or images.png_size(path) != (width * scale, height * scale):
             problems.append(f"size of {path.name}")
+            continue
+        if images.load_rgba(path)[display_interior(document["display"], scale) + (ALPHA_CHANNEL,)].any():
+            problems.append(f"display area of {path.name} is not transparent")
     for button in document["buttons"]:
         rect = button["layer"]
         if rect["x"] < 0 or rect["y"] < 0 or rect["x"] + rect["width"] > width or rect["y"] + rect["height"] > height:
             problems.append(f"layer rectangle of {button['id']}")
-        for state in LAYER_STATES:
+        for state in LayerState:
             for scale in document["scales"]:
                 path = renders / state / images.scaled_name(button["id"], scale)
                 if not path.exists() or images.png_size(path) != (rect["width"] * scale, rect["height"] * scale):
                     problems.append(f"size of {state}/{path.name}")
                     continue
-                alpha = images.load_rgba(path)[:, :, 3]
+                alpha = images.load_rgba(path)[:, :, ALPHA_CHANNEL]
                 if np.concatenate([alpha[0], alpha[-1], alpha[:, 0], alpha[:, -1]]).any():
                     problems.append(f"{state}/{path.name} reaches the edge of its rectangle")
     return problems
@@ -138,17 +185,17 @@ def measure_body(alpha, document):
 
 
 def check_outlines(renders, document):
-    """Return, per button, its coverage of the rendered key, its share outside the key, and its mask at CHECK_SCALE."""
+    """Return an `OutlineResult` per button."""
     width, height = canvas_size(document)
     results = []
     for button in document["buttons"]:
-        polygon = [(x * CHECK_SCALE, y * CHECK_SCALE) for x, y in button["outline"]]
+        polygon = [(point_x * CHECK_SCALE, point_y * CHECK_SCALE) for point_x, point_y in button["outline"]]
         mask = outline.inside(polygon, width * CHECK_SCALE, height * CHECK_SCALE)
-        layer = renders / "lit" / images.scaled_name(button["id"], CHECK_SCALE)
+        layer = renders / LayerState.LIT / images.scaled_name(button["id"], CHECK_SCALE)
         alpha = images.layer_alpha_on_canvas(layer, button["layer"], CHECK_SCALE, canvas_size(document))
         coverage = float((alpha * mask).sum() / alpha.sum())
         spill = float(np.count_nonzero(mask & (alpha < OPAQUE)) / np.count_nonzero(mask))
-        results.append((button, coverage, spill, mask))
+        results.append(OutlineResult(button, coverage, spill, mask))
     return results
 
 
@@ -176,7 +223,10 @@ def outline_samples_mm(button, document):
     """
     pixels_per_mm = document["pixelsPerMillimeter"]
     width, height = canvas_size(document)
-    polygon = [((x - width / 2) / pixels_per_mm, (y - height / 2) / pixels_per_mm) for x, y in button["outline"]]
+    polygon = [
+        ((point_x - width / 2) / pixels_per_mm, (point_y - height / 2) / pixels_per_mm)
+        for point_x, point_y in button["outline"]
+    ]
     samples, normals = [], []
     for index, start in enumerate(polygon):
         end = polygon[(index + 1) % len(polygon)]
@@ -274,7 +324,7 @@ def compare_with_photo(photo, base, results, document):
     Shifts are printed with y pointing up, as in the model.
     """
     rows, columns = photo_to_canvas(photo.shape[:2], document)
-    brightness = photo[:, :, :3].mean(axis=2)
+    brightness = photo[:, :, :COLOR_CHANNELS].mean(axis=2)
     photo_body = brightness < PHOTO_BODY_BELOW
     # The display area is transparent in the render, but it belongs to the body.
     display = document["display"]
@@ -286,12 +336,12 @@ def compare_with_photo(photo, base, results, document):
         & (canvas_rows >= display["y"])
         & (canvas_rows < display["y"] + display["height"])
     )
-    render_body = ((base[:, :, 3] >= OPAQUE) | in_display)[np.ix_(rows, columns)]
+    render_body = ((base[:, :, ALPHA_CHANNEL] >= OPAQUE) | in_display)[np.ix_(rows, columns)]
     silhouette = float((photo_body & render_body).sum() / (photo_body | render_body).sum())
     print(f"photo: silhouette match {silhouette:.4f}, required {REQUIRED_SILHOUETTE_MATCH}")
     problems = [] if silhouette >= REQUIRED_SILHOUETTE_MATCH else ["silhouette against the photo"]
     pixels_per_mm = (photo.shape[1] / layout.BODY_WIDTH, photo.shape[0] / layout.BODY_LENGTH)
-    buttons = [button for button, *_rest in results]
+    buttons = [result.button for result in results]
     sampled = outer_samples([outline_samples_mm(button, document) for button in buttons])
     all_offsets, all_normals = [], []
     for button, (samples, normals) in zip(buttons, sampled, strict=True):
@@ -324,10 +374,10 @@ def draw_lines(rgb, polygons):
             end = polygon[(index + 1) % len(polygon)]
             steps = int(max(abs(end[0] - start[0]), abs(end[1] - start[1])) * LINE_STEPS_PER_PIXEL) + 1
             for step in range(steps + 1):
-                x = int(start[0] + (end[0] - start[0]) * step / steps)
-                y = int(start[1] + (end[1] - start[1]) * step / steps)
-                if 0 <= x < width and 0 <= y < height:
-                    rgb[y, x] = OVERLAY_LINE
+                column = int(start[0] + (end[0] - start[0]) * step / steps)
+                row = int(start[1] + (end[1] - start[1]) * step / steps)
+                if 0 <= column < width and 0 <= row < height:
+                    rgb[row, column] = OVERLAY_LINE
 
 
 def draw_overlay(base, document, photo, path):
@@ -337,15 +387,19 @@ def draw_overlay(base, document, photo, path):
     scaled into its pixels.
     """
     scale = CHECK_SCALE
-    polygons = [[(x * scale, y * scale) for x, y in button["outline"]] for button in document["buttons"]]
+    polygons = [
+        [(point_x * scale, point_y * scale) for point_x, point_y in button["outline"]] for button in document["buttons"]
+    ]
+    color = slice(COLOR_CHANNELS)
+    alpha_channel = slice(ALPHA_CHANNEL, ALPHA_CHANNEL + 1)
     if photo is None:
-        alpha = base[:, :, 3:4]
-        rgb = base[:, :, :3] * alpha + np.array(OVERLAY_BACKGROUND) * (1 - alpha)
+        alpha = base[:, :, alpha_channel]
+        rgb = base[:, :, color] * alpha + np.array(OVERLAY_BACKGROUND) * (1 - alpha)
     else:
         rows, columns = photo_to_canvas(photo.shape[:2], document)
         sampled = base[np.ix_(rows, columns)]
-        alpha = sampled[:, :, 3:4] * OVERLAY_RENDER_OPACITY
-        rgb = sampled[:, :, :3] * alpha + photo[:, :, :3] * (1 - alpha)
+        alpha = sampled[:, :, alpha_channel] * OVERLAY_RENDER_OPACITY
+        rgb = sampled[:, :, color] * alpha + photo[:, :, color] * (1 - alpha)
         width, height = canvas_size(document)
         pixels_per_mm = document["pixelsPerMillimeter"] * scale
         to_photo_x = photo.shape[1] / layout.BODY_WIDTH / pixels_per_mm
@@ -353,10 +407,10 @@ def draw_overlay(base, document, photo, path):
         polygons = [
             [
                 (
-                    (x - width * scale / 2) * to_photo_x + photo.shape[1] / 2,
-                    (y - height * scale / 2) * to_photo_y + photo.shape[0] / 2,
+                    (point_x - width * scale / 2) * to_photo_x + photo.shape[1] / 2,
+                    (point_y - height * scale / 2) * to_photo_y + photo.shape[0] / 2,
                 )
-                for x, y in polygon
+                for point_x, point_y in polygon
             ]
             for polygon in polygons
         ]
@@ -367,8 +421,8 @@ def draw_overlay(base, document, photo, path):
 def main():
     """Run every check, print the report and write the overlay."""
     renders, overlay, photo_path = arguments()
-    document = json.loads((renders / "buttons.json").read_text())
-    base = images.load_rgba(renders / images.scaled_name("base", CHECK_SCALE))
+    document = json.loads((renders / pipeline.BUTTONS_FILE).read_text())
+    base = images.load_rgba(renders / images.scaled_name(pipeline.BASE_IMAGE, CHECK_SCALE))
     failures = []
 
     problems = check_images(renders, document)
@@ -380,7 +434,7 @@ def main():
     if size > RENDERS_BUDGET:
         failures.append("renders size")
 
-    width, length = measure_body(base[:, :, 3], document)
+    width, length = measure_body(base[:, :, ALPHA_CHANNEL], document)
     print(
         f"body: {width:.2f} x {length:.2f} mm, official {layout.BODY_WIDTH} x {layout.BODY_LENGTH} mm, "
         f"deviation {width / layout.BODY_WIDTH - 1:+.2%} / {length / layout.BODY_LENGTH - 1:+.2%}"
@@ -408,9 +462,9 @@ def main():
         )
         if coverage < REQUIRED_COVERAGE:
             failures.append(f"coverage of {button['id']}")
-    overlap = int(np.count_nonzero(sum(mask.astype(int) for *_rest, mask in results) > 1))
+    overlap = int(np.count_nonzero(sum(result.mask.astype(int) for result in results) > 1))
     print(
-        f"outlines: {len(results)}, lowest coverage {min(result[1] for result in results):.4f}, "
+        f"outlines: {len(results)}, lowest coverage {min(result.coverage for result in results):.4f}, "
         f"pixels inside two outlines {overlap}"
     )
     if overlap:
