@@ -1,6 +1,6 @@
 # Harmony Touch USB protocol
 
-This document describes how a desktop computer talks to a Logitech Harmony Touch over USB. The frames, the handshake, reading files and writing the `getprovisioninfo` request were tested on a Touch with firmware 4.15.330. The reverse sync was run on that Touch twice, and what it showed is described below. The rest of the sync flow is read from the scripts of Logitech's Harmony Desktop app.
+This document describes how a desktop computer talks to a Logitech Harmony Touch over USB. The frames, the handshake, reading files and writing the `getprovisioninfo` request were tested on a Touch with firmware 4.15.330. The reverse sync was run on that Touch twice, and what it showed is described below. The rest of the sync flow is read from the scripts of Logitech's Harmony Desktop app. How the configuration is read from the remote, and the format of its files, come from the log and the backup of Freebeam, another app that read the same Touch. McHarmony has not sent those requests itself.
 
 The protocol family is the one the open source project [concordance](https://github.com/jaymzh/concordance) calls "MH". The Touch speaks it with additions that Logitech's own desktop app uses for its cloud sync.
 
@@ -8,7 +8,7 @@ The protocol family is the one the open source project [concordance](https://git
 
 The Touch shows up as a USB HID device with vendor id `0x046D` and product id `0xC12B`. Its only interface sits on the vendor usage page `0xFF00`. Input and output reports are 64 bytes long and carry no report id. On macOS an app opens the device without a driver and without administrator rights.
 
-Inside, the remote runs an ARM Linux with a Lua user interface. Its configuration lives in JSON files, but those files cannot be read over USB directly. The remote identifies itself as skin 99 and architecture 17 in its system info.
+Inside, the remote runs an ARM Linux with a Lua user interface. Its configuration lives in JSON files. A file read over USB does not reach them, but a request on the hlapi channel does, as "Reading the configuration" below describes. The remote identifies itself as skin 99 and architecture 17 in its system info.
 
 ## Frames
 
@@ -84,7 +84,9 @@ This is how the Touch read `/sys/sysinfo`, a file of 234 bytes, with the handle 
 < FF 07 85 01 01 01
 ```
 
-The Touch counts its handles up with every open, so the next open in the same connection gets the handle 2. A burst for a file longer than 50 data packets has not been tried on the Touch. McHarmony handles it as libconcord does.
+The Touch counts its handles up with every open, so the next open in the same connection gets the handle 2.
+
+A file longer than 50 data packets also comes in one burst. In Freebeam's log, described under "Reading the configuration", the host announced 51 packets, and the Touch answered with the count of the whole file: `01 81` for 7913 bytes, one plus 128 data packets, and `02 06 52` for 100249 bytes, one plus 1617 data packets. A count above 255 is a two-byte number. McHarmony has not read such a file yet, and announces its bursts as libconcord does.
 
 `/sys/sysinfo` holds the model, the skin and the firmware version.
 
@@ -182,6 +184,8 @@ Response,{"result":null,"errorCode":200}
 Response,{"errorMessage":"OK","mime":"vnd.logitech.proxy\/vnd.logitech.response?write","result":null,"errorCode":"200"}
 ```
 
+After each of the two reverse syncs run on 2026-12-07, the Touch answered the handshake and `/sys/sysinfo` as before.
+
 In the scripts, a request carries `uri`, `verb` and, for a `put`, its resource as URL-encoded JSON with `+` for spaces. A request for a resource has not been seen on the Touch yet.
 
 The answers to one poll are written back together, in the order of the requests, as JSON URL-encoded the way JavaScript's `encodeURIComponent` does it. The scripts build each answer this way. The values below are invented.
@@ -212,11 +216,584 @@ The file gets one JSON line per exchange, with the request the host wrote and th
 
 The capture stops when the remote sends `proxy://Finished` or `proxy://Abort`, after `MAX_EMPTY_POLLS` polls in a row without requests, after `MAX_ROUNDS` polls with requests, at the first error, or when a poll's `result` has a form other than the JSON text above. The limits are constants in `crates/mcharmony-protocol/src/proxy.rs`. Ctrl-C ends the process at once, and the file then holds every exchange up to that moment.
 
+## Reading the configuration
+
+[Freebeam](https://github.com/freebeamremote/freebeam), a closed source desktop app for Harmony remotes, reads the whole configuration from the Touch over USB. It logs every frame it sends, and it keeps what it read as a backup ZIP file. This section describes what its log and its backup show for two reads of a Touch with firmware 4.15.330 on 2026-12-06. Freebeam's program itself was not examined. McHarmony has not sent any of these requests.
+
+The log has two limits. It shows at most 46 bytes of a data packet's payload, so longer requests are cut off. It names the size of each answer, but not its content.
+
+### What Freebeam sends
+
+Each read runs these steps.
+
+1. The handshake, a read of `/sys/sysinfo` and the `getprovisioninfo` request.
+2. A write of `1` to `/tde/enable`.
+3. A file request for `index.json`, then one for every JSON resource that `index.json` lists, in the order it lists them.
+4. A file request for `preferences`.
+5. A write of `0` to `/tde/enable`. The log then says "developer file API disabled".
+
+The write to `/tde/enable` uses the frames below, with the handle the Touch gave. The data byte is `31`, the text `1`. The write that ends the read is the same with `30`, the text `0`.
+
+```text
+> FF 01 00 03 80 /tde/enable 00 80 W 00 04 00 00 00 01
+< FF 01 80 02 01 <handle> 04 00 00 00 01
+> FF 03 01 02 01 <handle> 02 00 02
+> 02 01 31
+< FF 03 82 01 01 <handle>
+> FF 07 03 01 01 <handle>
+< FF 07 83 01 01 <handle>
+```
+
+Freebeam starts the sequence numbers at 0 for every open of `/tde/enable` and `/sys/hlapi`, and the Touch accepts that. Its open declares three parameters, and its write burst counts with a two-byte number. The `getprovisioninfo` write shown under "Writing a file" declares two parameters and counts with one byte.
+
+### The file request
+
+A file request is an hlapi request. Its text starts with `vnd.logitech.connect/vnd.logitech.jsonfiletran`, and its second data packet holds the rest. For a resource, that packet is `sources&file=<name>`, such as `sources&file=index.json`. For `preferences`, it is `aworks/provision&file=preferences`. In every request, the log shows 46 of the first packet's 62 bytes, so 16 bytes of the text are missing, and the complete request text is not known. In a request for a resource, 75 bytes precede the file name.
+
+Freebeam writes the request as a burst counted with a two-byte number, one plus the data packets plus one. A data packet with the length 0 ends the burst and takes the next sequence number, such as `04 00`. The desktop app ends such a burst with `7E` instead. This is the write of the request for `index.json`, 85 bytes long, with the data packets cut as in the log.
+
+```text
+> FF 01 00 03 80 /sys/hlapi 00 80 W 00 04 00 00 00 55
+< FF 01 80 02 01 <handle> 04 <size of the previous answer>
+> FF 03 01 02 01 <handle> 02 00 04
+> 02 3E vnd.logitech.connect/vnd.logitech.jsonfiletran...
+> 03 17 sources&file=index.json
+> 04 00
+< FF 03 84 01 01 <handle>
+> FF 07 05 01 01 <handle>
+< FF 07 85 01 01 <handle>
+```
+
+The answer to an open of `/sys/hlapi` for writing names the size of the answer that was read last. The answer is then read from `/sys/hlapi` in one burst, as "Reading a file" describes.
+
+These are the requests of one read and the sizes of their answers, in the order Freebeam sent them. Both reads brought the same sizes.
+
+| File | Answer in bytes |
+|------|-----------------|
+| `index.json` | 7913 |
+| `MapList.json` | 100249 |
+| `Context.json` | 1103 |
+| `ProtocolList.json` | 7148 |
+| `CD_<device id>.json` | 3807 |
+| `DeviceList.json` | 63395 |
+| `Settings.json` | 1765 |
+| `ContentUser.json` | 2179 |
+| `ActivityList.json` | 3388 |
+| `CS_<lineup id>.json` | 140381 |
+| `preferences` | 451 |
+
+The backup holds each file as its own ZIP member, and every answer is longer than its file. Escaping every quote and backslash of the file as in a JSON string leaves each answer between 45 and 184 bytes longer than the result. That fits an answer of the form `Response,{...}` that carries the file as a JSON text in `result`, as a poll answer does, but the answer itself was not seen.
+
+### `/tde/enable`
+
+What is measured, from Freebeam's log: the Touch takes `1` and `0` with the frames above and answers every one of them. While the value is `1`, the file requests are answered. After both reads, the Touch answered the handshake, `/sys/sysinfo`, `getprovisioninfo` and a reverse sync on the next connection, and on 2026-12-07 McHarmony read it as before.
+
+What the sources say:
+
+- Logitech's desktop app lists a template named `toggledebugmode` for skin 99, the Touch. The template calls the path `/tde/enable` the file that enables debug mode. It opens the path for reading, reads its value, and then opens it for writing and writes one byte that a class named `ToggleDebugAction` works out from the value it read. The excerpts of the app's script never name the template, so nothing shows the app using it during a sync.
+- HarmonyNG, replacement firmware for Harmony remotes, writes `1` or `0` to `/tde/enable` in a function whose description says it sets the file `/etc/tdeenable` on the device. Its rooting guide puts a payload on the remote, "arms" `/tde/enable` and reboots. Its factory reset removes "the boot trigger `/etc/tdeenable`" together with the SSH files. For a Harmony Ultimate with firmware 4.15.330, it says that `/etc` lies on a writable flash layer that only the hardware factory reset (Menu and Off held for about 20 seconds) wipes, and that `/etc/tdeenable` is gone afterwards.
+- Freebeam calls the switch the "developer file API". Its backup records that the switch was turned off at the end. Its website does not mention the switch.
+
+What follows from that, without being measured on a Touch:
+
+- `1` sets a flag that the firmware keeps as `/etc/tdeenable` on flash. A `1` that is not taken back would therefore survive a reboot.
+- At boot, the flag starts whatever HarmonyNG's rooting staged before. What the firmware does at boot with the flag set and nothing staged is not known.
+- Writing `0` takes the flag back, as Freebeam does after every read and as HarmonyNG's function offers. Whether `0` deletes `/etc/tdeenable` or keeps it with another value is not known. The hardware factory reset also removes it.
+- The current value can probably be read, since Logitech's template reads it. This has not been tried.
+
+What is not known: whether the file requests are answered while the value is `0`, since Freebeam always writes `1` first; what else the flag changes on the remote; and what the firmware does when a host fails between the two writes, apart from the flag staying set.
+
+### The configuration files
+
+The formats below come from the members of Freebeam's backup, which hold the files as the Touch sent them. Freebeam's own JSON copies of the same files differ in formatting and are not used here. The names are checked against the desktop app's script where it uses them: `ActivityList`, `DeviceList` and `MapList` are its "hub resource names", and it reads `DevicesWithFeatures`, `ButtonMapSurfaceId`, `HardRemoteButton` and `dialPositions` under the same names. All example values below are invented.
+
+These rules hold in every file.
+
+- A file is one line of JSON. Most files write `/` as `\/`, as the Touch does in its hlapi answers. Some station names hold characters beyond ASCII, written as UTF-8.
+- The order of keys is not fixed. The entries of `index.json` hold the same two keys in either order.
+- An id is a number under a key that ends in `-`, such as `Id-` or `DeviceId-`. Where an object has no such id, the key appears without the `-` and holds `null`, as with `FunctionId` and `ButtonMapId`.
+- A date has the form `/Date(<milliseconds since 1970>+0000)/`.
+- `__type` names the kind of an object in a list that mixes kinds. The desktop app's script writes the same names with a suffix such as `:#Logitech.Harmony.Services.DataContract.UserButtonMapping`, and the files on the remote carry the short form.
+- The ids of channel lineups and stations are 24 hexadecimal digits.
+
+#### `index.json`
+
+`index.json` lists the resources of the configuration. Each key is a resource name, and each value is a JSON text that has to be parsed a second time. It holds the resource's `etag` and its `type`, either `application/json` or `image/png`. Its JSON resources are the other files of this section except `preferences`, each with `.json` added to the name. The images are station logos, named by the station id, and pictures named by the account id and a guid, such as the pictures of the activities. Those pictures also appear with the suffix `_small`. Freebeam does not read the images. The groups of an etag are not always of full length.
+
+```json
+{"ActivityList":"{\"etag\":\"1a2b3c4d-0000-1111-2222-333344445555\",\"type\":\"application\\\/json\"}","0123456789abcdef01234567":"{\"type\":\"image\\\/png\",\"etag\":\"5e6f7a8-1b2c-3d4e-5f6-7a8b9c0d1e2f\"}"}
+```
+
+#### `ActivityList.json`
+
+The activities. `Roles` names the device behind each part of an activity: `DisplayActivityRole`, `VolumeActivityRole`, `ChannelChangingActivityRole`, `PassThroughActivityRole` and `ControlsAppleTVActivityRole` were seen. `PowerOnOrder` and `PowerOffOrder` give the order in which the devices are switched. `SelectedInput` is the input the device is set to, or `null`. The meaning of `Type`, `ActivityGroup` and `State` is not known. `StartScreen` held `Favorites` and `Commands`.
+
+```json
+{
+  "Activities": [
+    {
+      "Id-": 1000001,
+      "AccountId-": 1234567,
+      "Name": "Watch TV",
+      "ActivityDisplayName": null,
+      "Type": 1,
+      "ActivityGroup": 1,
+      "ActivityOrder": 0,
+      "IsDefault": false,
+      "IsMultiZone": false,
+      "IsTuningDefault": true,
+      "State": 0,
+      "StartScreen": "Favorites",
+      "SuggestedDisplay": "WatchTV",
+      "BaseImageUri": "https://images.example.com/",
+      "ImageKey": "Activity/1234567_00000000-0000-0000-0000-000000000001.png",
+      "Icon": null,
+      "DateCreated": "/Date(1400000000000+0000)/",
+      "DateModified": "/Date(1700000000000+0000)/",
+      "DefaultChannel": null,
+      "DefaultStation": null,
+      "DefaultStationName": null,
+      "Alternatives": null,
+      "Zones": null,
+      "EnterActions": [],
+      "LeaveActions": [],
+      "Roles": [
+        {
+          "__type": "DisplayActivityRole",
+          "Id-": 2000001,
+          "DeviceId-": 3000001,
+          "SelectedInput": {"Id-": 4000001, "Name": "HDMI 1", "ChannelNumber": null},
+          "PowerOnOrder": 1,
+          "PowerOffOrder": 1,
+          "NextDevicePowerOnDelay": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+#### `DeviceList.json`
+
+The devices, each with its settings, its features and its commands.
+
+- `Device` holds the name, manufacturer, model, type, the delays between keys and between devices in milliseconds, the repeat counts, and `DeviceCapabilitiesWithPriority`.
+- `DeviceFeatures` holds one object per feature. `InputFeature` lists the inputs and the IR commands that select each one. `PowerFeature` lists the IR commands for power on, power off and power toggle, with `IRPressAction` for a key press and `IRDelayAction` for a pause. `ChannelTuningFeature` holds how channel numbers are entered.
+- `Commands` lists every command of the device. `Name` is what the remote shows, `ProtocolId` points into `ProtocolList.json`, and `KeyCode` holds the IR code.
+
+`KeyCode` has the form `G:<protocol name>:(<start>)(<repeat>)(<finish>):<number>`. Each group in brackets holds hexadecimal codes or the word `Repeat`, joined by `_`, or nothing. The groups appear to match the `Start`, `Repeat` and `Finish` parts of the protocol's `KeyCode` in `ProtocolList.json`. The meaning of the last number is not known. Every command seen had `TransportType` 1, and every device `Transport` 1.
+
+```json
+{
+  "DevicesWithFeatures": [
+    {
+      "Device": {
+        "Id-": 3000001,
+        "Name": "Example TV",
+        "FriendlyName": null,
+        "Manufacturer": "Example",
+        "Model": "TV-100",
+        "ParentDevice-": 500001,
+        "ParentDeviceId": null,
+        "ParentDeviceManufacturer": "Example",
+        "ParentDeviceModel": "TV-100",
+        "DeviceType": 1,
+        "DeviceTypeDisplayName": "Television",
+        "DeviceOrder": 0,
+        "DeviceClassification": 0,
+        "DeviceSearchType": 1,
+        "DeviceAddedDate": "/Date(1400000000000+0000)/",
+        "DeviceProfileUri": "svcs.example.com/res/device/3000001-example",
+        "ContentProfileKey": 3000001,
+        "GlobalDeviceVersionId-": 600001,
+        "GlobalLanguageVersionId-": 700001,
+        "Icon": 1,
+        "SuggestedDisplay": "DEFAULT",
+        "State": 1,
+        "SetupState": 1,
+        "Transport": 1,
+        "ControlPort": 0,
+        "DongleIndex": 0,
+        "DongleRFID": 0,
+        "Characterization": -1,
+        "CopiedDeviceSource": -1,
+        "PrivateAddType": 0,
+        "InterKeyDelay": 500,
+        "DefaultInterKeyDelay": 500,
+        "HoldInterKeyDelay": 100,
+        "InterDeviceDelay": 1000,
+        "DefaultInterDeviceDelay": 1000,
+        "HoldInterDeviceDelay": 0,
+        "PressMinRepeats": 3,
+        "DefaultPressMinRepeats": 3,
+        "HoldMinRepeats": 0,
+        "IsMultiCode": false,
+        "IsInterKeyDelayOptimized": false,
+        "IsKeyboardAssociated": false,
+        "IsScartCableSupported": false,
+        "DeviceCapabilitiesWithPriority": [
+          {"DeviceCapability": 1, "Priority": 100, "HasCapability": false, "Capability": null}
+        ],
+        "ActivityIds": null,
+        "AppLaunchConfigs": [],
+        "AutoDetectedDevice": null,
+        "BTAddress": null,
+        "DecodedEdid": null,
+        "EncodedEdid": null,
+        "GroupName": null,
+        "PictureId": null,
+        "RegionalCharset": null,
+        "RegisterSection": null,
+        "RenewSection": null,
+        "Tokens": null
+      },
+      "DeviceFeatures": [
+        {
+          "__type": "InputFeature",
+          "Id": 0,
+          "DeviceId-": 3000001,
+          "GlobalDeviceVersionId-": 600001,
+          "State": 1,
+          "InputType": 1,
+          "InputDelay": 1000,
+          "DefaultInputDelay": 1000,
+          "CanSkipInputs": 0,
+          "HasAdditionalActions": false,
+          "IsActiveInput": null,
+          "DateModified": null,
+          "StartActions": [],
+          "NextActions": [],
+          "PreviousActions": [],
+          "FinishActions": [],
+          "Inputs": [
+            {
+              "Id": 0,
+              "InputName": "HDMI 1",
+              "InputOrder": 1,
+              "IsActiveInput": true,
+              "IsOnline": false,
+              "IsAutoSwitch": null,
+              "HasAdditionalActions": false,
+              "ActionId": 0,
+              "ActionName": null,
+              "ActionSetTypeId": 1,
+              "DevActionType": 0,
+              "PressDuration": 0,
+              "Attributes": null,
+              "PortTypes": [],
+              "StateName": null,
+              "StateValue": null,
+              "Actions": [
+                {"__type": "IRPressAction", "ActionId": 0, "Order": 1, "IRCommandName": "InputHdmi1", "Duration": null}
+              ]
+            }
+          ]
+        },
+        {
+          "__type": "PowerFeature",
+          "Id": 1,
+          "DeviceId-": 3000001,
+          "GlobalDeviceVersionId-": 600001,
+          "State": 1,
+          "PowerTypeId": 1,
+          "PowerOnDelay": 5000,
+          "DefaultPowerOnDelay": 5000,
+          "ConnectedAppPowerOnDelay": 0,
+          "IsPowerAlwaysOn": false,
+          "IsPoweredOnBetweenActivities": false,
+          "HasAdditionalActions": false,
+          "DateModified": null,
+          "PowerOnSetType": 0,
+          "PowerOnActionId": 0,
+          "PowerOnActions": [
+            {"__type": "IRPressAction", "ActionId": 0, "Order": 1, "IRCommandName": "PowerOn", "Duration": null}
+          ],
+          "PowerOffSetType": 0,
+          "PowerOffActionId": 0,
+          "PowerOffActions": [
+            {"__type": "IRPressAction", "ActionId": 0, "Order": 1, "IRCommandName": "PowerOff", "Duration": 2000},
+            {"__type": "IRDelayAction", "ActionId": 0, "Order": 2, "Delay": 500}
+          ],
+          "PowerToggleActionId": 0,
+          "PowerToggleActions": [],
+          "PowerOnResetActions": [],
+          "PowerOnResetInputName": null
+        },
+        {
+          "__type": "ChannelTuningFeature",
+          "DeviceId-": 3000001,
+          "GlobalDeviceVersionId-": 600001,
+          "State": 1,
+          "FixedDigits": 3,
+          "DateModified": null,
+          "StartActions": null,
+          "FinishActions": [],
+          "GreaterTenActions": null,
+          "GreaterHundredActions": null
+        }
+      ],
+      "Commands": [
+        {
+          "Id-": 800001,
+          "Name": "PowerOn",
+          "CommandTypeId": "PowerOn",
+          "FunctionId-": 10,
+          "FunctionGroupId": 1,
+          "ProtocolId": 1,
+          "KeyCode": "G:Example 32 Bit:()(0x12345678)():3",
+          "TransportType": 1,
+          "IsLearned": false,
+          "DateTaught": null,
+          "Parameters": null,
+          "Raw": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+#### `MapList.json`
+
+What every key and every touch screen button does. `ButtonMaps` holds one map per activity, `ActivityButtonMap` with `ActivityId-`, and one per device, `DeviceButtonMap` with `DeviceId-`. A map lists its `Buttons`.
+
+- `HardRemoteButton` is a physical key, named in `ButtonKey`, such as `VolumeUp`, `DirectionUp`, `Select`, `Red` or `Guide`.
+- `SoftRemoteButton` is a button on the touch screen. `TextOnRemote` is its label, and `MenuItem` places it at `IndexInMenu` in the menu named `Activity.<activity id>` or `Device.<device id>`.
+- `GestureRemoteButton` is a gesture on the touch screen, named in `ButtonKey`: `SwipeUp`, `SwipeDown`, `SwipeLeft`, `SwipeRight` and `Tap` were seen.
+
+`ButtonAction` says what a press does, and `ButtonLongPressAction` and `ButtonDoublePressAction` say what a long and a double press do, or hold `null`. A `ButtonCommandAction` sends the command `CommandName` of the device `DeviceId-`. A `ButtonClientAction` runs a function of the remote itself named in `ActionName`, such as `Numpad`, and was seen on touch screen buttons only. `ButtonMapIdentifier` had the form `16417Activity<activity id>` or `16417Device<device id>`, and the meaning of `16417` is not known. `EventType` was 0 or 1 in a `ButtonAction`, 2 in every long press and 3 in every double press. The meaning of `ButtonState` and `FunctionGroupType` is not known. `FunctionMaps` was `null`.
+
+```json
+{
+  "ButtonMaps": [
+    {
+      "__type": "ActivityButtonMap",
+      "ActivityId-": 1000001,
+      "ButtonMapId-": 9000001,
+      "ButtonMapIdentifier": "16417Activity1000001",
+      "ButtonMapSurfaceId-": 9100001,
+      "SurfaceId-": 9100001,
+      "RemoteId-": 9200001,
+      "DateModified": null,
+      "Sequences": [],
+      "Buttons": [
+        {
+          "__type": "HardRemoteButton",
+          "ButtonId": 0,
+          "ButtonKey": "VolumeUp",
+          "ButtonState": 0,
+          "FunctionGroupType": 0,
+          "ButtonAction": {"__type": "ButtonCommandAction", "Id": 0, "Order": 0, "EventType": 1, "DeviceId-": 3000001, "CommandName": "VolumeUp", "FunctionId-": 20},
+          "ButtonLongPressAction": null,
+          "ButtonDoublePressAction": null
+        },
+        {
+          "__type": "SoftRemoteButton",
+          "ButtonId": 1000000001,
+          "TextOnRemote": "Guide",
+          "MenuItem": {"MenuName": "Activity.1000001", "IndexInMenu": 0},
+          "ImageId-": 0,
+          "ButtonImageKey": null,
+          "ButtonImagePath": null,
+          "ButtonState": 1,
+          "FunctionGroupType": 0,
+          "ButtonAction": {"__type": "ButtonCommandAction", "Id": 0, "Order": 0, "EventType": 0, "DeviceId-": 3000001, "CommandName": "Guide", "FunctionId-": 30},
+          "ButtonLongPressAction": null,
+          "ButtonDoublePressAction": null
+        },
+        {
+          "__type": "GestureRemoteButton",
+          "ButtonId": 1000000002,
+          "ButtonKey": "SwipeUp",
+          "ButtonImageKey": null,
+          "ButtonState": 1,
+          "FunctionGroupType": 0,
+          "ButtonAction": {"__type": "ButtonCommandAction", "Id": 0, "Order": 0, "EventType": 1, "DeviceId-": 3000001, "CommandName": "VolumeUp", "FunctionId-": 20},
+          "ButtonLongPressAction": null,
+          "ButtonDoublePressAction": null
+        }
+      ]
+    }
+  ],
+  "FunctionMaps": null
+}
+```
+
+#### `ProtocolList.json`
+
+The IR protocols the commands use. A protocol has its `CarrierFrequency` in hertz and one or more `IRSegments`. A segment has a `Header`, a `Payload` and a `Trailer`. Header and trailer are lists of atoms, each a `Value`, which appears to be a duration in microseconds, with `Type` 1 for a pulse and 0 for a pause. The payload sends `NumberOfBits` bits, each encoded by the atoms of its `BitType` in `Encodings`. `CodeSegments` holds fixed sequences such as a repeat frame. `KeyCode` names the segments sent at the start of a key press, while it is held, and at its end.
+
+```json
+{
+  "Protocols": [
+    {
+      "__type": "IrProtocol",
+      "Id-": 1,
+      "Name": "Example 32 Bit",
+      "CarrierFrequency": 38000,
+      "IsPublic": true,
+      "IsPadded": true,
+      "IsFullSequence": true,
+      "SendingType": 0,
+      "HoldDelay": null,
+      "PressMinimumRepeats": 1,
+      "HoldMinimumRepeats": null,
+      "NumberOfLinkedLanguage": 0,
+      "Rating": null,
+      "Status": null,
+      "ControlSection": null,
+      "Attributes": [],
+      "Flags": [],
+      "RelatedProtocols": [],
+      "IRSegments": [
+        {
+          "Name": "Example 32 Bit",
+          "TotalLength": 108000,
+          "Header": [{"Value": 9000, "Type": 1, "MinValue": null, "MaxValue": null}, {"Value": 4500, "Type": 0, "MinValue": null, "MaxValue": null}],
+          "Payload": {
+            "NumberOfBits": 32,
+            "EncodingType": 0,
+            "ToggleBit": null,
+            "Encodings": [
+              {"BitType": 0, "Atoms": [{"Value": 560, "Type": 1, "MinValue": null, "MaxValue": null}, {"Value": 560, "Type": 0, "MinValue": null, "MaxValue": null}]},
+              {"BitType": 1, "Atoms": [{"Value": 560, "Type": 1, "MinValue": null, "MaxValue": null}, {"Value": 1690, "Type": 0, "MinValue": null, "MaxValue": null}]}
+            ]
+          },
+          "Trailer": [{"Value": 560, "Type": 1, "MinValue": null, "MaxValue": null}]
+        }
+      ],
+      "CodeSegments": [
+        {
+          "Name": "Example 32 Bit KeyCodeRepeat",
+          "TotalLength": 0,
+          "Header": [{"Value": 9000, "Type": 1, "MinValue": null, "MaxValue": null}, {"Value": 2250, "Type": 0, "MinValue": null, "MaxValue": null}],
+          "Payload": null,
+          "Trailer": [{"Value": 560, "Type": 1, "MinValue": null, "MaxValue": null}, {"Value": 96000, "Type": 0, "MinValue": null, "MaxValue": null}],
+          "Atoms": [{"Value": 9000, "Type": 1, "MinValue": null, "MaxValue": null}, {"Value": 2250, "Type": 0, "MinValue": null, "MaxValue": null}]
+        }
+      ],
+      "KeyCode": {
+        "Start": [{"SegmentType": 1, "SegmentName": "Example 32 Bit"}],
+        "Repeat": [{"SegmentType": 0, "SegmentName": "Example 32 Bit KeyCodeRepeat"}],
+        "Finish": null
+      }
+    }
+  ]
+}
+```
+
+#### `Settings.json`
+
+The remote's own settings. Each entry has a `SettingId`, a `Name`, its `Values` as a list of texts, a `DefaultValue` and the allowed number of values. These names were seen, with their ids: `UserImages` 1, `BackgroundImage` 2, `TwelveHourClock` 3, `ScreenBrightness` 4, `ScreenTimeout` 5, `IsWiFiEnabled` 6, `ScreenLockFlag` 11, `EditLock` 12, `KeyBrightness` 13, `AccelFlag` 16 and `TimeZoneFlag` 17.
+
+```json
+{
+  "RemoteName": "Harmony Touch",
+  "UserImageBucketUri": "https://images.example.com/UserImages/100/",
+  "DefaultImageBucketUri": "https://images.example.com/DefaultImages/100/",
+  "Settings": [
+    {"SettingId": 13, "Name": "KeyBrightness", "Values": ["35"], "DefaultValue": "35", "MinCount": 0, "MaxCount": 1}
+  ]
+}
+```
+
+#### `Context.json`
+
+The account and the place the remote belongs to. It holds personal data: the account's email address, its account and household ids and URIs, the country, the language, the time zone and the coordinates of the household. None of it belongs in a log, a test fixture or an issue.
+
+```json
+{
+  "AccountId-": 1234567,
+  "HouseholdId-": 7654321,
+  "AccountUri": "svcs.example.com/res/account/1234567-example",
+  "GlobalRemoteUri": "svcs.example.com/res/globalremote/7777777-example",
+  "HouseholdUserProfileUri": "svcs.example.com/res//household/7654321-example/user/default",
+  "HouseholdDeviceProfileUri": null,
+  "Email": "owner@example.com",
+  "Name": "",
+  "CountryCode": "US",
+  "Language": "en-US",
+  "KeyboardLocale": null,
+  "Locale": {"Location": {"Latitude": 0.0, "Longitude": 0.0}, "TimeZone": "america/new_york", "UserTimeZone": null},
+  "Mode": 0,
+  "DataConsent": false,
+  "LatestSLAAccepted": false,
+  "LatestSLAAcceptedDate": null,
+  "SetupSession": {"Type": 0, "Client": null, "SetupType": null, "IsStale": true},
+  "ConfigVersion": null,
+  "CustomerId": null,
+  "InstallerId": null,
+  "RemoteJid": null
+}
+```
+
+#### `CS_<lineup id>.json`
+
+A channel lineup, the list of channels a TV service offers. The file name carries the lineup's id. Each channel has a `number`, which is a text, and a `station` with its id, short and full name and `attributes` such as `HD` or `SD`. A few channels carry `popular` and `popularRank`.
+
+```json
+{
+  "id": "0123456789abcdef01234567",
+  "lineupId": "100000-S",
+  "msoId": "200000",
+  "name": "Example Satellite",
+  "operatorName": "Example Operator",
+  "location": "Example Country",
+  "serviceType": "SATELLITE",
+  "channels": [
+    {"number": "101", "popular": true, "popularRank": 1, "station": {"id": "89abcdef0123456789abcdef", "shortName": "EX1", "fullName": "Example One", "attributes": ["HD"]}}
+  ]
+}
+```
+
+#### `CD_<device id>.json`
+
+The favorite channels of one device. The file name carries the device's id. `services` maps a lineup id to its `dialPositions`, each a channel `number` as text, a `station` id, and `added`.
+
+```json
+{
+  "id": "fedcba9876543210fedcba98",
+  "device_profile_uri": "svcs.example.com/res/device/3000001-example",
+  "services": {
+    "0123456789abcdef01234567": {
+      "dialPositions": [{"number": "1", "station": "89abcdef0123456789abcdef", "added": false}]
+    }
+  }
+}
+```
+
+#### `ContentUser.json`
+
+The household's content profile. `preferences` maps a device id to a lineup id to the list of favorite `stations`. `location` holds the locale, the country and a postal code, which is personal data.
+
+```json
+{
+  "id": "0011223344556677889900aa",
+  "user_profile_uri": "svcs.example.com/res//household/7654321-example/user/default",
+  "location": {"locale": "en-US", "postalCode": "00000", "country": "US"},
+  "preferences": {
+    "3000001": {"0123456789abcdef01234567": {"stations": [{"id": "89abcdef0123456789abcdef"}]}}
+  }
+}
+```
+
+#### `preferences`
+
+The account the remote is bound to, with the same fields as the `getprovisioninfo` answer plus `configStale` and an `authToken` for Logitech's services. The token is a credential. The configuration itself lies in the other files.
+
+```json
+{"email":"owner@example.com","accountId":"1234567","remoteId":9200001,"discoveryServerUri":"https:\/\/svcs.example.com\/Discovery\/Discovery.svc","configStale":false,"authToken":"<token>","mode":0,"susChannel":"production","language":"en-US"}
+```
+
 ## Open
 
-The JSON format of the resources behind `content://`, `harmony://`, `/CommandList` and `/Context` is not known yet. They are the configuration itself: devices, activities, commands and button assignments.
+The complete text of the file request is not known, because Freebeam's log cuts off 16 of its bytes. Neither is the form of its answer, which the log names only by size.
 
-The reverse syncs run so far did not reveal them. Two reverse syncs ran on the Touch with firmware 4.15.330 on 2026-12-07. In the first, each of 20 polls held `proxy://Finished` only, and the run wrote no answer back. In the second, the first poll held `proxy://Finished` only, the answer to it was written, and the sync ended after four hlapi exchanges. Neither run brought a request for a resource. After each run the Touch answered the handshake and `/sys/sysinfo` as before, and after the first its owner saw at the device that it shows its activities and works as before. Whether a reverse sync sends resources after changes made on the remote itself was not tried. The next sources for the formats are a full sync of Logitech's desktop app recorded on the USB line, or the configuration files in a backup of the remote.
+For `/tde/enable`, it is not known whether the file requests are answered while the value is `0`, what else the flag changes on the remote, whether `0` deletes `/etc/tdeenable`, what the firmware does at boot while the flag is set, and whether the path can be read.
+
+In the configuration files, the meaning of these fields is not known: `Type`, `ActivityGroup` and `State` of an activity, `ButtonState` and `FunctionGroupType` of a button, the number at the end of a `KeyCode`, the values of `DeviceCapability`, and the `16417` in a `ButtonMapIdentifier`.
+
+The resources behind `content://`, `harmony://`, `/CommandList` and `/Context` that the remote asks for during a full sync have not been seen, so it is not known whether they have the format of the files. The reverse syncs did not bring them: two ran on the Touch with firmware 4.15.330 on 2026-12-07, and neither brought a request for a resource. Whether a reverse sync sends resources after changes made on the remote itself was not tried.
 
 It is not known how the firmware takes a `get` answered without a resource.
 
