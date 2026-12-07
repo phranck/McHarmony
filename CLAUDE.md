@@ -6,7 +6,7 @@ McHarmony programs a Logitech Harmony Touch from a desktop app on macOS and Linu
 
 | Path | What it holds |
 |------|---------------|
-| `crates/mcharmony-protocol` | The library crate: the MH frame codec, the USB HID transport, the handshake, file reads and `/sys/sysinfo`. It has no user interface. |
+| `crates/mcharmony-protocol` | The library crate: the MH frame codec, the USB HID transport, the handshake, file reads, `/sys/sysinfo`, the hlapi channel and the proxy loop of a sync. It has no user interface. Its binary `mcharmony-capture` stores a reverse sync in a file outside the repository. |
 | `crates/mcharmony` | The app binary: the iced window, the picture of the connected remote, the watcher that follows plugging and unplugging, and the English and German texts. |
 | `model/touch` | The 3D model of the Harmony Touch, the scripts that render it, and the renders the window shows. Its `README.md` describes the pipeline. |
 | `docs/protocol/HARMONY-TOUCH-PROTOCOL.md` | The USB protocol as far as it is known. It is the reference for every frame the code sends. |
@@ -37,7 +37,7 @@ On Linux, `hidapi` needs the udev headers to build, which Debian and Ubuntu ship
 A Harmony Touch is somebody's daily remote, so the code and every test run on hardware follow these rules.
 
 - Allowed without asking the owner: the handshake, file reads and read-only hlapi requests.
-- Only with the owner's OK for that run: a reverse or full sync, any configuration write, `configChanged`, a language change.
+- Only with the owner's OK for that run: a reverse or full sync, which includes every run of `mcharmony-capture`, any configuration write, `configChanged`, a language change.
 - Never: a reboot (`FF FF <sequence> 01 01 00`), a factory reset, a write to `/tde/enable`, a firmware update, binding the remote to an account.
 - A backup is saved before every write.
 - The remote's serial number and the account it is bound to (email, user name, account id, remote id) are masked in every log, test fixture, issue and commit.
