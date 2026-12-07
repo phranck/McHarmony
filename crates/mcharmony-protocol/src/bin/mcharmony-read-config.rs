@@ -1,6 +1,9 @@
 //! Reads the configuration files of a connected Harmony Touch and stores each in a directory.
 //!
-//! Usage: `mcharmony-read-config <directory>`. The directory must exist. Each file is created in
+//! Usage: `mcharmony-read-config <directory>` or `mcharmony-read-config --clear-flag`. With
+//! `--clear-flag` the tool reads no configuration and only clears the developer flag
+//! `/tde/enable` in a new session, as the read's own clear does, and prints the flag's value before
+//! and after. Otherwise the directory must exist. Each file is created in
 //! it under the name it was requested with, and an existing file is never overwritten. The files
 //! hold the owner's devices and account data, so the directory belongs outside the repository.
 //!
@@ -17,19 +20,51 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mcharmony_protocol::{ConfigurationFile, HidApi, read_configuration};
+use mcharmony_protocol::{ConfigurationFile, HidApi, read_configuration, reset_developer_flag};
 
-/// How the tool is called, shown when the directory is missing.
-const USAGE: &str = "usage: mcharmony-read-config <directory>";
+/// How the tool is called, shown when the arguments do not fit.
+const USAGE: &str = "usage: mcharmony-read-config <directory> | --clear-flag";
 
-/// Reads the configuration, stores the files and reports how it ended.
+/// The argument that makes the tool only clear the developer flag.
+const CLEAR_FLAG_ARGUMENT: &str = "--clear-flag";
+
+/// Reads the configuration and stores the files, or only clears the flag, and reports how it
+/// ended.
 fn main() -> ExitCode {
     let mut arguments = env::args_os().skip(1);
-    let (Some(directory), None) = (arguments.next(), arguments.next()) else {
+    let (Some(argument), None) = (arguments.next(), arguments.next()) else {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
-    let directory = Path::new(&directory);
+    if argument == CLEAR_FLAG_ARGUMENT {
+        return clear_flag();
+    }
+    read_into(Path::new(&argument))
+}
+
+/// Clears the developer flag in a new session and prints its value before and after.
+fn clear_flag() -> ExitCode {
+    let api = match HidApi::new() {
+        Ok(api) => api,
+        Err(error) => {
+            eprintln!("cannot open USB HID: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match reset_developer_flag(&api, |line| println!("{line}")) {
+        Ok(reset) => {
+            println!("before {:?}, after {:?}", reset.before, reset.after);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("clearing failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Reads the configuration, stores the files in `directory` and reports how it ended.
+fn read_into(directory: &Path) -> ExitCode {
     if !directory.is_dir() {
         eprintln!("{} is not a directory", directory.display());
         return ExitCode::FAILURE;

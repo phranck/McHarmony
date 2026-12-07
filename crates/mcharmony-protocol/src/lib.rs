@@ -6,7 +6,8 @@
 //! but the handshake and file reads, [`capture_reverse_sync`], which also runs a reverse sync
 //! and writes nothing to the remote but hlapi requests, and [`read_configuration`], which reads
 //! the configuration files and writes nothing but hlapi requests and the developer flag
-//! `/tde/enable`, which it sets for the read and clears afterwards. Frames, transports and
+//! `/tde/enable`, which it sets for the read and clears afterwards, and [`reset_developer_flag`],
+//! which only clears that flag. Frames, transports and
 //! sessions stay inside the crate. The `fixtures` feature adds the `fixtures` module, what the measured Touch
 //! reported, for the tests of other crates.
 
@@ -27,7 +28,9 @@ mod sysinfo;
 mod transport;
 
 pub use capture::{CaptureError, CaptureSummary, capture_reverse_sync};
-pub use configuration::{ConfigurationError, ConfigurationFile, read_configuration};
+pub use configuration::{
+    ConfigurationError, ConfigurationFile, FlagReset, read_configuration, reset_developer_flag,
+};
 pub use error::{Error, TransportError};
 pub use frame::{Command, RefusalCode};
 pub use hidapi::HidApi;

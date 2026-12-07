@@ -31,6 +31,8 @@ pub fn padded(frame: &[u8]) -> Vec<u8> {
 /// A file the fake remote has opened for reading.
 #[derive(Debug)]
 struct OpenFile {
+    /// The path the host opened.
+    path: String,
     /// The handle the remote gave the file.
     handle: u8,
     /// The file's whole content.
@@ -81,7 +83,14 @@ enum Fault {
     SkipsASequence,
     /// The remote answers an open for reading with the handle only and without the file size.
     OmitsTheSize,
+    /// The remote sends one data packet more than its answer to each read burst of
+    /// [`HLAPI_PATH`] counts, so that the host's next command meets a packet where it expects an
+    /// answer.
+    SendsSurplusHlapiPackets,
 }
+
+/// The payload of a data packet the fake remote sends beyond what it counted.
+const SURPLUS_PAYLOAD: &[u8] = b"surplus";
 
 /// A fake remote behind the [`Transport`] seam, built after the measured Touch.
 ///
@@ -194,6 +203,21 @@ impl FakeRemote {
         self
     }
 
+    /// Sends one data packet more than counted in each read burst of [`HLAPI_PATH`].
+    pub fn sending_surplus_hlapi_packets(mut self) -> Self {
+        self.fault = Fault::SendsSurplusHlapiPackets;
+        self
+    }
+
+    /// Holds `count` data packets that are waiting to be received before anything was sent, as
+    /// if an earlier exchange had left them behind.
+    pub fn with_pending_packets(mut self, count: u8) -> Self {
+        for sequence in 0..count {
+            self.queue_data_packet(sequence, SURPLUS_PAYLOAD);
+        }
+        self
+    }
+
     /// Answers an open with the handle only and without the file size.
     pub fn omitting_the_size(mut self) -> Self {
         self.fault = Fault::OmitsTheSize;
@@ -211,6 +235,16 @@ impl FakeRemote {
         let mut report = [0; REPORT_SIZE];
         report[..bytes.len()].copy_from_slice(bytes);
         self.inbox.push_back(report);
+    }
+
+    /// Queues a data packet with `sequence` that carries `chunk`, both header bytes flagged with
+    /// [`REMOTE_FLAG`].
+    fn queue_data_packet(&mut self, sequence: u8, chunk: &[u8]) {
+        let mut packet = Vec::with_capacity(DATA_PACKET_HEADER + chunk.len());
+        packet.push(sequence | REMOTE_FLAG);
+        packet.push(u8::try_from(chunk.len()).unwrap() | REMOTE_FLAG);
+        packet.extend_from_slice(chunk);
+        self.queue(&packet);
     }
 
     /// Queues the answer to `command` sent with `sequence`, carrying `parameters`.
@@ -261,15 +295,11 @@ impl FakeRemote {
 
     /// Answers an open of the path in `parameters` with a handle and the size, or with a refusal.
     fn open_for_reading(&mut self, parameters: &[Value], sequence: u8) {
-        let content = match parameters.first() {
-            Some(Value::Text(path)) => self
-                .files
-                .iter()
-                .find(|(name, _)| name == path)
-                .map(|(_, content)| content.clone()),
+        let file = match parameters.first() {
+            Some(Value::Text(path)) => self.files.iter().find(|(name, _)| name == path).cloned(),
             _ => None,
         };
-        let Some(content) = content else {
+        let Some((path, content)) = file else {
             let refusal = encode_command(
                 Command::Open,
                 REFUSAL_SEQUENCE,
@@ -291,6 +321,7 @@ impl FakeRemote {
             );
         }
         self.open = Some(OpenFile {
+            path,
             handle,
             content,
             offset: 0,
@@ -392,17 +423,15 @@ impl FakeRemote {
             self.data_packet_limit -= 1;
             packet_sequence = following(packet_sequence);
             let end = (file.offset + DATA_PACKET_PAYLOAD).min(file.content.len());
-            let chunk = &file.content[file.offset..end];
-            let mut packet = Vec::with_capacity(DATA_PACKET_HEADER + chunk.len());
-            packet.push(packet_sequence | REMOTE_FLAG);
-            packet.push(u8::try_from(chunk.len()).unwrap() | REMOTE_FLAG);
-            packet.extend_from_slice(chunk);
-            self.queue(&packet);
+            self.queue_data_packet(packet_sequence, &file.content[file.offset..end]);
             file.offset = end;
             if self.fault == Fault::SkipsASequence {
                 packet_sequence = following(packet_sequence);
                 self.fault = Fault::None;
             }
+        }
+        if self.fault == Fault::SendsSurplusHlapiPackets && file.path == HLAPI_PATH {
+            self.queue_data_packet(following(packet_sequence), SURPLUS_PAYLOAD);
         }
         self.open = Some(file);
     }

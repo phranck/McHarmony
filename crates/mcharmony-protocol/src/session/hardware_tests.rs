@@ -27,9 +27,6 @@ const CAPTURE_DIR_VARIABLE: &str = "MCHARMONY_CAPTURE_DIR";
 /// hold no configuration.
 const PRINTED_ANSWER_KEYS: [&str; 3] = ["errorCode", "errorMessage", "mime"];
 
-/// How long the burst test waits for one more data packet before it counts the burst as complete.
-const EXTRA_PACKET_TIMEOUT: Duration = Duration::from_millis(500);
-
 /// Number of leading bytes of a command frame or answer that the trace prints.
 const TRACED_FRAME_BYTES: usize = 12;
 
@@ -183,11 +180,7 @@ fn the_burst_answer_decides_how_many_packets_come() {
 
     let mut expected = burst_sequence;
     let mut received = 0;
-    while let Some(report) = session
-        .transport
-        .receive(EXTRA_PACKET_TIMEOUT)
-        .expect("receive")
-    {
+    while let Some(report) = session.transport.receive(DRAIN_QUIET).expect("receive") {
         expected = following(expected);
         assert_eq!(
             DataPacket::parse(&report).expect("data packet").sequence,

@@ -24,6 +24,11 @@ pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 /// this deadline.
 const DATA_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How long [`Session::restart`] waits for one more pending report before it counts the input as
+/// empty. The burst test in `session::hardware_tests` waits as long for a data packet beyond the
+/// counted ones, and the Touch sent the packets of a burst well within it.
+pub(crate) const DRAIN_QUIET: Duration = Duration::from_millis(500);
+
 /// How often the handshake sends its wake frame without reading an answer, as libconcord's
 /// `GetIdentity` does. The Touch answers none of them.
 const WAKE_REPEATS: usize = 5;
@@ -92,6 +97,39 @@ impl<T: Transport> Session<T> {
         };
         session.handshake()?;
         Ok(session)
+    }
+
+    /// Returns a session over `transport` that has sent nothing yet. [`Session::restart`] must run
+    /// before any other step, because only it drains the input and runs the handshake.
+    pub(crate) fn before_handshake(transport: T) -> Self {
+        Self {
+            transport,
+            sequence: SequenceCounter::default(),
+        }
+    }
+
+    /// Starts the session anew and returns how many pending reports it dropped.
+    ///
+    /// Receives and drops every report that is still waiting, until none arrives within
+    /// [`DRAIN_QUIET`], so that a packet left over from an earlier exchange cannot pass for an
+    /// answer. Then it starts the sequence numbers over and runs the handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Transport`] when the transport fails, and the errors of the handshake.
+    pub(crate) fn restart(&mut self) -> Result<usize, Error> {
+        let mut dropped = 0;
+        while self
+            .transport
+            .receive(DRAIN_QUIET)
+            .map_err(Error::Transport)?
+            .is_some()
+        {
+            dropped += 1;
+        }
+        self.sequence = SequenceCounter::default();
+        self.handshake()?;
+        Ok(dropped)
     }
 
     /// Runs the handshake over `transport`, reads `/sys/sysinfo`, and returns the session with
