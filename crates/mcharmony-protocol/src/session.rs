@@ -29,6 +29,11 @@ const DATA_TIMEOUT: Duration = Duration::from_secs(3);
 /// counted ones, and the Touch sent the packets of a burst well within it.
 pub(crate) const DRAIN_QUIET: Duration = Duration::from_millis(500);
 
+/// Most pending reports [`Session::restart`] drops before it gives up, so that a remote that never
+/// falls quiet cannot keep it waiting forever. A read burst answer counts its data packets with at
+/// most two bytes, so one leftover burst never holds more.
+const MAX_DRAINED_REPORTS: usize = u16::MAX as usize;
+
 /// How often the handshake sends its wake frame without reading an answer, as libconcord's
 /// `GetIdentity` does. The Touch answers none of them.
 const WAKE_REPEATS: usize = 5;
@@ -113,8 +118,23 @@ impl<T: Transport> Session<T> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Transport`] when the transport fails, and the errors of the handshake.
+    /// Returns [`Error::NeverQuiet`] after [`MAX_DRAINED_REPORTS`] dropped reports,
+    /// [`Error::Transport`] when the transport fails, and the errors of the handshake.
     pub(crate) fn restart(&mut self) -> Result<usize, Error> {
+        let dropped = self.drain(MAX_DRAINED_REPORTS)?;
+        self.sequence = SequenceCounter::default();
+        self.handshake()?;
+        Ok(dropped)
+    }
+
+    /// Receives and drops reports until none arrives within [`DRAIN_QUIET`], and returns how many
+    /// it dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NeverQuiet`] once more than `limit` reports arrived, and
+    /// [`Error::Transport`] when the transport fails.
+    fn drain(&mut self, limit: usize) -> Result<usize, Error> {
         let mut dropped = 0;
         while self
             .transport
@@ -122,10 +142,11 @@ impl<T: Transport> Session<T> {
             .map_err(Error::Transport)?
             .is_some()
         {
+            if dropped == limit {
+                return Err(Error::NeverQuiet { dropped });
+            }
             dropped += 1;
         }
-        self.sequence = SequenceCounter::default();
-        self.handshake()?;
         Ok(dropped)
     }
 
@@ -625,6 +646,24 @@ mod tests {
         assert_eq!(
             session.transport().sent.last().unwrap(),
             &[0xFF, 0x07, 0x04, 0x01, 0x01, HANDLE]
+        );
+    }
+
+    /// Draining stops with an error once more reports arrive than the limit allows, and drops
+    /// them all within it.
+    #[test]
+    fn stops_draining_a_remote_that_never_falls_quiet() {
+        /// Reports waiting before the drain.
+        const PENDING: u8 = 3;
+        let pending =
+            || Session::before_handshake(FakeRemote::default().with_pending_packets(PENDING));
+        assert!(matches!(
+            pending().drain(usize::from(PENDING) - 1),
+            Err(Error::NeverQuiet { dropped }) if dropped == usize::from(PENDING) - 1
+        ));
+        assert_eq!(
+            pending().drain(usize::from(PENDING)).unwrap(),
+            usize::from(PENDING)
         );
     }
 

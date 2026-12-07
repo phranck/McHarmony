@@ -51,6 +51,13 @@ pub enum Error {
         received: u8,
     },
 
+    /// The remote kept sending reports while a new session waited for it to fall quiet.
+    #[error("the remote sent more than {dropped} reports without falling quiet")]
+    NeverQuiet {
+        /// How many reports were dropped before giving up.
+        dropped: usize,
+    },
+
     /// An answer or a data packet is shorter or differently built than the protocol says.
     #[error("the remote sent a malformed answer")]
     MalformedAnswer,
