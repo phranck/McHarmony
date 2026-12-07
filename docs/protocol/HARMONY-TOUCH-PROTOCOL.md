@@ -1,6 +1,6 @@
 # Harmony Touch USB protocol
 
-This document describes how a desktop computer talks to a Logitech Harmony Touch over USB. The frames, the handshake, reading files and writing the `getprovisioninfo` request were tested on a Touch with firmware 4.15.330. The sync flow is read from the scripts of Logitech's Harmony Desktop app and has not been run on a Touch yet.
+This document describes how a desktop computer talks to a Logitech Harmony Touch over USB. The frames, the handshake, reading files and writing the `getprovisioninfo` request were tested on a Touch with firmware 4.15.330. The reverse sync was run on that Touch once, and its result is described below. The rest of the sync flow is read from the scripts of Logitech's Harmony Desktop app.
 
 The protocol family is the one the open source project [concordance](https://github.com/jaymzh/concordance) calls "MH". The Touch speaks it with additions that Logitech's own desktop app uses for its cloud sync.
 
@@ -169,11 +169,13 @@ A reverse sync runs in these steps, as the desktop app's scripts do it.
 
 An hlapi write holds only the values of the request's properties, without their names, so the `Content-Length` announcement is a request of its own.
 
-A proxy read answers with a list of requests. A `put` carries its resource as URL-encoded JSON, with `+` for spaces. The values below are invented.
+A proxy read answers with a list of requests. The Touch puts the list into `result` as a JSON text, not as an object, so it is parsed a second time. The answer also names the request in `mime`. A `put` carries its resource as URL-encoded JSON, with `+` for spaces. The URI below is invented, the form is the one the Touch sent.
 
 ```json
-{"errorCode":"200","result":{"requests":[{"uri":"content://Example/1","verb":"get","resource":""}]}}
+{"errorMessage":"OK","mime":"vnd.logitech.proxy/vnd.logitech.request?read","result":"{\"requests\":[{\"verb\":\"get\",\"uri\":\"content://Example/1\"}]}","errorCode":"200"}
 ```
+
+The Touch writes `/` inside its JSON as `\/`, which any JSON parser reads back as `/`. It sent `proxy://Finished` with the verb `POST`.
 
 The answers to one poll are written back together, in the order of the requests, as JSON URL-encoded the way JavaScript's `encodeURIComponent` does it.
 
@@ -182,14 +184,6 @@ The answers to one poll are written back together, in the order of the requests,
 ```
 
 When the cloud fails a request, the desktop app answers it with the status, the URI, the content type and a fresh etag, and leaves the resource out. The answer to `proxy://Finished` and `proxy://Abort` holds only the status and the URI.
-
-## Capturing a reverse sync
-
-`mcharmony-capture <file>` runs a reverse sync and stores every hlapi exchange, so that the formats of the configuration can be studied. It runs the handshake, reads `/sys/sysinfo`, and then the reverse sync above. Every request of the remote is answered like a failed cloud request: success, the URI, the content type and a fresh etag, and no resource. The host hands the remote nothing of its own.
-
-The file gets one JSON line per exchange, with the request the host wrote and the remote's raw answer. The poll answers hold every request with its resource exactly as the remote sent it. The tool never overwrites a file. Because the file holds the remote's configuration and account data, it belongs outside the repository. The console shows each request masked, so no id or email address appears there.
-
-The capture stops when the remote sends `proxy://Finished` or `proxy://Abort`, after 20 polls in a row without requests, after 500 polls with requests, at the first error, or on Ctrl-C.
 
 The remote asks for these kinds of URI.
 
@@ -203,10 +197,24 @@ The remote asks for these kinds of URI.
 | `proxy://Finished` | The sync is complete. |
 | `proxy://Abort` | The sync was aborted. |
 
+## Capturing a reverse sync
+
+`mcharmony-capture <file>` runs a reverse sync and stores every hlapi exchange, so that the formats of the configuration can be studied. It runs the handshake, reads `/sys/sysinfo`, and then the reverse sync above. Every request of the remote is answered like a failed cloud request: success, the URI, the content type and a fresh etag, and no resource. The host hands the remote nothing of its own.
+
+The file gets one JSON line per exchange, with the request the host wrote and the remote's raw answer. The poll answers hold every request with its resource exactly as the remote sent it. The tool never overwrites a file. Because the file holds the remote's configuration and account data, it belongs outside the repository. The console shows each request masked, so no id or email address appears there.
+
+The capture stops when the remote sends `proxy://Finished` or `proxy://Abort`, after 20 polls in a row without requests, after 500 polls with requests, at the first error, or on Ctrl-C. A poll whose `result` has another form than the JSON text above also stops it.
+
+## What a reverse sync delivers
+
+A capture on the Touch with firmware 4.15.330 on 2026-12-07 showed that a reverse sync does not deliver the configuration. The Touch accepted `syncRemoteChanges` with `errorCode` 200 and `result` `null`. Every poll after that held one request only, `proxy://Finished`, and no request for a resource. The capture did not yet read the request list from its JSON text, so it never answered `proxy://Finished`, and the Touch repeated it on all 20 polls. Afterwards the Touch answered the handshake and `/sys/sysinfo` as before.
+
+A reverse sync therefore does not hand over the configuration as a whole. On this Touch it handed over nothing. Whether it sends anything after changes made on the remote itself was not tried. The configuration comes from a full sync, in which the remote asks the host for its resources.
+
 ## Open
 
-The JSON format of the resources behind `content://`, `harmony://`, `/CommandList` and `/Context` is not known yet. They are the configuration itself: devices, activities, commands and button assignments. A capture with `mcharmony-capture` is to show them.
+The JSON format of the resources behind `content://`, `harmony://`, `/CommandList` and `/Context` is not known yet. They are the configuration itself: devices, activities, commands and button assignments. A reverse sync does not reveal them, so the next source is a full sync of Logitech's desktop app recorded on the USB line, or the configuration files in a backup of the remote.
 
-It is not known how the firmware takes a `get` answered without a resource, and whether a reverse sync sends the whole configuration or only what changed since the last sync.
+It is not known how the firmware takes a `get` answered without a resource, and what a reverse sync sends after changes made on the remote itself.
 
 Access on Linux has not been tried. The remote should appear as a hidraw device there, which a normal user can open only when a udev rule allows it.
