@@ -9,7 +9,7 @@ use iced::border::{self, Border};
 use iced::widget::{
     Space, button, column, container, image, responsive, row, scrollable, stack, svg, text,
 };
-use iced::{Color, Element, Fill, Font, Padding, Theme};
+use iced::{Color, Element, Fill, Font, Padding, Rectangle, Theme};
 
 use crate::app::Message;
 use crate::content::{
@@ -17,6 +17,7 @@ use crate::content::{
 };
 use crate::fonts;
 use crate::icons::Icon;
+use crate::keys::TouchKey;
 use crate::picture::{Picture, Pictures};
 use crate::texts::Texts;
 use crate::theme::{self, CONTROL_LABEL_COLOR, SECTION_TITLE_COLOR};
@@ -79,6 +80,7 @@ pub fn window<'a>(
         backup_name,
         problem,
         picture,
+        lit_keys,
         status,
         sidebar: sidebar_content,
         detail: detail_content,
@@ -87,7 +89,7 @@ pub fn window<'a>(
         container(sidebar(sidebar_content))
             .width(SIDEBAR_WIDTH)
             .height(Fill),
-        container(stage(picture, pictures, scale_factor))
+        container(stage(picture, lit_keys, pictures, scale_factor))
             .width(Fill)
             .height(Fill)
             .padding(PADDING),
@@ -213,29 +215,44 @@ fn remote_status(status: Status<'_>) -> Element<'_, Message> {
 }
 
 /// The middle column: the remote's picture, filling the column's height and scaling with the
-/// window, with the screen drawn behind its display area. Empty while there is no picture.
-fn stage(picture: Option<Picture>, pictures: &Pictures, scale_factor: f32) -> Element<'_, Message> {
+/// window, with the screen drawn behind its display area and the lit layer of each of `lit_keys`
+/// drawn over its key, at the same scale as the picture. Empty while there is no picture.
+fn stage(
+    picture: Option<Picture>,
+    lit_keys: Vec<TouchKey>,
+    pictures: &Pictures,
+    scale_factor: f32,
+) -> Element<'_, Message> {
     let Some(picture) = picture else {
         return Space::new().into();
     };
     responsive(move |slot| {
         let placement = picture.placement(slot);
-        let screen = container(
-            Space::new()
-                .width(placement.display.width)
-                .height(placement.display.height),
-        )
-        .style(|_theme: &Theme| container::Style::default().background(theme::SCREEN_OFF_COLOR));
-        let screen = container(screen).padding(Padding {
-            top: placement.display.y,
-            left: placement.display.x,
-            ..Padding::ZERO
-        });
+        let screen = at(
+            container(
+                Space::new()
+                    .width(placement.display.width)
+                    .height(placement.display.height),
+            )
+            .style(|_theme: &Theme| {
+                container::Style::default().background(theme::SCREEN_OFF_COLOR)
+            }),
+            placement.display,
+        );
         let remote = image(pictures.handle(picture, slot, scale_factor))
             .width(placement.size.width)
             .height(placement.size.height);
+        let lit = lit_keys.iter().filter_map(|&key| {
+            let area = picture.key_area(key, slot)?;
+            let handle = pictures.lit_handle(picture, key, slot, scale_factor)?;
+            Some(at(
+                image(handle).width(area.width).height(area.height),
+                area,
+            ))
+        });
         container(
             stack![screen, remote]
+                .extend(lit)
                 .width(placement.size.width)
                 .height(placement.size.height),
         )
@@ -243,6 +260,18 @@ fn stage(picture: Option<Picture>, pictures: &Pictures, scale_factor: f32) -> El
         .into()
     })
     .into()
+}
+
+/// Places `content` in a stack so that its top left corner sits at the top left corner of
+/// `area`, in logical pixels from the stack's top left corner.
+fn at<'a>(content: impl Into<Element<'a, Message>>, area: Rectangle) -> Element<'a, Message> {
+    container(content)
+        .padding(Padding {
+            top: area.y,
+            left: area.x,
+            ..Padding::ZERO
+        })
+        .into()
 }
 
 /// The detail column: the name of the selection and its sections, or nothing.

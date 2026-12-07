@@ -12,7 +12,25 @@ use iced::widget::image::Handle;
 use iced::{Rectangle, Size};
 use mcharmony_protocol::Model;
 
+use crate::keys::TouchKey;
+
 include!(concat!(env!("OUT_DIR"), "/touch_render.rs"));
+
+/// Number of keys in the Touch's picture, the entries of `buttons` in `buttons.json`.
+pub const TOUCH_KEY_COUNT: usize = TOUCH_KEY_LAYERS.len();
+
+/// One key of the Touch's picture and its layers, an entry of [`TOUCH_KEY_LAYERS`].
+#[derive(Debug)]
+struct KeyLayer {
+    /// The key, by its `id` in `buttons.json`.
+    key: TouchKey,
+    /// The rectangle every layer of the key covers at scale 1, in whole pixels from the render's
+    /// top left corner, `layer` in `buttons.json`.
+    area: Rectangle,
+    /// The PNG files of the key lit, one per entry of [`TOUCH_SCALES`] in the same order. Each is
+    /// transparent outside the key.
+    lit: [&'static [u8]; TOUCH_SCALES.len()],
+}
 
 /// The pictures the window can show, one per supported remote model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,14 +70,19 @@ impl Picture {
                         f32::from(TOUCH_WIDTH_AT_SCALE_ONE) * zoom,
                         f32::from(TOUCH_HEIGHT_AT_SCALE_ONE) * zoom,
                     ),
-                    display: Rectangle {
-                        x: TOUCH_DISPLAY.x * zoom,
-                        y: TOUCH_DISPLAY.y * zoom,
-                        width: TOUCH_DISPLAY.width * zoom,
-                        height: TOUCH_DISPLAY.height * zoom,
-                    },
+                    display: TOUCH_DISPLAY * zoom,
                 }
             }
+        }
+    }
+
+    /// Returns the rectangle in logical pixels from the picture's top left corner that the layers
+    /// of `key` cover when the picture is fitted into `slot`, or `None` when the picture has no
+    /// such key.
+    #[must_use]
+    pub fn key_area(self, key: TouchKey, slot: Size) -> Option<Rectangle> {
+        match self {
+            Self::HarmonyTouch => touch_key_layer(key).map(|layer| layer.area * touch_zoom(slot)),
         }
     }
 }
@@ -72,6 +95,9 @@ impl Picture {
 pub struct Pictures {
     /// The Touch's base render, one handle per entry of [`TOUCH_SCALES`] in the same order.
     touch: [Handle; TOUCH_SCALES.len()],
+    /// The lit layer of every key of the Touch, one array per entry of [`TOUCH_KEY_LAYERS`] in the
+    /// same order, each with one handle per entry of [`TOUCH_SCALES`].
+    touch_lit: [[Handle; TOUCH_SCALES.len()]; TOUCH_KEY_COUNT],
 }
 
 impl Pictures {
@@ -80,6 +106,27 @@ impl Pictures {
     pub fn new() -> Self {
         Self {
             touch: TOUCH_RENDERS.map(Handle::from_bytes),
+            touch_lit: TOUCH_KEY_LAYERS
+                .each_ref()
+                .map(|layer| layer.lit.map(Handle::from_bytes)),
+        }
+    }
+
+    /// Returns the handle of the lit layer of `key` in `picture`, in the same scale
+    /// [`Pictures::handle`] picks for the picture, or `None` when the picture has no such key.
+    #[must_use]
+    pub fn lit_handle(
+        &self,
+        picture: Picture,
+        key: TouchKey,
+        slot: Size,
+        scale_factor: f32,
+    ) -> Option<&Handle> {
+        match picture {
+            Picture::HarmonyTouch => TOUCH_KEY_LAYERS
+                .iter()
+                .position(|layer| layer.key == key)
+                .map(|index| &self.touch_lit[index][touch_scale_index(slot, scale_factor)]),
         }
     }
 
@@ -91,6 +138,11 @@ impl Pictures {
             Picture::HarmonyTouch => &self.touch[touch_scale_index(slot, scale_factor)],
         }
     }
+}
+
+/// Returns the entry of [`TOUCH_KEY_LAYERS`] for `key`, or `None` when the Touch has no such key.
+fn touch_key_layer(key: TouchKey) -> Option<&'static KeyLayer> {
+    TOUCH_KEY_LAYERS.iter().find(|layer| layer.key == key)
 }
 
 /// Returns how many logical pixels one pixel of the scale 1 render takes up when the Touch is
@@ -220,6 +272,60 @@ mod tests {
         assert!(placement.display.x > 0.0 && placement.display.y > 0.0);
         assert!(placement.display.x + placement.display.width < placement.size.width);
         assert!(placement.display.y + placement.display.height < placement.size.height);
+    }
+
+    /// The key `ok`, whose layers `buttons.json` puts at x 72, y 367, 36 wide and 35 high.
+    const OK: TouchKey = TouchKey("ok");
+
+    /// A key's layer covers its rectangle from `buttons.json` at the render's own size, and grows
+    /// with the picture.
+    #[test]
+    fn places_a_key_layer_from_buttons_json() {
+        for zoom in ZOOMS {
+            let slot = Size::new(WIDE_SLOT, render_height(1) * zoom);
+            let area = Picture::HarmonyTouch
+                .key_area(OK, slot)
+                .expect("the Touch has an ok key");
+            assert!(close(area.x, 72.0 * zoom));
+            assert!(close(area.y, 367.0 * zoom));
+            assert!(close(area.width, 36.0 * zoom));
+            assert!(close(area.height, 35.0 * zoom));
+        }
+    }
+
+    /// A key the picture does not have has no layer.
+    #[test]
+    fn places_no_layer_for_an_unknown_key() {
+        let slot = Size::new(WIDE_SLOT, render_height(1));
+        assert_eq!(
+            Picture::HarmonyTouch.key_area(TouchKey("keypad"), slot),
+            None
+        );
+    }
+
+    /// Every embedded lit layer is a PNG whose size is its scale times its rectangle's size, so it
+    /// covers exactly that rectangle at every scale.
+    #[test]
+    fn embeds_every_lit_layer_at_its_size() {
+        for layer in &TOUCH_KEY_LAYERS {
+            for (bytes, scale) in layer.lit.iter().zip(TOUCH_SCALES) {
+                assert!(bytes.starts_with(PNG_SIGNATURE), "{:?}", layer.key);
+                let scale = f32::from(scale);
+                let size = (
+                    f64::from(read_u32(bytes, PNG_WIDTH_BYTES)),
+                    f64::from(read_u32(bytes, PNG_HEIGHT_BYTES)),
+                );
+                assert_eq!(
+                    size,
+                    (
+                        f64::from(layer.area.width * scale),
+                        f64::from(layer.area.height * scale)
+                    ),
+                    "{:?}",
+                    layer.key
+                );
+            }
+        }
     }
 
     /// Every embedded render is a PNG whose size is its scale times the scale 1 size.

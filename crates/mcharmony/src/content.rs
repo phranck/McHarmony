@@ -9,6 +9,7 @@ use mcharmony_config::{
 };
 
 use crate::icons::Icon;
+use crate::keys::{self, TouchKey};
 use crate::picture::Picture;
 use crate::texts::Texts;
 
@@ -33,6 +34,9 @@ pub struct Content<'a> {
     /// The picture in the middle of the window, or `None` while there is neither a remote nor a
     /// configuration.
     pub picture: Option<Picture>,
+    /// The keys of the picture that light up: those the selected device or activity gives
+    /// something to do, in the order of its map. Empty while nothing is selected.
+    pub lit_keys: Vec<TouchKey>,
     /// The state of the remote on the right of the header.
     pub status: Status<'a>,
     /// The sidebar's sections, or the note that stands in for them.
@@ -219,6 +223,34 @@ pub fn detail<'a>(
             .activity(id)
             .map(|activity| activity_detail(texts, configuration, activity)),
     }
+}
+
+/// Returns the keys of the Touch's picture that `selection` gives something to do, in the order of
+/// its map. A key whose presses all do nothing, a touch screen button, a gesture, and a selection
+/// `configuration` does not hold give none.
+pub fn lit_keys(configuration: &Configuration, selection: Selection) -> Vec<TouchKey> {
+    let buttons = match selection {
+        Selection::Device(id) => configuration.device(id).map(|device| &device.buttons),
+        Selection::Activity(id) => configuration.activity(id).map(|activity| &activity.buttons),
+    };
+    buttons
+        .into_iter()
+        .flatten()
+        .filter(|assignment| does_something(assignment))
+        .filter_map(|assignment| keys::touch_key(&assignment.button))
+        .collect()
+}
+
+/// Tells whether a press, a long press or a double press of the button `assignment` describes
+/// does something.
+fn does_something(assignment: &Assignment) -> bool {
+    [
+        &assignment.press,
+        &assignment.long_press,
+        &assignment.double_press,
+    ]
+    .into_iter()
+    .any(Option::is_some)
 }
 
 /// The detail of a device: what it is, its commands, and what its own keys and buttons do.

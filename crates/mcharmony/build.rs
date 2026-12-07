@@ -2,8 +2,8 @@
 //! the color of the Touch's green key from `model/touch/layout.py`.
 //!
 //! The render pipeline writes `buttons.json` with the canvas size, the scales and the display
-//! area of the renders. This script turns them into Rust constants and embeds every scale of the
-//! base render, so the app and the renders cannot disagree about either. The model's layout holds
+//! area of the renders and the layer rectangle of every key. This script turns them into Rust
+//! constants and embeds every scale of the base render and of every key's lit layer, so the app and the renders cannot disagree about either. The model's layout holds
 //! the base color of every material, and the window takes its accent color from the green key's.
 
 use std::env;
@@ -22,6 +22,10 @@ const BUTTONS_FILE: &str = "buttons.json";
 /// Name of the base image before its scale suffix, which `model/touch/pipeline.py` names
 /// `BASE_IMAGE`.
 const BASE_IMAGE: &str = "base";
+
+/// Folder inside [`RENDERS_DIR`] that holds the layer of each key lit, which `model/touch/pipeline.py`
+/// names `LayerState.LIT`.
+const LIT_DIR: &str = "lit";
 
 /// The scale whose file name has no `@<scale>x` suffix.
 const UNSUFFIXED_SCALE: u64 = 1;
@@ -103,7 +107,8 @@ fn colors(layout: &str) -> String {
 
 /// Returns the Rust source of the constants for the document `buttons`.
 ///
-/// `renders` is the renders directory, whose base images [`include_bytes!`] embeds. A file that
+/// `renders` is the renders directory, whose base images and lit layers [`include_bytes!`]
+/// embeds. A file that
 /// is missing there fails the build.
 fn constants(buttons: &Value, renders: &Path) -> String {
     let scales: Vec<u64> = buttons["scales"]
@@ -148,14 +153,36 @@ fn constants(buttons: &Value, renders: &Path) -> String {
         format!(
             "const TOUCH_RENDERS: [&[u8]; {}] = [{}];",
             scales.len(),
-            scales
-                .iter()
-                .map(|&scale| format!(
-                    "include_bytes!({:?})",
-                    renders.join(scaled_name(scale)).display().to_string()
-                ))
-                .collect::<Vec<_>>()
-                .join(", ")
+            embedded_scales(renders, BASE_IMAGE, &scales)
+        ),
+    );
+    let keys = buttons["buttons"]
+        .as_array()
+        .expect("buttons.json lists the buttons");
+    let lit = renders.join(LIT_DIR);
+    let key_layers: Vec<String> = keys
+        .iter()
+        .map(|key| {
+            let id = key["id"].as_str().expect("a button has an id");
+            let layer = &key["layer"];
+            format!(
+                "KeyLayer {{ key: TouchKey({id:?}), area: Rectangle {{ x: {}_f32, y: {}_f32, width: {}_f32, height: {}_f32 }}, lit: [{}] }}",
+                whole(&layer["x"]),
+                whole(&layer["y"]),
+                whole(&layer["width"]),
+                whole(&layer["height"]),
+                embedded_scales(&lit, id, &scales)
+            )
+        })
+        .collect();
+    constant(
+        "Every key of the Touch with the rectangle its layers cover at scale 1, in pixels from the render's top \
+         left corner, and its lit layer in every scale of [`TOUCH_SCALES`], in the order of `buttons` in \
+         `buttons.json`.",
+        format!(
+            "const TOUCH_KEY_LAYERS: [KeyLayer; {}] = [{}];",
+            key_layers.len(),
+            key_layers.join(", ")
         ),
     );
     constant(
@@ -172,17 +199,32 @@ fn constants(buttons: &Value, renders: &Path) -> String {
     source
 }
 
-/// Returns the file name of the base image at `scale`: `base.png` at 1, `base@<scale>x.png`
+/// Returns the Rust source of one [`include_bytes!`] per entry of `scales`, separated by commas,
+/// each embedding the image `name` in `folder` at that scale.
+fn embedded_scales(folder: &Path, name: &str, scales: &[u64]) -> String {
+    scales
+        .iter()
+        .map(|&scale| {
+            format!(
+                "include_bytes!({:?})",
+                folder.join(scaled_name(name, scale)).display().to_string()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Returns the file name of the image `name` at `scale`: `<name>.png` at 1, `<name>@<scale>x.png`
 /// above.
 ///
 /// `scaled_name` in `model/touch/images.py` names the files the same way. The two live apart
 /// because one runs in Blender and the other in Cargo, and [`include_bytes!`] fails the build when
 /// they disagree.
-fn scaled_name(scale: u64) -> String {
+fn scaled_name(name: &str, scale: u64) -> String {
     if scale == UNSUFFIXED_SCALE {
-        format!("{BASE_IMAGE}.png")
+        format!("{name}.png")
     } else {
-        format!("{BASE_IMAGE}@{scale}x.png")
+        format!("{name}@{scale}x.png")
     }
 }
 

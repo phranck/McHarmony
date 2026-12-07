@@ -332,12 +332,15 @@ impl App {
             (_, Some(_)) => Some(Picture::HarmonyTouch),
             (_, None) => None,
         };
-        let (sidebar, detail) = match &self.loaded {
-            None => (Sidebar::Note(texts.no_configuration), None),
+        let (sidebar, detail, lit_keys) = match &self.loaded {
+            None => (Sidebar::Note(texts.no_configuration), None, Vec::new()),
             Some(loaded) => (
                 content::sidebar(texts, &loaded.configuration, self.selection),
                 self.selection
                     .and_then(|selection| content::detail(texts, &loaded.configuration, selection)),
+                self.selection
+                    .map(|selection| content::lit_keys(&loaded.configuration, selection))
+                    .unwrap_or_default(),
             ),
         };
         Content {
@@ -351,6 +354,7 @@ impl App {
                 }),
             problem: self.problem,
             picture,
+            lit_keys,
             status,
             sidebar,
             detail,
@@ -720,7 +724,7 @@ mod tests {
             [
                 row("VolumeUp", &["Example Receiver · VolumeUp"]),
                 row(
-                    "Mute",
+                    "VolumeMute",
                     &[
                         "Example Receiver · Mute",
                         "Langer Druck: Example Receiver · VolumeDown"
@@ -746,6 +750,57 @@ mod tests {
                 ]
             )]
         );
+    }
+
+    /// The keys of `app`'s picture that light up, by their ids in `buttons.json`.
+    fn lit_keys(app: &App) -> Vec<&'static str> {
+        app.content().lit_keys.iter().map(|key| key.0).collect()
+    }
+
+    /// A selected activity lights up the keys it assigns, under the names the picture gives them,
+    /// and no key it leaves alone or that is no key, such as a gesture.
+    #[test]
+    fn lights_up_the_keys_of_a_selected_activity() {
+        let mut app = with_backup(Language::English);
+        send(&mut app, Message::Select(Selection::Activity(WATCH_TV)));
+        assert_eq!(lit_keys(&app), ["volumeUp", "mute"]);
+        send(
+            &mut app,
+            Message::Select(Selection::Activity(LISTEN_TO_MUSIC)),
+        );
+        assert_eq!(lit_keys(&app), [] as [&str; 0]);
+    }
+
+    /// A selected device lights up the keys of its own map, and a device without one none.
+    #[test]
+    fn lights_up_the_keys_of_a_selected_device() {
+        let mut app = with_backup(Language::English);
+        send(&mut app, Message::Select(Selection::Device(TV)));
+        assert_eq!(lit_keys(&app), ["channelUp"]);
+        send(&mut app, Message::Select(Selection::Device(RECEIVER)));
+        assert_eq!(lit_keys(&app), [] as [&str; 0]);
+    }
+
+    /// A key listed without anything to do stays dark, and so does every key while there is no
+    /// configuration.
+    #[test]
+    fn leaves_a_key_without_an_action_dark() {
+        assert_eq!(lit_keys(&App::new(Language::English)), [] as [&str; 0]);
+        let mut app = App::new(Language::English);
+        send(
+            &mut app,
+            Message::BackupOpened(FileOutcome::Done(OpenedBackup {
+                name: backup_file_name(BACKUP_STEM),
+                files: fixtures::files_with(
+                    MAP_LIST,
+                    r#"{"ButtonMaps":[{"__type":"ActivityButtonMap","ActivityId-":1000001,"Buttons":[
+                        {"__type":"HardRemoteButton","ButtonKey":"VolumeMute","ButtonAction":null},
+                        {"__type":"HardRemoteButton","ButtonKey":"Guide","ButtonDoublePressAction":{"__type":"ButtonClientAction","ActionName":"Numpad"}}]}]}"#,
+                ),
+            })),
+        );
+        send(&mut app, Message::Select(Selection::Activity(WATCH_TV)));
+        assert_eq!(lit_keys(&app), ["guide"]);
     }
 
     /// A row that is clicked becomes the selection, and only that row is marked.
