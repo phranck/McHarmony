@@ -282,7 +282,7 @@ These are the requests of one read and the sizes of their answers, in the order 
 | `CS_<lineup id>.json` | 140381 |
 | `preferences` | 451 |
 
-The backup holds each file as its own ZIP member, and every answer is longer than its file. Escaping every quote and backslash of the file as in a JSON string leaves each answer between 45 and 184 bytes longer than the result. That fits an answer of the form `Response,{...}` that carries the file as a JSON text in `result`, as a poll answer does, but the answer itself was not seen.
+The backup holds each file as its own ZIP member, and every answer is longer than its file. Escaping every quote and backslash of the file as in a JSON string, with every other character kept as UTF-8, leaves each answer between 125 and 184 bytes longer than the result. That fits an answer of the form `Response,{...}` that carries the file as a JSON text in `result`, as a poll answer does, but the answer itself was not seen.
 
 ### `/tde/enable`
 
@@ -290,8 +290,8 @@ What is measured, from Freebeam's log: the Touch takes `1` and `0` with the fram
 
 What the sources say:
 
-- Logitech's desktop app lists a template named `toggledebugmode` for skin 99, the Touch. The template calls the path `/tde/enable` the file that enables debug mode. It opens the path for reading, reads its value, and then opens it for writing and writes one byte that a class named `ToggleDebugAction` works out from the value it read. The excerpts of the app's script never name the template, so nothing shows the app using it during a sync.
-- HarmonyNG, replacement firmware for Harmony remotes, writes `1` or `0` to `/tde/enable` in a function whose description says it sets the file `/etc/tdeenable` on the device. Its rooting guide puts a payload on the remote, "arms" `/tde/enable` and reboots. Its factory reset removes "the boot trigger `/etc/tdeenable`" together with the SSH files. For a Harmony Ultimate with firmware 4.15.330, it says that `/etc` lies on a writable flash layer that only the hardware factory reset (Menu and Off held for about 20 seconds) wipes, and that `/etc/tdeenable` is gone afterwards.
+- Logitech's desktop app lists a template named `toggledebugmode` for skin 99, the Touch. The template calls the path `/tde/enable` the file that enables debug mode. It opens the path for reading and reads its value, and then opens it for writing and writes one byte, `toggle.value`. The template passes the packets it read to a class named `ToggleDebugAction` and never sets `toggle.value` itself. That this class works out the byte from the value it read is an inference. The excerpts of the app's script never name the template, so nothing shows the app using it during a sync.
+- HarmonyNG, replacement firmware for Harmony remotes, writes `1` or `0` to `/tde/enable` in a function whose description says it sets the file `/etc/tdeenable` on the device. Its rooting guide puts a payload on the remote, "arms" `/tde/enable` and reboots. Its software revert, which removes HarmonyNG and puts back the stock boot script, also removes "the boot trigger `/etc/tdeenable`" together with the SSH files. For a Harmony Ultimate with firmware 4.15.330, it says that `/etc` lies on a writable flash layer, that the hardware factory reset (Menu and Off held for about 20 seconds) wipes that layer, and that `/etc/tdeenable` is gone afterwards.
 - Freebeam calls the switch the "developer file API". Its backup records that the switch was turned off at the end. Its website does not mention the switch.
 
 What follows from that, without being measured on a Touch:
@@ -309,7 +309,7 @@ The formats below come from the members of Freebeam's backup, which hold the fil
 
 These rules hold in every file.
 
-- A file is one line of JSON. Most files write `/` as `\/`, as the Touch does in its hlapi answers. Some station names hold characters beyond ASCII, written as UTF-8.
+- A file is one line of JSON. Every `/` in every file is written as `\/`, as the Touch does in its hlapi answers. `MapList.json` and `ProtocolList.json` hold no `/` at all. Some station names hold characters beyond ASCII, written as UTF-8.
 - The order of keys is not fixed. The entries of `index.json` hold the same two keys in either order.
 - An id is a number under a key that ends in `-`, such as `Id-` or `DeviceId-`. Where an object has no such id, the key appears without the `-` and holds `null`, as with `FunctionId` and `ButtonMapId`.
 - A date has the form `/Date(<milliseconds since 1970>+0000)/`.
@@ -561,7 +561,7 @@ What every key and every touch screen button does. `ButtonMaps` holds one map pe
 - `SoftRemoteButton` is a button on the touch screen. `TextOnRemote` is its label, and `MenuItem` places it at `IndexInMenu` in the menu named `Activity.<activity id>` or `Device.<device id>`.
 - `GestureRemoteButton` is a gesture on the touch screen, named in `ButtonKey`: `SwipeUp`, `SwipeDown`, `SwipeLeft`, `SwipeRight` and `Tap` were seen.
 
-`ButtonAction` says what a press does, and `ButtonLongPressAction` and `ButtonDoublePressAction` say what a long and a double press do, or hold `null`. A `ButtonCommandAction` sends the command `CommandName` of the device `DeviceId-`. A `ButtonClientAction` runs a function of the remote itself named in `ActionName`, such as `Numpad`, and was seen on touch screen buttons only. `ButtonMapIdentifier` had the form `16417Activity<activity id>` or `16417Device<device id>`, and the meaning of `16417` is not known. `EventType` was 0 or 1 in a `ButtonAction`, 2 in every long press and 3 in every double press. The meaning of `ButtonState` and `FunctionGroupType` is not known. `FunctionMaps` was `null`.
+`ButtonAction` says what a press does, and `ButtonLongPressAction` and `ButtonDoublePressAction` say what a long and a double press do, or hold `null`. A `ButtonCommandAction` sends the command `CommandName` of the device `DeviceId-`. A `ButtonClientAction` runs a function of the remote itself named in `ActionName`, such as `Numpad`, and was seen on touch screen buttons only. `ButtonMapIdentifier` had the form `16417Activity<activity id>` or `16417Device<device id>`. The desktop app's script lists `16417` as the surface id of the Juniper remote, skin 99, which is the Touch. `EventType` was 0 or 1 in a `ButtonAction`, 2 in every long press and 3 in every double press. The meaning of `ButtonState` and `FunctionGroupType` is not known. `FunctionMaps` was `null`.
 
 ```json
 {
@@ -729,7 +729,7 @@ The account and the place the remote belongs to. It holds personal data: the acc
 
 #### `CS_<lineup id>.json`
 
-A channel lineup, the list of channels a TV service offers. The file name carries the lineup's id. Each channel has a `number`, which is a text, and a `station` with its id, short and full name and `attributes` such as `HD` or `SD`. A few channels carry `popular` and `popularRank`.
+A channel lineup, the list of channels a TV service offers. The file name carries the lineup's id. Each channel has a `number`, which is a text, and a `station` with its id, short and full name and `attributes` such as `HD` or `SD`. One channel carried `popular` and `popularRank`.
 
 ```json
 {
@@ -779,7 +779,7 @@ The household's content profile. `preferences` maps a device id to a lineup id t
 
 #### `preferences`
 
-The account the remote is bound to, with the same fields as the `getprovisioninfo` answer plus `configStale` and an `authToken` for Logitech's services. The token is a credential. The configuration itself lies in the other files.
+The account the remote is bound to. It holds `email`, `accountId`, `remoteId`, `discoveryServerUri`, `configStale`, `authToken`, `mode`, `susChannel` and `language`. Compared with the `getprovisioninfo` answer, it has `remoteId`, `discoveryServerUri`, `configStale` and `authToken`, an access token for Logitech's services, and it lacks `activeRemoteId`, `discoveryServer`, `se` and `username`. The token is a credential. The configuration itself lies in the other files.
 
 ```json
 {"email":"owner@example.com","accountId":"1234567","remoteId":9200001,"discoveryServerUri":"https:\/\/svcs.example.com\/Discovery\/Discovery.svc","configStale":false,"authToken":"<token>","mode":0,"susChannel":"production","language":"en-US"}
@@ -791,7 +791,7 @@ The complete text of the file request is not known, because Freebeam's log cuts 
 
 For `/tde/enable`, it is not known whether the file requests are answered while the value is `0`, what else the flag changes on the remote, whether `0` deletes `/etc/tdeenable`, what the firmware does at boot while the flag is set, and whether the path can be read.
 
-In the configuration files, the meaning of these fields is not known: `Type`, `ActivityGroup` and `State` of an activity, `ButtonState` and `FunctionGroupType` of a button, the number at the end of a `KeyCode`, the values of `DeviceCapability`, and the `16417` in a `ButtonMapIdentifier`.
+In the configuration files, the meaning of these fields is not known: `Type`, `ActivityGroup` and `State` of an activity, `ButtonState` and `FunctionGroupType` of a button, the number at the end of a `KeyCode`, and the values of `DeviceCapability`.
 
 The resources behind `content://`, `harmony://`, `/CommandList` and `/Context` that the remote asks for during a full sync have not been seen, so it is not known whether they have the format of the files. The reverse syncs did not bring them: two ran on the Touch with firmware 4.15.330 on 2026-12-07, and neither brought a request for a resource. Whether a reverse sync sends resources after changes made on the remote itself was not tried.
 
