@@ -158,7 +158,7 @@ pub(crate) fn reverse_sync<T: Transport>(
             &format!("{PROXY_READ_PREFIX}{session_id}"),
             BurstEnd::Plain,
         )?;
-        let requests = requests_of(&poll);
+        let requests = requests_of(&poll)?;
         if requests.is_empty() {
             empty_polls += 1;
             if empty_polls >= settings.max_empty_polls {
@@ -216,12 +216,23 @@ fn post<T: Transport>(
     Ok(value)
 }
 
-/// Returns the requests of a poll answer, or an empty list when the answer has none.
-fn requests_of(poll: &Value) -> &[Value] {
-    poll.get(RESULT_KEY)
-        .and_then(|result| result.get(REQUESTS_KEY))
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
+/// Returns the requests of a poll answer. The Touch sends the request list as a JSON text in
+/// `result`, so that text is parsed. An answer without a result, or with `null`, holds no
+/// requests.
+///
+/// # Errors
+///
+/// Returns [`Error::HlapiAnswer`] when `result` is neither absent, `null` nor a JSON text with a
+/// `requests` list, so that an unknown form stops the loop instead of passing as empty.
+fn requests_of(poll: &Value) -> Result<Vec<Value>, Error> {
+    match poll.get(RESULT_KEY) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|result| result.get(REQUESTS_KEY).and_then(Value::as_array).cloned())
+            .ok_or(Error::HlapiAnswer),
+        Some(_) => Err(Error::HlapiAnswer),
+    }
 }
 
 /// Returns how the loop ends when the remote sent a request with `uri`, or `None` when the
@@ -325,11 +336,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// Wraps the request list `requests` into a poll answer.
+    /// Wraps the request list `requests` into a poll answer of the form the Touch with firmware
+    /// [`crate::fixtures::TOUCH_FIRMWARE`] sent: `result` holds the request list as a JSON text,
+    /// not as an object.
     pub(crate) fn poll_answer(requests: &Value) -> String {
+        let result = json!({"requests": requests}).to_string();
         format!(
             "Response,{}",
-            json!({"errorCode": "200", "result": {"requests": requests}})
+            json!({"errorMessage": "OK", "result": result, "errorCode": "200"})
         )
     }
 
@@ -452,6 +466,20 @@ pub(crate) mod tests {
         let outcome = reverse_sync(&mut session, &mut recorder, settings).unwrap();
         assert_eq!(outcome, Outcome::Idle);
         assert_eq!(recorder.requests.len(), 1 + 2);
+    }
+
+    /// A poll whose `result` is an object rather than the JSON text the Touch sends stops the
+    /// loop, so that an unknown form is not taken for an empty poll.
+    #[test]
+    fn stops_on_a_poll_result_of_unknown_form() {
+        let remote = scripted_remote(vec![format!(
+            "Response,{}",
+            json!({"errorCode": "200", "result": {"requests": [{"uri": FINISHED_URI}]}})
+        )]);
+        let mut session = Session::connect(remote).unwrap();
+        let mut recorder = Recorder::default();
+        let result = reverse_sync(&mut session, &mut recorder, NO_WAIT);
+        assert!(matches!(result, Err(Error::HlapiAnswer)));
     }
 
     /// A poll the remote answers with another status code stops the loop with that code.
