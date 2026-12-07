@@ -13,6 +13,9 @@ mod texts;
 mod theme;
 mod watcher;
 
+use std::env;
+use std::process::ExitCode;
+
 use app::App;
 use texts::Language;
 
@@ -24,10 +27,32 @@ const WINDOW_WIDTH: f32 = 1100.0;
 /// top bar and the padding, so it shows the Touch at about 650 points high.
 const WINDOW_HEIGHT: f32 = 760.0;
 
+/// Opens the window, or reads the remote as the child process [`remote_read`] describes when the
+/// only argument is [`remote_read::READ_REMOTE_ARGUMENT`].
+fn main() -> ExitCode {
+    let mut arguments = env::args_os().skip(1);
+    if let (Some(argument), None) = (arguments.next(), arguments.next())
+        && argument == remote_read::READ_REMOTE_ARGUMENT
+    {
+        return remote_read::serve();
+    }
+    match open_window() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("The window could not be opened: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Opens the window in the system's language, the dark theme and the Barlow font, and runs it
 /// until it is closed. A request to close goes to [`App::update`] instead of closing the window at
-/// once, so that a running read of the remote can clear the developer flag first.
-fn main() -> iced::Result {
+/// once, so that a running read of the remote can end first.
+///
+/// # Errors
+///
+/// Returns iced's error when the window cannot be opened or run.
+fn open_window() -> iced::Result {
     let language = Language::system();
     let application = iced::application(move || App::boot(language), App::update, App::view)
         .title(App::title)

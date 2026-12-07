@@ -9,8 +9,9 @@ license = "MIT"
 repository = "https://github.com/phranck/McHarmony"
 
 [workspace.dependencies]
-# `mcharmony-read-config` turns Ctrl-C, and through `termination` also SIGTERM and SIGHUP, into a
-# cancel, so that the developer flag is cleared before the process ends. Only that crate uses it.
+# `mcharmony-read-config` and the app's child process that reads the remote turn Ctrl-C, and
+# through `termination` also SIGTERM and SIGHUP, into a cancel, so that the developer flag is
+# cleared before the process ends.
 ctrlc = { version = "3.5.4", features = ["termination"] }
 # The default features pick the hidraw backend on Linux, which never sees a Harmony remote.
 # `mcharmony-protocol` picks the Linux backend itself.

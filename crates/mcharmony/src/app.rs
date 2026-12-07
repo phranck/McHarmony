@@ -3,8 +3,7 @@
 //! [`App::update`] and [`App::content`] hold the logic and run in tests without a screen.
 //! [`App::view`] only lays out what [`App::content`] decided, through [`crate::layout`].
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::mem;
 
 use iced::{Element, Event, Subscription, Task, Theme, event, window};
 use mcharmony_config::{Configuration, ConfigurationFiles};
@@ -13,7 +12,7 @@ use crate::backup_file::{self, FileOutcome, OpenedBackup};
 use crate::content::{self, Content, Selection, Sidebar, Status};
 use crate::layout;
 use crate::picture::{Picture, Pictures};
-use crate::remote_read::{self, ReadOutcome};
+use crate::remote_read::{self, CancelHandle, ReadOutcome};
 use crate::texts::{Language, Texts};
 use crate::theme;
 use crate::watcher::{self, RemoteState};
@@ -55,6 +54,35 @@ enum Source {
     Remote,
 }
 
+/// What happens once the running read of the remote has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterRead {
+    /// Nothing more. Every read starts with this.
+    Nothing,
+    /// The remote is read again, because it was unplugged and plugged in again during the read.
+    ReadAgain,
+    /// The window closes, because it was asked to close during the read. It stays open when the
+    /// read reports that the developer flag may still be set, so that the warning can be read.
+    Close,
+}
+
+/// The read of the connected remote's configuration.
+#[derive(Debug)]
+enum ReadState {
+    /// No read runs. The state at start.
+    Idle,
+    /// A read runs.
+    Running {
+        /// Cancels the read.
+        cancel: CancelHandle,
+        /// Whether the configuration the read brings is shown. `true` when the read starts, and
+        /// `false` once a backup was opened during the read, because the backup wins.
+        show_result: bool,
+        /// What happens once the read has ended.
+        then: AfterRead,
+    },
+}
+
 /// A configuration the window shows, with the files it was parsed from.
 #[derive(Debug)]
 struct Loaded {
@@ -80,15 +108,8 @@ pub struct App {
     /// Why the last opening or saving of a backup or the last read of the remote failed, or `None`
     /// after a success and at start.
     problem: Option<&'static str>,
-    /// The cancel flag of the running read of the remote, or `None` while no read runs.
-    reading: Option<Arc<AtomicBool>>,
-    /// Whether the connected remote still has to be read. Set when the watcher reports an
-    /// identified remote, once per connection, and cleared when its read starts or the remote goes
-    /// away. Starts as `false`.
-    read_due: bool,
-    /// Whether the window was asked to close during a read, so that it closes once the read has
-    /// cleared the developer flag. Starts as `false`.
-    closing: bool,
+    /// The read of the remote. Starts as [`ReadState::Idle`].
+    read: ReadState,
     /// The image handles of every remote's picture, created once.
     pictures: Pictures,
     /// Device pixels per logical pixel of the window's screen. Starts as
@@ -107,9 +128,7 @@ impl App {
             loaded: None,
             selection: None,
             problem: None,
-            reading: None,
-            read_due: false,
-            closing: false,
+            read: ReadState::Idle,
             pictures: Pictures::new(),
             scale_factor: INITIAL_SCALE_FACTOR,
         }
@@ -155,64 +174,80 @@ impl App {
     }
 
     /// Takes the remote's new `state` and reads the configuration of a remote that was just
-    /// identified. A remote that stays identified is read once, until it goes away and comes back.
+    /// plugged in, or was connected at start. A remote that stays identified is read once, until it
+    /// goes away and comes back. A remote plugged in again during a read is read once that read
+    /// has ended, unless the window is closing.
     fn follow_remote(&mut self, state: RemoteState) -> Task<Message> {
-        let identified = |state: &RemoteState| matches!(state, RemoteState::Identified(_));
-        self.read_due = identified(&state) && (self.read_due || !identified(&self.remote));
+        let plugged_in = state.is_identified() && !self.remote.is_identified();
+        let present = state.is_identified();
         self.remote = state;
-        self.start_due_read()
-    }
-
-    /// Starts the read of the remote when one is due, no read runs and the window is not closing,
-    /// and returns it as a task. Returns no task otherwise.
-    fn start_due_read(&mut self) -> Task<Message> {
-        if !self.read_due || self.reading.is_some() || self.closing {
-            return Task::none();
-        }
-        self.read_due = false;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.reading = Some(Arc::clone(&cancel));
-        Task::perform(remote_read::read(cancel), Message::RemoteRead)
-    }
-
-    /// Shows the configuration a finished read brought through [`App::load`], or reports why there
-    /// is none. Then closes the window when it was asked to close during the read, or starts the
-    /// read of a remote that was plugged in again meanwhile.
-    fn finish_read(&mut self, outcome: ReadOutcome) -> Task<Message> {
-        self.reading = None;
-        match outcome {
-            ReadOutcome::Read(files) => {
-                if let Err(error) = self.load(files, Source::Remote) {
-                    eprintln!("The remote's configuration could not be parsed: {error}");
-                    self.problem = Some(self.texts.remote_read_failed);
+        match &mut self.read {
+            ReadState::Idle if plugged_in => self.start_read(),
+            ReadState::Running { then, .. } if *then != AfterRead::Close => {
+                if plugged_in {
+                    *then = AfterRead::ReadAgain;
+                } else if !present {
+                    *then = AfterRead::Nothing;
                 }
+                Task::none()
             }
-            ReadOutcome::Cancelled => {}
+            ReadState::Idle | ReadState::Running { .. } => Task::none(),
+        }
+    }
+
+    /// Starts a read of the remote and returns it as a task.
+    fn start_read(&mut self) -> Task<Message> {
+        let (cancel, read) = remote_read::read();
+        self.read = ReadState::Running {
+            cancel,
+            show_result: true,
+            then: AfterRead::Nothing,
+        };
+        Task::perform(read, Message::RemoteRead)
+    }
+
+    /// Shows the configuration a finished read brought, unless a backup was opened during the
+    /// read, or reports why there is none. Then does what [`AfterRead`] asks for: closing the
+    /// window, unless the developer flag may still be set, or reading the remote again.
+    fn finish_read(&mut self, outcome: ReadOutcome) -> Task<Message> {
+        let ReadState::Running {
+            show_result, then, ..
+        } = mem::replace(&mut self.read, ReadState::Idle)
+        else {
+            return Task::none();
+        };
+        let flag_maybe_set = outcome == ReadOutcome::FlagMaybeSet;
+        match outcome {
+            ReadOutcome::Read(files) if show_result => {
+                self.load_or_report(files, Source::Remote, self.texts.remote_read_failed);
+            }
+            ReadOutcome::Read(_) | ReadOutcome::Cancelled => {}
             ReadOutcome::Failed => self.problem = Some(self.texts.remote_read_failed),
             ReadOutcome::FlagMaybeSet => self.problem = Some(self.texts.developer_flag_may_be_set),
         }
-        if self.closing {
-            return iced::exit();
+        match then {
+            AfterRead::Close if !flag_maybe_set => iced::exit(),
+            AfterRead::ReadAgain => self.start_read(),
+            AfterRead::Close | AfterRead::Nothing => Task::none(),
         }
-        self.start_due_read()
     }
 
     /// Closes the window at once while no read runs. During a read it cancels the read and keeps
     /// the window open until [`App::finish_read`] learns that the developer flag is cleared.
     fn close(&mut self) -> Task<Message> {
-        match &self.reading {
-            Some(cancel) => {
-                cancel.store(true, Ordering::SeqCst);
-                self.closing = true;
+        match &mut self.read {
+            ReadState::Running { cancel, then, .. } => {
+                cancel.cancel();
+                *then = AfterRead::Close;
                 Task::none()
             }
-            None => iced::exit(),
+            ReadState::Idle => iced::exit(),
         }
     }
 
     /// Shows the configuration of an opened backup through [`App::load`]. A backup whose
     /// configuration cannot be parsed leaves the shown configuration as it is and reports the
-    /// failure.
+    /// failure. A backup that opens while a read runs wins over the read's configuration.
     fn open_backup(&mut self, outcome: FileOutcome<OpenedBackup>) {
         let backup = match outcome {
             FileOutcome::Cancelled => return,
@@ -222,9 +257,32 @@ impl App {
             }
             FileOutcome::Done(backup) => backup,
         };
-        if let Err(error) = self.load(backup.files, Source::Backup(backup.name)) {
-            eprintln!("The backup's configuration could not be parsed: {error}");
-            self.problem = Some(self.texts.backup_configuration_unreadable);
+        let shown = self.load_or_report(
+            backup.files,
+            Source::Backup(backup.name),
+            self.texts.backup_configuration_unreadable,
+        );
+        if let (true, ReadState::Running { show_result, .. }) = (shown, &mut self.read) {
+            *show_result = false;
+        }
+    }
+
+    /// Shows the configuration parsed from `files`, which came from `source`, through
+    /// [`App::load`], and returns whether it is shown. When `files` cannot be parsed, it writes the
+    /// error to standard error and reports `problem`.
+    fn load_or_report(
+        &mut self,
+        files: ConfigurationFiles,
+        source: Source,
+        problem: &'static str,
+    ) -> bool {
+        match self.load(files, source) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("A configuration could not be parsed: {error}");
+                self.problem = Some(problem);
+                false
+            }
         }
     }
 
@@ -258,7 +316,7 @@ impl App {
     pub fn content(&self) -> Content<'_> {
         let texts = self.texts;
         let status = match &self.remote {
-            RemoteState::Identified(_) if self.reading.is_some() => {
+            RemoteState::Identified(_) if matches!(self.read, ReadState::Running { .. }) => {
                 Status::Notice(texts.reading_configuration)
             }
             RemoteState::Absent => Status::Notice(texts.no_remote),
@@ -735,9 +793,35 @@ mod tests {
         );
     }
 
-    /// The cancel flag of the running read of `app`.
-    fn cancel_flag(app: &App) -> Arc<AtomicBool> {
-        Arc::clone(app.reading.as_ref().expect("a read runs"))
+    /// Returns what happens once the running read of `app` has ended, or `None` while no read
+    /// runs.
+    fn after_read(app: &App) -> Option<AfterRead> {
+        match &app.read {
+            ReadState::Idle => None,
+            ReadState::Running { then, .. } => Some(*then),
+        }
+    }
+
+    /// Applies `message` to `app` and returns whether it closes the window: it starts one task,
+    /// and that task is no read, because no read runs afterwards.
+    fn closes(app: &mut App, message: Message) -> bool {
+        app.update(message).units() == 1 && after_read(app).is_none()
+    }
+
+    /// Applies `message` to `app` and returns whether it starts a read: it starts one task, and
+    /// a read with nothing after it runs afterwards.
+    fn starts_a_read(app: &mut App, message: Message) -> bool {
+        app.update(message).units() == 1 && after_read(app) == Some(AfterRead::Nothing)
+    }
+
+    /// The message that the watcher identified the measured Touch.
+    fn plugged_in() -> Message {
+        Message::Remote(RemoteState::Identified(touch()))
+    }
+
+    /// The message that the watcher saw the remote go away.
+    fn unplugged() -> Message {
+        Message::Remote(RemoteState::Absent)
     }
 
     /// A remote that is identified, at start or when plugged in, is read once: the status says so
@@ -746,11 +830,7 @@ mod tests {
     #[test]
     fn reads_the_configuration_once_per_connection() {
         let mut app = App::new(Language::German);
-        assert_eq!(
-            app.update(Message::Remote(RemoteState::Identified(touch())))
-                .units(),
-            1
-        );
+        assert!(starts_a_read(&mut app, plugged_in()));
         assert_eq!(
             app.content().status,
             Status::Notice(GERMAN.reading_configuration)
@@ -766,17 +846,10 @@ mod tests {
             Some(RECEIVER_NAME)
         );
         assert_eq!(content.backup_name, None);
-        assert_eq!(
-            app.update(Message::Remote(RemoteState::Identified(touch())))
-                .units(),
-            0
-        );
-        send(&mut app, Message::Remote(RemoteState::Absent));
-        assert_eq!(
-            app.update(Message::Remote(RemoteState::Identified(touch())))
-                .units(),
-            1
-        );
+        assert_eq!(app.update(plugged_in()).units(), 0);
+        assert_eq!(after_read(&app), None);
+        send(&mut app, unplugged());
+        assert!(starts_a_read(&mut app, plugged_in()));
     }
 
     /// A remote that is connected but could not be identified is not read.
@@ -787,14 +860,14 @@ mod tests {
             app.update(Message::Remote(RemoteState::Unreadable)).units(),
             0
         );
-        assert!(app.reading.is_none());
+        assert_eq!(after_read(&app), None);
     }
 
     /// The configuration read from the remote replaces an opened backup.
     #[test]
     fn replaces_an_opened_backup_with_the_remote_configuration() {
         let mut app = with_backup(Language::English);
-        send(&mut app, Message::Remote(RemoteState::Identified(touch())));
+        send(&mut app, plugged_in());
         send(
             &mut app,
             Message::RemoteRead(ReadOutcome::Read(fixtures::files())),
@@ -803,6 +876,29 @@ mod tests {
         assert_eq!(content.backup_name, None);
         assert!(content.can_save);
         assert_eq!(app.loaded.map(|loaded| loaded.source), Some(Source::Remote));
+    }
+
+    /// A backup opened while a read runs wins: the read's configuration is not shown.
+    #[test]
+    fn keeps_a_backup_opened_during_a_read() {
+        let mut app = App::new(Language::English);
+        send(&mut app, plugged_in());
+        send(
+            &mut app,
+            Message::BackupOpened(FileOutcome::Done(OpenedBackup {
+                name: backup_file_name(BACKUP_STEM),
+                files: fixtures::files(),
+            })),
+        );
+        send(
+            &mut app,
+            Message::RemoteRead(ReadOutcome::Read(fixtures::files())),
+        );
+        assert_eq!(
+            app.content().backup_name,
+            Some(backup_file_name(BACKUP_STEM).as_str())
+        );
+        assert_eq!(after_read(&app), None);
     }
 
     /// A failed read, files that cannot be parsed and a flag that may still be set are reported
@@ -818,8 +914,8 @@ mod tests {
             ),
             (ReadOutcome::FlagMaybeSet, ENGLISH.developer_flag_may_be_set),
         ] {
-            send(&mut app, Message::Remote(RemoteState::Absent));
-            send(&mut app, Message::Remote(RemoteState::Identified(touch())));
+            send(&mut app, unplugged());
+            send(&mut app, plugged_in());
             send(&mut app, Message::RemoteRead(outcome));
             let content = app.content();
             assert_eq!(content.problem, Some(problem));
@@ -838,22 +934,22 @@ mod tests {
     }
 
     /// A remote plugged in again while the read of its last connection still runs is read once
-    /// that read has ended.
+    /// that read has ended, and a remote that goes away again meanwhile is not.
     #[test]
     fn reads_a_remote_plugged_in_again_during_a_read() {
         let mut app = App::new(Language::English);
-        send(&mut app, Message::Remote(RemoteState::Identified(touch())));
-        send(&mut app, Message::Remote(RemoteState::Absent));
-        assert_eq!(
-            app.update(Message::Remote(RemoteState::Identified(touch())))
-                .units(),
-            0
-        );
-        assert_eq!(
-            app.update(Message::RemoteRead(ReadOutcome::Failed)).units(),
-            1
-        );
-        assert!(app.reading.is_some());
+        send(&mut app, plugged_in());
+        send(&mut app, unplugged());
+        assert_eq!(app.update(plugged_in()).units(), 0);
+        assert_eq!(after_read(&app), Some(AfterRead::ReadAgain));
+        assert!(starts_a_read(
+            &mut app,
+            Message::RemoteRead(ReadOutcome::Failed)
+        ));
+        send(&mut app, unplugged());
+        send(&mut app, plugged_in());
+        send(&mut app, unplugged());
+        assert_eq!(after_read(&app), Some(AfterRead::Nothing));
     }
 
     /// Without a read the window closes at once. During a read a request to close cancels the
@@ -862,20 +958,36 @@ mod tests {
     #[test]
     fn keeps_the_window_open_until_a_read_has_ended() {
         let mut app = App::new(Language::English);
-        assert_eq!(app.update(Message::CloseRequested).units(), 1);
-        send(&mut app, Message::Remote(RemoteState::Identified(touch())));
-        let cancel = cancel_flag(&app);
+        assert!(closes(&mut app, Message::CloseRequested));
+        send(&mut app, plugged_in());
         assert_eq!(app.update(Message::CloseRequested).units(), 0);
-        assert!(cancel.load(Ordering::SeqCst));
-        send(&mut app, Message::Remote(RemoteState::Absent));
-        send(&mut app, Message::Remote(RemoteState::Identified(touch())));
-        assert!(Arc::ptr_eq(&cancel, &cancel_flag(&app)));
+        assert_eq!(after_read(&app), Some(AfterRead::Close));
+        send(&mut app, unplugged());
+        send(&mut app, plugged_in());
+        assert_eq!(after_read(&app), Some(AfterRead::Close));
+        assert!(closes(
+            &mut app,
+            Message::RemoteRead(ReadOutcome::Cancelled)
+        ));
+    }
+
+    /// When the read that ends after a request to close reports that the flag may still be set,
+    /// the window stays open with the warning, and a later request closes it.
+    #[test]
+    fn stays_open_when_the_flag_may_still_be_set() {
+        let mut app = App::new(Language::English);
+        send(&mut app, plugged_in());
+        send(&mut app, Message::CloseRequested);
         assert_eq!(
-            app.update(Message::RemoteRead(ReadOutcome::Cancelled))
+            app.update(Message::RemoteRead(ReadOutcome::FlagMaybeSet))
                 .units(),
-            1
+            0
         );
-        assert!(app.reading.is_none());
+        assert_eq!(
+            app.content().problem,
+            Some(ENGLISH.developer_flag_may_be_set)
+        );
+        assert!(closes(&mut app, Message::CloseRequested));
     }
 
     /// A failed save is reported, a cancelled one changes nothing, and a successful one clears

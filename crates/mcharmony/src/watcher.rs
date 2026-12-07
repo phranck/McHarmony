@@ -10,6 +10,8 @@ use iced::futures::Stream;
 use iced::futures::channel::mpsc::{self, UnboundedSender};
 use mcharmony_protocol::{HidApi, SysInfo, identify, is_connected};
 
+use crate::remote_read::USB_UNAVAILABLE;
+
 /// How long the watcher waits between two looks at the USB device list. One second makes a
 /// plugged remote appear without a noticeable delay while costing next to nothing.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -27,6 +29,14 @@ pub enum RemoteState {
     Unreadable,
     /// The system gives no access to USB devices, so the watcher cannot look for a remote.
     UsbUnavailable,
+}
+
+impl RemoteState {
+    /// Returns whether the state is [`RemoteState::Identified`].
+    #[must_use]
+    pub fn is_identified(&self) -> bool {
+        matches!(self, Self::Identified(_))
+    }
 }
 
 /// Remembers whether the remote was present at the last look, so that only changes are reported.
@@ -74,7 +84,7 @@ fn watch(sender: &UnboundedSender<RemoteState>) {
     let mut api = match HidApi::new() {
         Ok(api) => api,
         Err(error) => {
-            eprintln!("USB access is not available: {error}");
+            eprintln!("{USB_UNAVAILABLE}: {error}");
             let _ = sender.unbounded_send(RemoteState::UsbUnavailable);
             return;
         }

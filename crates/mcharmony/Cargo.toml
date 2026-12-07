@@ -7,11 +7,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+ctrlc.workspace = true
 iced.workspace = true
 image.workspace = true
 mcharmony-config.workspace = true
 mcharmony-protocol.workspace = true
 rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sys-locale.workspace = true
 thiserror.workspace = true
 ttf-parser.workspace = true

@@ -1702,11 +1702,13 @@ dependencies = [
 name = "mcharmony"
 version = "0.1.0"
 dependencies = [
+ "ctrlc",
  "iced",
  "image",
  "mcharmony-config",
  "mcharmony-protocol",
  "rfd",
+ "serde",
  "serde_json",
  "sys-locale",
  "thiserror 2.0.21",
