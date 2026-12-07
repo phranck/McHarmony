@@ -28,11 +28,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import images  # noqa: E402
 import outline  # noqa: E402
+import pipeline  # noqa: E402
+from pipeline import LayerState  # noqa: E402
 
-#: Size of the @1x canvas in pixels and its resolution. The canvas is centered on the body and leaves 2 mm around
-#: the 56 x 186.5 mm body, so the soft edge of the render stays inside.
+#: Width of the @1x canvas in pixels. The canvas is centered on the body and leaves 2 mm beside it, so the soft edge
+#: of the render stays inside.
 IMAGE_WIDTH = 180
+#: Height of the @1x canvas in pixels. It leaves 2 mm beyond either end of the body.
 IMAGE_HEIGHT = 576
+#: Pixels per millimeter of the @1x canvas.
 PIXELS_PER_MM = 3
 #: The scales every image exists in. @5x is 900 x 2880 pixels, enough to draw the remote 1440 points high on a screen
 #: with two pixels per point. The smaller scales spare the app from shrinking the @5x image far.
@@ -55,35 +59,41 @@ PNG_COMPRESSION = 100
 #: border to whole pixels cannot shift it.
 BORDER_NUDGE = 0.25
 
-#: Cycles settings. A fixed seed and a fixed sample count make every run produce the same pixels.
+#: Cycles samples per pixel. A fixed sample count and SEED make every run produce the same pixels.
 SAMPLES = 256
+#: Cycles' random seed, fixed so every run produces the same pixels.
 SEED = 7
 #: Width in pixels of the filter that spreads each sample over the pixels around it. Cycles' default is 1.5; 1.0
 #: spreads an edge over fewer pixels and still smooths it, which keeps the thin label strokes sharp.
 PIXEL_FILTER_WIDTH = 1.0
 #: Height of the camera above the origin, in meters. It only has to clear the model.
 CAMERA_HEIGHT = 0.1
+#: Distance from the camera where it starts to see, in meters, a hundredth of CAMERA_HEIGHT.
+CAMERA_CLIP_START = 0.001
+#: Distance from the camera where it stops seeing, in meters, twice CAMERA_HEIGHT, well past the model.
+CAMERA_CLIP_END = 0.2
 
-#: Lighting in meters and watts, tuned so the top face, the keys and the grip come out as bright as in the front view.
-#: Four soft lights stand at 45 degrees on the diagonals, like the soft boxes of a product shot. Every side of a key
-#: gets light, so a key casts only a faint shadow on the face. The strongest comes from the upper left and gives the
-#: keys their shading. Each disk stays more than 20 degrees away from straight up, because the glossy face would
-#: otherwise mirror it into the camera wherever its smoothed normals tilt by a few degrees.
+#: Color of the dim gray world around the remote, as linear RGBA.
 WORLD_COLOR = (0.03, 0.03, 0.032, 1.0)
+#: The soft lights, each a location in meters and an energy in watts, tuned so the top face, the keys and the grip come
+#: out as bright as in the front view. They stand at 45 degrees on the diagonals, like the soft boxes of a product shot.
+#: Every side of a key gets light, so a key casts only a faint shadow on the face. The strongest comes from the upper
+#: left and gives the keys their shading. Each disk stays more than 20 degrees away from straight up, because the glossy
+#: face would otherwise mirror it into the camera wherever its smoothed normals tilt by a few degrees.
 SOFT_LIGHTS = (
     ((-0.23, 0.23, 0.33), 1.7),
     ((0.23, -0.23, 0.33), 1.2),
     ((0.23, 0.23, 0.33), 0.72),
     ((-0.23, -0.23, 0.33), 0.72),
 )
+#: Diameter of each soft light's disk, in meters.
 SOFT_LIGHT_SIZE = 0.35
-#: Lights that only show in reflections and cast no shadow. The first one stands high above the top end: the satin key
-#: caps reflect it more where they face the top end, which shows the dip of the rockers as in the front view. Its
-#: center stands 40 degrees and its rim 15 degrees away from straight up, outside the narrow reflection of the glossy
-#: face. The second, lower above the top end,
-#: draws the bright line along the upper edge of every key. The others stand below the horizon around the remote,
-#: like the white ground of a product shot, and draw the thin bright line along the outer rim of the body. Each entry
-#: is a location and an energy.
+#: Lights that only show in reflections and cast no shadow, each a location in meters and an energy in watts. The
+#: first one stands high above the top end: the satin key caps reflect it more where they face the top end, which shows
+#: the dip of the rockers as in the front view. Its center stands 40 degrees and its rim 15 degrees away from straight
+#: up, outside the narrow reflection of the glossy face. The second, lower above the top end, draws the bright line
+#: along the upper edge of every key. The others stand below the horizon around the remote, like the white ground of a
+#: product shot, and draw the thin bright line along the outer rim of the body.
 RIM_LIGHTS = (
     ((0.0, 0.27, 0.32), 1.2),
     ((0.0, 0.36, 0.17), 2.0),
@@ -92,6 +102,7 @@ RIM_LIGHTS = (
     ((-0.38, 0.0, -0.12), 0.4),
     ((0.0, -0.38, -0.12), 0.2),
 )
+#: Diameter of each rim light's disk apart from the first, in meters.
 RIM_LIGHT_SIZE = 0.15
 #: Size of the first, high rim light. It is large, so the caps mirror a wide area of it and their brightness follows
 #: the few degrees a rocker top tilts, not the smaller tilts that smoothing leaves on a flat cap.
@@ -100,22 +111,28 @@ HIGH_RIM_LIGHT_SIZE = 0.4
 #: glTF scenes are sized in meters.
 METERS_PER_MM = 0.001
 
-#: Lit state: the label glows in its own color and the cap glows faintly white.
+#: Emission strength of a lit key's label, which glows in its own color.
 LIT_LABEL_EMISSION = 2.5
+#: Emission strength of a lit key's cap, which glows faintly white.
 LIT_CAP_EMISSION = 0.06
+#: Emission color of a lit key's cap, white as linear RGBA.
+LIT_CAP_COLOR = (1.0, 1.0, 1.0, 1.0)
 #: Pressed state: the cap and its label go down by the key's travel and darken by this factor.
 PRESSED_DARKEN = 0.62
 
 #: The part that is cut out of every image, because the app draws the screen there.
 DISPLAY_PART = "display"
-#: The key states, which are also the folder names of the layers.
-STATES = ("lit", "pressed")
+#: Decimals of the display rectangle in `buttons.json`, a thousandth of an @1x pixel.
+DISPLAY_RECT_DECIMALS = 3
+#: Number of the arguments that every run needs: the glb, the key list and the output directory. A mode may follow.
+REQUIRED_ARGUMENTS = 3
 
 
 def arguments():
     """Return the glb path, the key list path, the output directory and the mode, None for a full run."""
-    args = sys.argv[sys.argv.index("--") + 1 :]
-    return Path(args[0]), Path(args[1]), Path(args[2]), args[3] if len(args) > 3 else None
+    args = pipeline.script_arguments()
+    mode = args[REQUIRED_ARGUMENTS] if len(args) > REQUIRED_ARGUMENTS else None
+    return Path(args[0]), Path(args[1]), Path(args[2]), mode
 
 
 def reset_scene():
@@ -160,8 +177,8 @@ def add_camera(scene):
     data.type = "ORTHO"
     data.sensor_fit = "VERTICAL"
     data.ortho_scale = IMAGE_HEIGHT / PIXELS_PER_MM * METERS_PER_MM
-    data.clip_start = CAMERA_HEIGHT / 100
-    data.clip_end = CAMERA_HEIGHT * 2
+    data.clip_start = CAMERA_CLIP_START
+    data.clip_end = CAMERA_CLIP_END
     camera = bpy.data.objects.new("camera", data)
     camera.location = (0.0, 0.0, CAMERA_HEIGHT)
     scene.collection.objects.link(camera)
@@ -306,13 +323,13 @@ class KeyState:
         return principled(copy)
 
     def apply(self, state):
-        """Change the key's objects to the state "lit" or "pressed"."""
+        """Change the key's objects to a `LayerState`."""
         for obj in self.objects:
             shader = self.private_shader(obj)
             base = shader.inputs["Base Color"].default_value
-            if state == "lit":
+            if state is LayerState.LIT:
                 is_cap = obj is self.cap
-                shader.inputs["Emission Color"].default_value = (1.0, 1.0, 1.0, 1.0) if is_cap else tuple(base)
+                shader.inputs["Emission Color"].default_value = LIT_CAP_COLOR if is_cap else tuple(base)
                 shader.inputs["Emission Strength"].default_value = LIT_CAP_EMISSION if is_cap else LIT_LABEL_EMISSION
             else:
                 shader.inputs["Base Color"].default_value = (
@@ -339,7 +356,12 @@ class KeyState:
 def display_rect(objects):
     """Return the display area as an @1x pixel rectangle `{x, y, width, height}`."""
     x0, y0, x1, y1 = pixel_bounds([objects[DISPLAY_PART]], 1)
-    return {"x": round(x0, 3), "y": round(y0, 3), "width": round(x1 - x0, 3), "height": round(y1 - y0, 3)}
+    return {
+        "x": round(x0, DISPLAY_RECT_DECIMALS),
+        "y": round(y0, DISPLAY_RECT_DECIMALS),
+        "width": round(x1 - x0, DISPLAY_RECT_DECIMALS),
+        "height": round(y1 - y0, DISPLAY_RECT_DECIMALS),
+    }
 
 
 def render_layers(scene, objects, key_list, output):
@@ -357,7 +379,7 @@ def render_layers(scene, objects, key_list, output):
         rect = layer_rect(key_objects)
         rects.append(rect)
         state = KeyState(key_objects, objects[key["cap"]] if key["cap"] else None, key["travel"])
-        for state_name in STATES:
+        for state_name in LayerState:
             state.apply(state_name)
             for scale in SCALES:
                 render(scene, layer_path(output, state_name, key["id"], scale), scale, rect)
@@ -375,7 +397,9 @@ def key_outlines(output, key_list, rects):
     """
     canvas = (IMAGE_WIDTH, IMAGE_HEIGHT)
     alphas = [
-        images.layer_alpha_on_canvas(layer_path(output, "lit", key["id"], OUTLINE_SCALE), rect, OUTLINE_SCALE, canvas)
+        images.layer_alpha_on_canvas(
+            layer_path(output, LayerState.LIT, key["id"], OUTLINE_SCALE), rect, OUTLINE_SCALE, canvas
+        )
         for key, rect in zip(key_list, rects, strict=True)
     ]
     result = []
@@ -402,13 +426,13 @@ def main():
     objects[DISPLAY_PART].is_holdout = True
 
     if mode == BASE_ONLY:
-        render(scene, output / images.scaled_name("base", PREVIEW_SCALE), PREVIEW_SCALE)
+        render(scene, output / images.scaled_name(pipeline.BASE_IMAGE, PREVIEW_SCALE), PREVIEW_SCALE)
         return
     if mode == OUTLINES_ONLY:
         rects = [layer_rect([objects[name] for name in key["parts"]]) for key in key_list]
     else:
         for scale in SCALES:
-            render(scene, output / images.scaled_name("base", scale), scale)
+            render(scene, output / images.scaled_name(pipeline.BASE_IMAGE, scale), scale)
         rects = render_layers(scene, objects, key_list, output)
     outlines = key_outlines(output, key_list, rects)
     document = {
@@ -421,7 +445,7 @@ def main():
             for key, rect, polygon in zip(key_list, rects, outlines, strict=True)
         ],
     }
-    (output / "buttons.json").write_text(json.dumps(document, indent=2) + "\n")
+    (output / pipeline.BUTTONS_FILE).write_text(json.dumps(document, indent=2) + "\n")
 
 
 if __name__ == "__main__":

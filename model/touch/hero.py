@@ -4,10 +4,9 @@ Run it inside Blender, after `export.sh` has written `renders/`:
 
     blender --background --factory-startup --python hero.py -- renders/base@5x.png ../../docs/images/hero.png
 
-The Touch lies on its side with its top end to the right, so its labels read from top to bottom, on a dark
-gradient. The image has rounded
-corners with transparency outside them, because GitHub drops any corner radius set in a README's
-markup.
+The Touch lies on its side on a dark gradient, with its top end to the right, so its labels read from top to bottom.
+The image has rounded corners with transparency outside them, because GitHub drops any corner radius set in a
+README's markup.
 """
 
 import sys
@@ -18,6 +17,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import images  # noqa: E402
+import pipeline  # noqa: E402
 
 #: Width of the hero image in pixels.
 HERO_WIDTH = 1600
@@ -39,9 +39,9 @@ QUARTER_TURNS = -1
 
 
 def arguments():
-    """Return the base render and the hero file from the arguments after `--`."""
-    args = sys.argv[sys.argv.index("--") + 1 :]
-    return Path(args[0]), Path(args[1])
+    """Return the base render and the hero file, the script's two arguments."""
+    base, hero = pipeline.script_arguments()
+    return Path(base), Path(hero)
 
 
 def shrunk(pixels, factor):
@@ -54,8 +54,10 @@ def shrunk(pixels, factor):
     """
     height, width = pixels.shape[0] // factor, pixels.shape[1] // factor
     blocks = pixels.reshape(height, factor, width, factor, images.RGBA_CHANNELS)
-    alpha = blocks[..., 3:].mean(axis=(1, 3))
-    color = (blocks[..., :3] * blocks[..., 3:]).mean(axis=(1, 3))
+    # The reshape puts the rows of a block on axis 1 and its columns on axis 3.
+    block_axes = (1, 3)
+    alpha = blocks[..., images.ALPHA_CHANNEL :].mean(axis=block_axes)
+    color = (blocks[..., : images.COLOR_CHANNELS] * blocks[..., images.ALPHA_CHANNEL :]).mean(axis=block_axes)
     return np.concatenate([np.divide(color, alpha, out=np.zeros_like(color), where=alpha > 0), alpha], axis=-1)
 
 
@@ -63,7 +65,7 @@ def background():
     """Return the opaque background: a vertical gradient from `BACKGROUND_TOP` to `BACKGROUND_BOTTOM`."""
     ramp = np.linspace(0.0, 1.0, HERO_HEIGHT)[:, None, None]
     top, bottom = np.array(BACKGROUND_TOP), np.array(BACKGROUND_BOTTOM)
-    rgb = np.broadcast_to(top + (bottom - top) * ramp, (HERO_HEIGHT, HERO_WIDTH, 3))
+    rgb = np.broadcast_to(top + (bottom - top) * ramp, (HERO_HEIGHT, HERO_WIDTH, images.COLOR_CHANNELS))
     return np.concatenate([rgb, np.ones((HERO_HEIGHT, HERO_WIDTH, 1))], axis=-1)
 
 
@@ -78,8 +80,9 @@ def placed_over(back, front):
     top = (back.shape[0] - front.shape[0]) // 2
     left = (back.shape[1] - front.shape[1]) // 2
     region = result[top : top + front.shape[0], left : left + front.shape[1]]
-    alpha = front[..., 3:]
-    region[..., :3] = front[..., :3] * alpha + region[..., :3] * (1 - alpha)
+    alpha = front[..., images.ALPHA_CHANNEL :]
+    color = slice(images.COLOR_CHANNELS)
+    region[..., color] = front[..., color] * alpha + region[..., color] * (1 - alpha)
     return result
 
 
@@ -100,11 +103,12 @@ def main():
     base_path, hero_path = arguments()
     touch = shrunk(np.rot90(images.load_rgba(base_path), QUARTER_TURNS), SHRINK)
     hero = placed_over(background(), touch)
-    hero[..., 3] = corner_mask()
+    hero[..., images.ALPHA_CHANNEL] = corner_mask()
     hero_path.parent.mkdir(parents=True, exist_ok=True)
     images.save_rgba(hero_path, hero)
     images.strip_text_chunks(hero_path)
     print(f"{hero_path}: {HERO_WIDTH} x {HERO_HEIGHT}")
 
 
-main()
+if __name__ == "__main__":
+    main()

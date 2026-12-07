@@ -13,6 +13,8 @@ scale and move them into model coordinates in millimeters.
 import math
 from dataclasses import dataclass
 
+from shapes import mirrored_x
+
 #: Straight segments that approximate a full circle in a stroke. 48 keeps a 2 mm letter bowl within 0.005 mm of the
 #: true curve.
 FULL_CIRCLE_SEGMENTS = 48
@@ -25,6 +27,9 @@ LETTER_SPACING = 0.15
 
 #: Height of lowercase letters such as e, n and u, in cap heights.
 X_HEIGHT = 0.72
+
+#: Height of the middle of the cap-height box, in cap heights. `text` centers a string on it.
+CAP_BOX_MIDDLE = 0.5
 
 #: Height of the dot of an i, in cap heights.
 DOT_HEIGHT = 0.96
@@ -201,15 +206,6 @@ def _triangle_left(tip_x, base_x, half_height):
     return [(base_x, half_height), (tip_x, 0.0), (base_x, -half_height)]
 
 
-def _mirrored_x(points):
-    """Return the points mirrored at the y axis.
-
-    @param points: the points.
-    @returns: the mirrored points.
-    """
-    return [(-x, y) for x, y in points]
-
-
 def _bar(length, thickness):
     """Return a flat bar with round ends, centered on the origin.
 
@@ -228,8 +224,8 @@ ICONS = {
     "pause": [Fill([(x0, 0.5), (x0, -0.5), (x0 + 0.27, -0.5), (x0 + 0.27, 0.5)]) for x0 in (-0.39, 0.12)],
     "rewind": [Fill(_triangle_left(-0.84, -0.02, 0.5)), Fill(_triangle_left(0.0, 0.82, 0.5))],
     "fastForward": [
-        Fill(_mirrored_x(_triangle_left(-0.84, -0.02, 0.5))),
-        Fill(_mirrored_x(_triangle_left(0.0, 0.82, 0.5))),
+        Fill(mirrored_x(_triangle_left(-0.84, -0.02, 0.5))),
+        Fill(mirrored_x(_triangle_left(0.0, 0.82, 0.5))),
     ],
     "record": [Fill(arc(0.0, 0.0, 0.5, 0.5, 0, 360)[:-1])],
     "stop": [Fill([(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)])],
@@ -283,7 +279,11 @@ def text(string, height, center):
         offset_x = cursor
         components.extend(
             transform(
-                component, lambda x, y, dx=offset_x: (center[0] + (dx + x) * height, center[1] + (y - 0.5) * height)
+                component,
+                lambda point_x, point_y, start_x=offset_x: (
+                    center[0] + (start_x + point_x) * height,
+                    center[1] + (point_y - CAP_BOX_MIDDLE) * height,
+                ),
             )
             for component in glyph
         )
@@ -291,17 +291,16 @@ def text(string, height, center):
     return components
 
 
-def icon(name, size, center, stretch=(1.0, 1.0)):
+def icon(name, size, center):
     """Place an icon in model coordinates.
 
     @param name: a key of `ICONS`.
     @param size: height of the icon box in millimeters.
     @param center: (x, y) of the icon center.
-    @param stretch: factors per axis on top of `size`, for example to lengthen a color bar.
     @returns: the scaled and moved components.
     """
     return [
-        transform(component, lambda x, y: (center[0] + x * size * stretch[0], center[1] + y * size * stretch[1]))
+        transform(component, lambda point_x, point_y: (center[0] + point_x * size, center[1] + point_y * size))
         for component in ICONS[name]
     ]
 
@@ -314,5 +313,5 @@ def transform(component, mapping):
     @returns: a component of the same kind.
     """
     if isinstance(component, Fill):
-        return Fill([mapping(x, y) for x, y in component.outline])
-    return Strokes([[mapping(x, y) for x, y in stroke] for stroke in component.strokes])
+        return Fill([mapping(*point) for point in component.outline])
+    return Strokes([[mapping(*point) for point in stroke] for stroke in component.strokes])

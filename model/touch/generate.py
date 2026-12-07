@@ -9,23 +9,27 @@ generated from `layout.py` and `glyphs.py`. Neither file is edited by hand.
 import json
 import math
 import sys
+from enum import Enum
 from itertools import pairwise
 from pathlib import Path
+from typing import NamedTuple
 
 import glyphs
-import layout as L
-from shapes import DUPLICATE_POINT_DISTANCE, counterclockwise, rounded_rect
+import layout
+from shapes import DUPLICATE_POINT_DISTANCE, counterclockwise, rounded_rect, without_duplicates
 
-#: File names inside the build directory.
+#: File name of the Forma model inside the build directory.
 MODEL_FILE = "touch.forma"
+#: File name of the key list inside the build directory, which `render.py` reads.
 KEY_LIST_FILE = "keys.json"
 
 #: Height above every part, so cutters always pass through the top.
 CUTTER_TOP_Z = 25.0
 #: Extra reach of a cutter past the surfaces it cuts, so no cutter face is coplanar with a face of its target.
 CUTTER_MARGIN = 1.0
-#: Rounding segments of the top edge of a key cap and of the top face.
+#: Rounding segments of the top edge of a key cap.
 EDGE_SEGMENTS = 8
+#: Rounding segments of the top edge of the top face.
 FACE_EDGE_SEGMENTS = 5
 #: Smoothing angle for shading: faces meeting at a smaller angle are shaded as one curved surface.
 SMOOTH_ANGLE = 35
@@ -40,10 +44,11 @@ JOINT_ANGLE_DEG = 12
 INK_SINK = 0.013
 #: Radius of a dot, such as the dot of an i, relative to the stroke radius.
 DOT_SCALE = 1.35
-#: A filled ink area reaches this far below its surface and as far above it as a flattened stroke, so filled and
-#: stroked labels stand equally high.
+#: Depth to which a filled ink area reaches below its surface.
 FILL_DEPTH = 0.05
-FILL_RISE = L.INK_STROKE_RADIUS * L.INK_FLATTENING - INK_SINK
+#: Height to which a filled ink area reaches above its surface: as high as a flattened stroke, so filled and stroked
+#: labels stand equally high.
+FILL_RISE = layout.INK_STROKE_RADIUS * layout.INK_FLATTENING - INK_SINK
 #: Segments of the cylinder that shapes the top of the grip. 256 keep its 40 mm radius within 0.003 mm.
 GRIP_CYLINDER_SEGMENTS = 256
 #: Height of the grip cylinder's crest above the face top, so no face of the cylinder lies in the plane of the top.
@@ -56,34 +61,85 @@ GRIP_BLOCK_OVERLAP = 0.5
 LENGTH_DECIMALS = 4
 
 
+class Box(NamedTuple):
+    """An axis-aligned rectangle in model millimeters, with y pointing up.
+
+    @property left: smallest x.
+    @property bottom: smallest y.
+    @property right: largest x.
+    @property top: largest y.
+    """
+
+    left: float
+    bottom: float
+    right: float
+    top: float
+
+
+class Overlap(Enum):
+    """How a label component's bounds relate to the clip rectangle of its key."""
+
+    #: The component lies wholly inside the clip and is kept as it is.
+    INSIDE = "inside"
+    #: The component lies wholly outside the clip, on the other half of a shared cap, and is left out.
+    OUTSIDE = "outside"
+    #: The component crosses the clip's edge and is cut to it.
+    ACROSS = "across"
+
+
 def number(value):
-    """Format a length with LENGTH_DECIMALS decimals and no trailing zeros."""
+    """Format a length for the Forma script.
+
+    @param value: the length in millimeters.
+    @returns: the value with LENGTH_DECIMALS decimals and no trailing zeros, and "0" for zero of either sign.
+    """
     text = f"{value:.{LENGTH_DECIMALS}f}".rstrip("0").rstrip(".")
     return "0" if text in ("-0", "") else text
 
 
 def points2d(points):
-    """Format an outline as a Forma list of 2D points."""
-    return "[" + ",".join(f"({number(x)},{number(y)})" for x, y in points) + "]"
+    """Format an outline as a Forma list of 2D points.
+
+    @param points: the (x, y) points in millimeters.
+    @returns: the Forma list literal.
+    """
+    return "[" + ",".join(f"({number(point_x)},{number(point_y)})" for point_x, point_y in points) + "]"
 
 
-def points3d(points, z=0.0):
-    """Format a stroke as a Forma list of 3D points at height `z`."""
-    return "[" + ",".join(f"({number(x)},{number(y)},{number(z)})" for x, y in points) + "]"
+def points3d(points, height=0.0):
+    """Format a stroke as a Forma list of 3D points at one height.
+
+    @param points: the (x, y) points in millimeters.
+    @param height: the z of every point; 0, the default, as the stroke is moved into place afterwards.
+    @returns: the Forma list literal.
+    """
+    return (
+        "[" + ",".join(f"({number(point_x)},{number(point_y)},{number(height)})" for point_x, point_y in points) + "]"
+    )
 
 
 def material(mat):
-    """Format the Forma call that gives a part the material `mat`."""
-    r, g, b = mat.rgb()
+    """Format the Forma call that gives a part a material.
+
+    @param mat: the `layout.Material`.
+    @returns: the `mat(...)` step with the material's name, sRGB color, metallic and roughness.
+    """
+    red, green, blue = mat.rgb()
     return (
-        f'mat("{mat.name}",color=({number(r)},{number(g)},{number(b)}),'
+        f'mat("{mat.name}",color=({number(red)},{number(green)},{number(blue)}),'
         f"metallic={number(mat.metallic)},roughness={number(mat.roughness)})"
     )
 
 
-def prism(outline, z0, z1):
-    """Format an extrusion of an outline between two heights."""
-    return f"extrude2d({points2d(counterclockwise(outline))},{number(z0)},{number(z1)})"
+def prism(outline, low_z, high_z):
+    """Format an extrusion of an outline between two heights.
+
+    @param outline: the outline in either order; it is made counterclockwise, as Forma wants it.
+    @param low_z: height of the bottom.
+    @param high_z: height of the top.
+    @returns: the `extrude2d(...)` expression.
+    """
+    return f"extrude2d({points2d(counterclockwise(outline))},{number(low_z)},{number(high_z)})"
 
 
 def heading_change(before, point, after):
@@ -91,22 +147,6 @@ def heading_change(before, point, after):
     heading_in = math.atan2(point[1] - before[1], point[0] - before[0])
     heading_out = math.atan2(after[1] - point[1], after[0] - point[0])
     return abs((math.degrees(heading_out - heading_in) + 180) % 360 - 180)
-
-
-def without_repeats(stroke):
-    """Return the stroke without consecutive points that coincide, as where an arc meets a line.
-
-    A closed stroke ends exactly on its first point. Forma's tube treats a
-    path as closed only when its ends are equal, and two ends that differ in
-    the last printed decimal read as a path that folds back on itself.
-    """
-    result = [stroke[0]]
-    for point in stroke[1:]:
-        if math.dist(point, result[-1]) > DUPLICATE_POINT_DISTANCE:
-            result.append(point)
-    if len(stroke) > 2 and math.dist(stroke[0], stroke[-1]) <= DUPLICATE_POINT_DISTANCE:
-        result[-1] = result[0]
-    return result
 
 
 def split_at_corners(stroke):
@@ -130,21 +170,23 @@ def split_at_corners(stroke):
 
 def stroke_ink(component, top_z):
     """Format a `Strokes` component as one flat ink solid on a surface at `top_z`."""
-    radius = number(L.INK_STROKE_RADIUS)
+    radius = number(layout.INK_STROKE_RADIUS)
     pieces = []
     joints = []
     for stroke in component.strokes:
         if len(stroke) == 1:
-            x, y = stroke[0]
-            pieces.append(f"sphere({number(L.INK_STROKE_RADIUS * DOT_SCALE)}) | move({number(x)},{number(y)},0)")
+            dot_x, dot_y = stroke[0]
+            pieces.append(
+                f"sphere({number(layout.INK_STROKE_RADIUS * DOT_SCALE)}) | move({number(dot_x)},{number(dot_y)},0)"
+            )
             continue
-        stroke_pieces, stroke_joints = split_at_corners(without_repeats(stroke))
+        stroke_pieces, stroke_joints = split_at_corners(without_duplicates(stroke, keep_closing_point=True))
         pieces.extend(f"tube({points3d(piece)},r={radius})" for piece in stroke_pieces)
         joints.extend(point for point in stroke_joints if point not in joints)
     text = pieces[0] + "".join(f" | add({piece})" for piece in pieces[1:])
     if joints:
         text += f" | add(sphere({radius}),at={points3d(joints)})"
-    return f"{text} | scale(1,1,{number(L.INK_FLATTENING)}) | move(0,0,{number(top_z - INK_SINK)})"
+    return f"{text} | scale(1,1,{number(layout.INK_FLATTENING)}) | move(0,0,{number(top_z - INK_SINK)})"
 
 
 def fill_ink(component, low_z, high_z):
@@ -168,57 +210,75 @@ def half_of_bent_cap(clip, split_y):
     @param split_y: y of the cap's middle, where the rectangle splits it.
     @returns: the Forma step that keeps the side of the plane the rectangle covers.
     """
-    if min(y for _, y in clip) >= split_y - DUPLICATE_POINT_DISTANCE:
+    if min(point_y for _, point_y in clip) >= split_y - DUPLICATE_POINT_DISTANCE:
         return f" | bisect(normal=(0,-1,0),offset={number(-split_y)})"
     return f" | bisect(normal=(0,1,0),offset={number(split_y)})"
 
 
-def surface_z(key, y):
-    """Return the height of a key's top at `y`: its `top_z`, less the dip of a rocker top there."""
-    return key.top_z - (key.shape.top_offset(y) if key.shape else 0.0)
+def surface_z(key, at_y):
+    """Return the height of a key's top.
+
+    @param key: the `layout.Key`.
+    @param at_y: the y where the height is wanted, in millimeters.
+    @returns: the key's `top_z`, less the dip of a rocker top there.
+    """
+    return key.top_z - (key.shape.top_offset(at_y) if key.shape else 0.0)
 
 
 def top_extreme_ys(key, box):
-    """Return the y values where a key's top is highest or lowest under a component's bounds `box`.
+    """Return the y values where a key's top is highest or lowest under a component's bounds.
 
     A rocker top is lowest in the middle of its cap and rises toward both
     ends, so the extremes lie at the ends of the box and, where the box spans
     the middle, there. A flat top has the same height everywhere.
+
+    @param key: the `layout.Key`.
+    @param box: the component's `Box`.
+    @returns: the box's bottom and top, and the dip's middle where the box spans it.
     """
     dip = key.shape.dip() if key.shape else None
-    ys = [box[1], box[3]]
-    if dip and box[1] < dip[0] < box[3]:
-        ys.append(dip[0])
-    return ys
+    extremes = [box.bottom, box.top]
+    if dip and box.bottom < dip.center_y < box.top:
+        extremes.append(dip.center_y)
+    return extremes
+
+
+def points_box(points):
+    """Return the `Box` around a list of (x, y) points."""
+    return Box(
+        min(point_x for point_x, _ in points),
+        min(point_y for _, point_y in points),
+        max(point_x for point_x, _ in points),
+        max(point_y for _, point_y in points),
+    )
 
 
 def bounds(component):
-    """Return (x0, y0, x1, y1) around every point of a glyph component, widened by the ink radius."""
+    """Return the `Box` around every point of a glyph component, widened by the ink radius."""
     if isinstance(component, glyphs.Fill):
         points = component.outline
     else:
         points = [point for stroke in component.strokes for point in stroke]
-    margin = L.INK_STROKE_RADIUS * DOT_SCALE
-    return (
-        min(x for x, _ in points) - margin,
-        min(y for _, y in points) - margin,
-        max(x for x, _ in points) + margin,
-        max(y for _, y in points) + margin,
-    )
+    margin = layout.INK_STROKE_RADIUS * DOT_SCALE
+    inner = points_box(points)
+    return Box(inner.left - margin, inner.bottom - margin, inner.right + margin, inner.top + margin)
 
 
 def overlap(box, clip):
-    """Tell how a component's bounds relate to an axis-aligned clip rectangle: "inside", "outside" or "across".
+    """Tell how a component's bounds relate to an axis-aligned clip rectangle.
 
     Every clip that cuts a labeled key is a rectangle (`layout.half_clip`), so its bounds are the rectangle itself.
+
+    @param box: the component's `Box`.
+    @param clip: the key's clip rectangle as a list of corners.
+    @returns: the `Overlap`.
     """
-    x0, y0 = min(x for x, _ in clip), min(y for _, y in clip)
-    x1, y1 = max(x for x, _ in clip), max(y for _, y in clip)
-    if box[0] >= x0 and box[2] <= x1 and box[1] >= y0 and box[3] <= y1:
-        return "inside"
-    if box[2] <= x0 or box[0] >= x1 or box[3] <= y0 or box[1] >= y1:
-        return "outside"
-    return "across"
+    area = points_box(clip)
+    if box.left >= area.left and box.right <= area.right and box.bottom >= area.bottom and box.top <= area.top:
+        return Overlap.INSIDE
+    if box.right <= area.left or box.left >= area.right or box.top <= area.bottom or box.bottom >= area.top:
+        return Overlap.OUTSIDE
+    return Overlap.ACROSS
 
 
 class Model:
@@ -255,12 +315,12 @@ class Model:
                 heights = [surface_z(key, y) for y in top_extreme_ys(key, box)]
                 ink = fill_ink(component, min(heights), max(heights))
             else:
-                ink = stroke_ink(component, surface_z(key, (box[1] + box[3]) / 2))
+                ink = stroke_ink(component, surface_z(key, (box.bottom + box.top) / 2))
             if key.clip:
                 relation = overlap(box, key.clip)
-                if relation == "outside":
+                if relation is Overlap.OUTSIDE:
                     continue
-                if relation == "across":
+                if relation is Overlap.ACROSS:
                     ink += f" | intersect({prism(key.clip, key.bottom_z - CUTTER_MARGIN, CUTTER_TOP_Z)})"
             helper = f"_l_{key.id}_{index}"
             self.emit(f"{helper} = {ink}")
@@ -278,16 +338,17 @@ class Model:
 
     def add_hole(self, key):
         """Emit the hole a key cap needs in the face, once per shared cap."""
-        clearance = L.KEY_CLEARANCE
+        clearance = layout.KEY_CLEARANCE
         outline = key.shape.outline(clearance)
         notch = key.shape.notch(clearance) if key.shape.notch else None
         if (outline, notch) in self.holes:
             return
         self.holes.append((outline, notch))
         name = f"_hole_{key.id}"
-        statement = f"{name} = {prism(outline, L.KEY_HOLE_FLOOR_Z, CUTTER_TOP_Z)}"
+        statement = f"{name} = {prism(outline, layout.KEY_HOLE_FLOOR_Z, CUTTER_TOP_Z)}"
         if notch:
-            statement += f" | cut({prism(notch, L.KEY_HOLE_FLOOR_Z - CUTTER_MARGIN, CUTTER_TOP_Z + CUTTER_MARGIN)})"
+            notch_prism = prism(notch, layout.KEY_HOLE_FLOOR_Z - CUTTER_MARGIN, CUTTER_TOP_Z + CUTTER_MARGIN)
+            statement += f" | cut({notch_prism})"
         self.emit(statement)
         self.face_cutters.append(name)
 
@@ -301,7 +362,7 @@ class Model:
         above the top, so they hide the cap under them in every view from above.
         """
         dip = key.shape.dip()
-        depth = dip[3] if dip else 0.0
+        depth = dip.depth if dip else 0.0
         cap = (
             f"{prism(key.shape.outline(0.0), key.bottom_z - depth, key.top_z - depth)}"
             f" | bevel(top_rim,{number(key.edge_radius)},segs={EDGE_SEGMENTS})"
@@ -314,10 +375,10 @@ class Model:
         if dip:
             # Bending comes after the hole and the notch, because booleans fail on the mesh it leaves. It moves their
             # walls along y by less than 0.1 mm.
-            cap += f' | deform("bend",axis=y,angle={number(dip[2])})'
+            cap += f' | deform("bend",axis=y,angle={number(dip.angle_deg)})'
         helpers = self.add_labels(key)
         if key.clip and dip:
-            cap += half_of_bent_cap(key.clip, dip[0])
+            cap += half_of_bent_cap(key.clip, dip.center_y)
         elif key.clip:
             cap += f" | intersect({prism(key.clip, low, high)})"
         if not dip:
@@ -334,8 +395,8 @@ class Model:
 
     def add_keys(self):
         """Emit every key and collect the key list."""
-        for key in L.keys():
-            if key.kind == "printed":
+        for key in layout.keys():
+            if key.kind is layout.KeyKind.PRINTED:
                 parts = self.add_printed_key(key)
                 cap = None
             else:
@@ -345,9 +406,10 @@ class Model:
 
     def add_display(self):
         """Emit the display and its pocket in the face."""
-        display = rounded_rect(*L.DISPLAY_CENTER, L.DISPLAY_WIDTH, L.DISPLAY_HEIGHT, 0.0)
-        bottom = L.FACE_TOP_Z - L.DISPLAY_DEPTH
-        self.emit(f"display = {prism(display, bottom, L.FACE_TOP_Z + L.DISPLAY_RISE)} | {material(L.DISPLAY)}")
+        display = rounded_rect(*layout.DISPLAY_CENTER, layout.DISPLAY_WIDTH, layout.DISPLAY_HEIGHT, 0.0)
+        bottom = layout.FACE_TOP_Z - layout.DISPLAY_DEPTH
+        surface = prism(display, bottom, layout.FACE_TOP_Z + layout.DISPLAY_RISE)
+        self.emit(f"display = {surface} | {material(layout.DISPLAY)}")
         self.emit(f"_display_pocket = {prism(display, bottom, CUTTER_TOP_Z)}")
         self.face_cutters.append("_display_pocket")
 
@@ -359,16 +421,18 @@ class Model:
         the body's outline only, never along the edge between them.
         """
         self.emit(
-            f"_shell = {prism(L.body_outline(), L.FACE_BOTTOM_Z, L.FACE_TOP_Z)}"
-            f" | bevel(top_rim,{number(L.FACE_EDGE_RADIUS)},segs={FACE_EDGE_SEGMENTS})"
+            f"_shell = {prism(layout.body_outline(), layout.FACE_BOTTOM_Z, layout.FACE_TOP_Z)}"
+            f" | bevel(top_rim,{number(layout.FACE_EDGE_RADIUS)},segs={FACE_EDGE_SEGMENTS})"
         )
-        self.emit(f"_grip_region = {prism(L.grip_region(), L.FACE_BOTTOM_Z - CUTTER_MARGIN, CUTTER_TOP_Z)}")
+        self.emit(f"_grip_region = {prism(layout.grip_region(), layout.FACE_BOTTOM_Z - CUTTER_MARGIN, CUTTER_TOP_Z)}")
 
     def add_face(self):
         """Emit the glossy top face: the shell above the grip edge, with every hole, the display pocket and the printed
         labels cut out."""
         cutters = "".join(f" | cut({name})" for name in self.face_cutters)
-        self.emit(f"face = _shell | cut(_grip_region){cutters} | smooth(angle={SMOOTH_ANGLE}) | {material(L.FACE)}")
+        self.emit(
+            f"face = _shell | cut(_grip_region){cutters} | smooth(angle={SMOOTH_ANGLE}) | {material(layout.FACE)}"
+        )
 
     def add_body_and_grip(self):
         """Emit the gray lower body under the face and the grip at the bottom end.
@@ -380,27 +444,27 @@ class Model:
         and the crest the grip is therefore level with the face.
         """
         self.emit(
-            f"body = {prism(L.body_outline(), 0.0, L.FACE_BOTTOM_Z)}"
-            f" | smooth(angle={SMOOTH_ANGLE}) | {material(L.GRIP)}"
+            f"body = {prism(layout.body_outline(), 0.0, layout.FACE_BOTTOM_Z)}"
+            f" | smooth(angle={SMOOTH_ANGLE}) | {material(layout.GRIP)}"
         )
-        run = L.GRIP_EDGE_Y + L.BODY_LENGTH / 2
-        radius = (run * run + L.GRIP_DROP * L.GRIP_DROP) / (2 * L.GRIP_DROP)
-        block_start_y = L.GRIP_EDGE_Y - GRIP_BLOCK_OVERLAP
+        run = layout.GRIP_EDGE_Y + layout.BODY_LENGTH / 2
+        radius = (run * run + layout.GRIP_DROP * layout.GRIP_DROP) / (2 * layout.GRIP_DROP)
+        block_start_y = layout.GRIP_EDGE_Y - GRIP_BLOCK_OVERLAP
         above_crest = [
-            (-L.BODY_WIDTH, block_start_y),
-            (L.BODY_WIDTH, block_start_y),
-            (L.BODY_WIDTH, L.GRIP_EDGE_Y + L.BODY_LENGTH),
-            (-L.BODY_WIDTH, L.GRIP_EDGE_Y + L.BODY_LENGTH),
+            (-layout.BODY_WIDTH, block_start_y),
+            (layout.BODY_WIDTH, block_start_y),
+            (layout.BODY_WIDTH, layout.GRIP_EDGE_Y + layout.BODY_LENGTH),
+            (-layout.BODY_WIDTH, layout.GRIP_EDGE_Y + layout.BODY_LENGTH),
         ]
         self.emit(
-            f"_grip_top = cyl({number(radius)},{number(L.BODY_WIDTH * 2)},segs={GRIP_CYLINDER_SEGMENTS},axis=x)"
-            f" | align(x,center,0) | align(y,center,{number(L.GRIP_EDGE_Y)})"
-            f" | align(z,max,{number(L.FACE_TOP_Z + GRIP_CREST_RISE)})"
-            f" | add({prism(above_crest, L.FACE_BOTTOM_Z - CUTTER_MARGIN, CUTTER_TOP_Z)})"
+            f"_grip_top = cyl({number(radius)},{number(layout.BODY_WIDTH * 2)},segs={GRIP_CYLINDER_SEGMENTS},axis=x)"
+            f" | align(x,center,0) | align(y,center,{number(layout.GRIP_EDGE_Y)})"
+            f" | align(z,max,{number(layout.FACE_TOP_Z + GRIP_CREST_RISE)})"
+            f" | add({prism(above_crest, layout.FACE_BOTTOM_Z - CUTTER_MARGIN, CUTTER_TOP_Z)})"
         )
         self.emit(
             f"grip = _shell | intersect(_grip_region) | intersect(_grip_top)"
-            f" | smooth(angle={SMOOTH_ANGLE}) | {material(L.GRIP)}"
+            f" | smooth(angle={SMOOTH_ANGLE}) | {material(layout.GRIP)}"
         )
 
     def build(self):

@@ -25,8 +25,8 @@ def edge_loops(mask):
     following = {}
     rows, cols = np.nonzero(padded)
     for row, col in zip(rows.tolist(), cols.tolist(), strict=True):
-        x, y = col - 1, row - 1
-        corners = ((x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1))
+        left, top = col - 1, row - 1
+        corners = ((left, top), (left + 1, top), (left + 1, top + 1), (left, top + 1))
         neighbors = (padded[row - 1, col], padded[row, col + 1], padded[row + 1, col], padded[row, col - 1])
         for side, neighbor in enumerate(neighbors):
             if not neighbor:
@@ -152,6 +152,12 @@ def hull(mask):
     points = sorted({corner for loop in edge_loops(mask) for corner in corners_only(loop)})
 
     def turn(origin, first, second):
+        """Return the cross product of `first - origin` and `second - origin`.
+
+        @returns: a positive value when the path origin, first, second turns counterclockwise in the mathematical
+            sense, which is clockwise on screen with y pointing down, 0 when the points lie on a line, and a negative
+            value otherwise.
+        """
         return (first[0] - origin[0]) * (second[1] - origin[1]) - (first[1] - origin[1]) * (second[0] - origin[0])
 
     lower, upper = [], []

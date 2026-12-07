@@ -19,6 +19,10 @@ CHUNK_FIELD_LENGTH = 4
 CHUNK_OVERHEAD = 12
 #: Channels of an RGBA pixel.
 RGBA_CHANNELS = 4
+#: Channels of the color of an RGBA pixel, red, green and blue. The slice `[..., :COLOR_CHANNELS]` selects them.
+COLOR_CHANNELS = 3
+#: Index of the alpha channel of an RGBA pixel, after the color channels.
+ALPHA_CHANNEL = COLOR_CHANNELS
 
 
 def load_rgba(path):
@@ -71,7 +75,7 @@ def layer_alpha_on_canvas(path, rect, scale, canvas):
     @param canvas: the @1x canvas size as (width, height).
     @returns: an array of the canvas size at that scale, transparent outside the rectangle.
     """
-    alpha = load_rgba(path)[:, :, 3]
+    alpha = load_rgba(path)[:, :, ALPHA_CHANNEL]
     result = np.zeros((canvas[1] * scale, canvas[0] * scale), dtype=alpha.dtype)
     top, left = rect["y"] * scale, rect["x"] * scale
     result[top : top + alpha.shape[0], left : left + alpha.shape[1]] = alpha

@@ -24,19 +24,24 @@ DUPLICATE_POINT_DISTANCE = 1e-6
 CORNERS = ((1, 1, 0), (-1, 1, 90), (-1, -1, 180), (1, -1, 270))
 
 
-def without_duplicates(points):
-    """Return a closed outline without consecutive points that coincide.
+def without_duplicates(points, keep_closing_point=False):
+    """Return a list of points without consecutive points that coincide.
 
-    @param points: the outline as a list of (x, y) tuples.
-    @returns: the same outline with every point that lies within `DUPLICATE_POINT_DISTANCE` of its predecessor
-        dropped, the closing pair included.
+    @param points: the outline or stroke as a list of (x, y) tuples.
+    @param keep_closing_point: what happens when the last point coincides with the first. False, the default, drops
+        it, as an outline wants. True keeps it and makes it exactly equal to the first point, as a closed stroke wants:
+        Forma's tube treats a path as closed only when its ends are equal.
+    @returns: the points with every point that lies within `DUPLICATE_POINT_DISTANCE` of its predecessor dropped.
     """
     result = []
     for point in points:
         if not result or math.dist(point, result[-1]) > DUPLICATE_POINT_DISTANCE:
             result.append(point)
     if len(result) > 1 and math.dist(result[0], result[-1]) <= DUPLICATE_POINT_DISTANCE:
-        result.pop()
+        if keep_closing_point:
+            result[-1] = result[0]
+        else:
+            result.pop()
     return result
 
 
@@ -97,8 +102,11 @@ def turned_45(points, center):
     """
     cos45 = math.cos(math.pi / 4)
     return [
-        (center[0] + (x - center[0] - (y - center[1])) * cos45, center[1] + (x - center[0] + (y - center[1])) * cos45)
-        for x, y in points
+        (
+            center[0] + (point_x - center[0] - (point_y - center[1])) * cos45,
+            center[1] + (point_x - center[0] + (point_y - center[1])) * cos45,
+        )
+        for point_x, point_y in points
     ]
 
 
@@ -112,6 +120,15 @@ def counterclockwise(points):
     return list(points) if area > 0 else list(reversed(points))
 
 
+def mirrored_x(points):
+    """Return points mirrored at the y axis.
+
+    @param points: a list of (x, y) points.
+    @returns: the points with every x negated, in the same order.
+    """
+    return [(-point_x, point_y) for point_x, point_y in points]
+
+
 def mirrored_half(half):
     """Return the full outline of a shape that is symmetric about the y axis.
 
@@ -119,5 +136,5 @@ def mirrored_half(half):
         side to the bottom of the axis (x = 0).
     @returns: the counterclockwise full outline, with each point on the axis once.
     """
-    left = [(-x, y) for x, y in half[1:-1]]
+    left = mirrored_x(half[1:-1])
     return counterclockwise(without_duplicates(list(half) + list(reversed(left))))
