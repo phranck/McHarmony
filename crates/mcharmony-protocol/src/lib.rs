@@ -3,12 +3,15 @@
 //! The crate covers the MH frame codec, the handshake, reading files, parsing `/sys/sysinfo`,
 //! the hlapi channel and the proxy loop of a sync, as `docs/protocol/HARMONY-TOUCH-PROTOCOL.md`
 //! describes them. Its public interface is [`is_connected`] and [`identify`], which send nothing
-//! but the handshake and file reads, and [`capture_reverse_sync`], which also runs a reverse sync
-//! and writes nothing to the remote but hlapi requests. Frames, transports and sessions stay
-//! inside the crate. The `fixtures` feature adds the `fixtures` module, what the measured Touch
+//! but the handshake and file reads, [`capture_reverse_sync`], which also runs a reverse sync
+//! and writes nothing to the remote but hlapi requests, and [`read_configuration`], which reads
+//! the configuration files and writes nothing but hlapi requests and the developer flag
+//! `/tde/enable`, which it sets for the read and clears afterwards. Frames, transports and
+//! sessions stay inside the crate. The `fixtures` feature adds the `fixtures` module, what the measured Touch
 //! reported, for the tests of other crates.
 
 mod capture;
+mod configuration;
 mod error;
 #[cfg(test)]
 mod fake;
@@ -24,6 +27,7 @@ mod sysinfo;
 mod transport;
 
 pub use capture::{CaptureError, CaptureSummary, capture_reverse_sync};
+pub use configuration::{ConfigurationError, ConfigurationFile, read_configuration};
 pub use error::{Error, TransportError};
 pub use frame::{Command, RefusalCode};
 pub use hidapi::HidApi;

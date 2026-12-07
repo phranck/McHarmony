@@ -98,7 +98,8 @@ enum Fault {
 ///   numbers that follow the burst's. Once the announced size has arrived, and the
 ///   [`DONE_PACKET`] where the burst count announced one, the remote answers the burst.
 /// - A close answers with the handle. Closing `/sys/hlapi` after writing a request hands the
-///   request to the hlapi responder and offers its answer as the content of `/sys/hlapi`.
+///   request to the hlapi responder and offers its answer as the content of `/sys/hlapi`. Closing
+///   any other written file offers what was written as its content, so it reads back.
 #[derive(Debug)]
 pub struct FakeRemote {
     /// Every frame the session sent, in order, without padding.
@@ -407,12 +408,13 @@ impl FakeRemote {
     }
 
     /// Closes the file opened last and answers with its handle. A written hlapi request is
-    /// answered through the responder.
+    /// answered through the responder, and any other written file is offered with what was
+    /// written.
     fn answer_close(&mut self, sequence: u8) {
         let handle = if let Some(file) = self.writing.take() {
-            if file.path == HLAPI_PATH
-                && let Some(HlapiResponder(responder)) = self.hlapi.as_mut()
-            {
+            if file.path != HLAPI_PATH {
+                self.set_file(&file.path, file.content.clone());
+            } else if let Some(HlapiResponder(responder)) = self.hlapi.as_mut() {
                 let answer = responder(&String::from_utf8_lossy(&file.content));
                 self.set_file(HLAPI_PATH, answer.into_bytes());
             }

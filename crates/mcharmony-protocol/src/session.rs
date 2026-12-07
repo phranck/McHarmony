@@ -18,7 +18,7 @@ use crate::transport::{Report, Transport};
 
 /// How long to wait for the answer to a command frame. Handshake and file reads were tested on a
 /// Touch with this deadline.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long to wait for each data packet of a read burst. File reads were tested on a Touch with
 /// this deadline.
