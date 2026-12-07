@@ -78,13 +78,23 @@ mod tests {
     use crate::files::{DEVICE_LIST, PREFERENCES};
     use crate::fixtures;
 
-    /// A backup opens again with every file and every byte of each file.
+    /// A backup opens again with every file and every byte of each file, the files McHarmony does
+    /// not parse included.
     #[test]
     fn opens_a_saved_backup_with_identical_content() {
         let files = fixtures::files();
         let opened = decode_backup(&encode_backup(&files)).expect("the backup opens");
         assert_eq!(opened, files);
-        assert_eq!(opened.get(DEVICE_LIST), files.get(DEVICE_LIST));
+        for name in [
+            DEVICE_LIST,
+            fixtures::CONTEXT,
+            fixtures::PROTOCOL_LIST,
+            fixtures::LINEUP,
+            fixtures::FAVORITES,
+        ] {
+            assert!(files.get(name).is_some(), "the fixtures hold {name}");
+            assert_eq!(opened.get(name), files.get(name), "{name}");
+        }
         assert!(
             opened
                 .get(DEVICE_LIST)

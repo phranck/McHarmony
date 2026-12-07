@@ -3,7 +3,8 @@
 //!
 //! It holds two devices, `Example TV` and `Example Receiver`, and two activities, `Watch TV`
 //! and `Listen to Music`. The files list them in another order than the remote shows them, so
-//! that a test sees the sorting.
+//! that a test sees the sorting. Besides the files McHarmony parses, it holds one file of each
+//! other kind `index.json` lists, which a backup keeps unchanged.
 
 use crate::files::{ACTIVITY_LIST, ConfigurationFiles, DEVICE_LIST, MAP_LIST};
 use crate::model::{ActivityId, DeviceId};
@@ -38,13 +39,37 @@ const INDEX: &str = "index.json";
 /// Name of the file with the remote's own settings.
 const SETTINGS: &str = "Settings.json";
 
+/// Name of the file with the account and the place the remote belongs to, here with invented
+/// values in place of personal data.
+pub const CONTEXT: &str = "Context.json";
+
+/// Name of the file with the IR protocols the commands use.
+pub const PROTOCOL_LIST: &str = "ProtocolList.json";
+
+/// Name of the file with an invented channel lineup, `CS_` and the lineup's id.
+pub const LINEUP: &str = "CS_0123456789abcdef01234567.json";
+
+/// Name of the file with the favorite channels of [`TV`], `CD_` and the device's id.
+pub const FAVORITES: &str = "CD_3000001.json";
+
+/// Expands to the text of the fixture file `$name`, from the folder that holds every fixture.
+macro_rules! fixture {
+    ($name:literal) => {
+        include_str!(concat!("../fixtures/", $name))
+    };
+}
+
 /// Every file of the invented configuration, by name.
-const FILES: [(&str, &str); 5] = [
-    (INDEX, include_str!("../fixtures/index.json")),
-    (DEVICE_LIST, include_str!("../fixtures/DeviceList.json")),
-    (ACTIVITY_LIST, include_str!("../fixtures/ActivityList.json")),
-    (MAP_LIST, include_str!("../fixtures/MapList.json")),
-    (SETTINGS, include_str!("../fixtures/Settings.json")),
+const FILES: [(&str, &str); 9] = [
+    (INDEX, fixture!("index.json")),
+    (DEVICE_LIST, fixture!("DeviceList.json")),
+    (ACTIVITY_LIST, fixture!("ActivityList.json")),
+    (MAP_LIST, fixture!("MapList.json")),
+    (SETTINGS, fixture!("Settings.json")),
+    (CONTEXT, fixture!("Context.json")),
+    (PROTOCOL_LIST, fixture!("ProtocolList.json")),
+    (LINEUP, fixture!("CS_0123456789abcdef01234567.json")),
+    (FAVORITES, fixture!("CD_3000001.json")),
 ];
 
 /// Returns every file of the invented configuration, as a read of the remote would.
