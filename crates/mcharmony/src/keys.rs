@@ -15,7 +15,7 @@ use mcharmony_config::Button;
 use crate::picture::TOUCH_KEY_COUNT;
 
 /// A key of the Touch's picture, named by its `id` in `model/touch/renders/buttons.json`, which
-/// also names its layer files.
+/// also names its layer files and its focus ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TouchKey(pub &'static str);
 
@@ -132,8 +132,9 @@ mod tests {
             .iter()
             .filter(|key| {
                 Picture::HarmonyTouch
-                    .key_area(TouchKey(key), slot)
-                    .is_none()
+                    .focus_rings(&[TouchKey(key)], slot)
+                    .strokes
+                    .is_empty()
             })
             .collect();
         assert_eq!(missing, [] as [&&str; 0]);

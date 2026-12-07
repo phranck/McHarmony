@@ -5,11 +5,11 @@
 //! flickers along sharp edges. [`Pictures::handle`] therefore picks the smallest scale whose pixels
 //! still cover every device pixel the picture is drawn on.
 //!
-//! The render's size, its scales and its display area come from
+//! The render's size, its scales, its display area and the focus ring of every key come from
 //! `model/touch/renders/buttons.json`, which `build.rs` turns into the constants below.
 
 use iced::widget::image::Handle;
-use iced::{Rectangle, Size};
+use iced::{Point, Rectangle, Size};
 use mcharmony_protocol::Model;
 
 use crate::keys::TouchKey;
@@ -17,19 +17,84 @@ use crate::keys::TouchKey;
 include!(concat!(env!("OUT_DIR"), "/touch_render.rs"));
 
 /// Number of keys in the Touch's picture, the entries of `buttons` in `buttons.json`.
-pub const TOUCH_KEY_COUNT: usize = TOUCH_KEY_LAYERS.len();
+pub const TOUCH_KEY_COUNT: usize = TOUCH_KEY_RINGS.len();
 
-/// One key of the Touch's picture and its layers, an entry of [`TOUCH_KEY_LAYERS`].
+/// One cubic Bézier segment of a focus ring's centerline. It starts where the segment before it
+/// ends, or at the start of its path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Curve {
+    /// The control point the segment leaves its start toward.
+    pub control_a: Point,
+    /// The control point the segment arrives at its end from.
+    pub control_b: Point,
+    /// The point where the segment ends.
+    pub end: Point,
+}
+
+impl Curve {
+    /// Returns the segment with every point's distance from the picture's top left corner
+    /// multiplied by `zoom`.
+    fn scaled(self, zoom: f32) -> Self {
+        Self {
+            control_a: scaled(self.control_a, zoom),
+            control_b: scaled(self.control_b, zoom),
+            end: scaled(self.end, zoom),
+        }
+    }
+}
+
+/// One path of a key's focus ring at scale 1, an entry of the key's `ring` in `buttons.json`.
 #[derive(Debug)]
-struct KeyLayer {
+struct RingPath {
+    /// Whether the path ends at its start. A ring is open where another key comes too close.
+    closed: bool,
+    /// The first point of the path, in pixels from the render's top left corner.
+    start: Point,
+    /// The segments of the path, in pixels from the render's top left corner.
+    curves: &'static [Curve],
+}
+
+impl RingPath {
+    /// Returns the path as the window draws it when one pixel of the scale 1 render takes up
+    /// `zoom` logical pixels.
+    fn scaled(&self, zoom: f32) -> RingStroke {
+        RingStroke {
+            closed: self.closed,
+            start: scaled(self.start, zoom),
+            curves: self.curves.iter().map(|curve| curve.scaled(zoom)).collect(),
+        }
+    }
+}
+
+/// One key of the Touch's picture and its focus ring, an entry of [`TOUCH_KEY_RINGS`].
+#[derive(Debug)]
+struct KeyRing {
     /// The key, by its `id` in `buttons.json`.
     key: TouchKey,
-    /// The rectangle every layer of the key covers at scale 1, in whole pixels from the render's
-    /// top left corner, `layer` in `buttons.json`.
-    area: Rectangle,
-    /// The PNG files of the key lit, one per entry of [`TOUCH_SCALES`] in the same order. Each is
-    /// transparent outside the key.
-    lit: [&'static [u8]; TOUCH_SCALES.len()],
+    /// The paths of the centerline of the key's focus ring, `ring` in `buttons.json`.
+    paths: &'static [RingPath],
+}
+
+/// One path of the focus rings as the window strokes it, in logical pixels from the picture's
+/// top left corner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RingStroke {
+    /// Whether the path ends at its start.
+    pub closed: bool,
+    /// The first point of the path.
+    pub start: Point,
+    /// The segments of the path, each starting where the one before it ends.
+    pub curves: Vec<Curve>,
+}
+
+/// The focus rings of the marked keys, fitted to the picture: the centerline of every ring as
+/// paths, and the width their stroke has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FocusRings {
+    /// Width of the stroke in logical pixels.
+    pub width: f32,
+    /// The paths of every ring, key after key.
+    pub strokes: Vec<RingStroke>,
 }
 
 /// The pictures the window can show, one per supported remote model.
@@ -76,14 +141,23 @@ impl Picture {
         }
     }
 
-    /// Returns the rectangle in logical pixels from the picture's top left corner that the layers
-    /// of `key` cover when the picture is fitted into `slot`, or `None` when the picture has no
-    /// such key.
+    /// Returns the focus rings of `keys` when the picture is fitted into `slot`, in the order of
+    /// `keys`. A key the picture does not have gets none. The rings grow with the picture, their
+    /// stroke included.
     #[must_use]
-    pub fn key_area(self, key: TouchKey, slot: Size) -> Option<Rectangle> {
+    pub fn focus_rings(self, keys: &[TouchKey], slot: Size) -> FocusRings {
         match self {
             Self::HarmonyTouch => {
-                touch_key_index(key).map(|index| TOUCH_KEY_LAYERS[index].area * touch_zoom(slot))
+                let zoom = touch_zoom(slot);
+                FocusRings {
+                    width: TOUCH_RING_WIDTH * zoom,
+                    strokes: keys
+                        .iter()
+                        .filter_map(|&key| TOUCH_KEY_RINGS.iter().find(|ring| ring.key == key))
+                        .flat_map(|ring| ring.paths)
+                        .map(|path| path.scaled(zoom))
+                        .collect(),
+                }
             }
         }
     }
@@ -97,9 +171,6 @@ impl Picture {
 pub struct Pictures {
     /// The Touch's base render, one handle per entry of [`TOUCH_SCALES`] in the same order.
     touch: [Handle; TOUCH_SCALES.len()],
-    /// The lit layer of every key of the Touch, one array per entry of [`TOUCH_KEY_LAYERS`] in the
-    /// same order, each with one handle per entry of [`TOUCH_SCALES`].
-    touch_lit: [[Handle; TOUCH_SCALES.len()]; TOUCH_KEY_COUNT],
 }
 
 impl Pictures {
@@ -108,25 +179,6 @@ impl Pictures {
     pub fn new() -> Self {
         Self {
             touch: TOUCH_RENDERS.map(Handle::from_bytes),
-            touch_lit: TOUCH_KEY_LAYERS
-                .each_ref()
-                .map(|layer| layer.lit.map(Handle::from_bytes)),
-        }
-    }
-
-    /// Returns the handle of the lit layer of `key` in `picture`, in the same scale
-    /// [`Pictures::handle`] picks for the picture, or `None` when the picture has no such key.
-    #[must_use]
-    pub fn lit_handle(
-        &self,
-        picture: Picture,
-        key: TouchKey,
-        slot: Size,
-        scale_factor: f32,
-    ) -> Option<&Handle> {
-        match picture {
-            Picture::HarmonyTouch => touch_key_index(key)
-                .map(|index| &self.touch_lit[index][touch_scale_index(slot, scale_factor)]),
         }
     }
 
@@ -140,9 +192,9 @@ impl Pictures {
     }
 }
 
-/// Returns the index of `key` in [`TOUCH_KEY_LAYERS`], or `None` when the Touch has no such key.
-fn touch_key_index(key: TouchKey) -> Option<usize> {
-    TOUCH_KEY_LAYERS.iter().position(|layer| layer.key == key)
+/// Returns `point` with its distance from the picture's top left corner multiplied by `zoom`.
+fn scaled(point: Point, zoom: f32) -> Point {
+    Point::new(point.x * zoom, point.y * zoom)
 }
 
 /// Returns how many logical pixels one pixel of the scale 1 render takes up when the Touch is
@@ -274,64 +326,72 @@ mod tests {
         assert!(placement.display.y + placement.display.height < placement.size.height);
     }
 
-    /// The key `ok`, whose layers cover [`OK_LAYER`].
+    /// The key `ok`, whose ring runs closed inside its edge.
     const OK: TouchKey = TouchKey("ok");
 
-    /// The rectangle the layers of [`OK`] cover at scale 1, `layer` of `ok` in `buttons.json`.
-    const OK_LAYER: Rectangle = Rectangle {
-        x: 72.0,
-        y: 367.0,
-        width: 36.0,
-        height: 35.0,
+    /// The key `volumeUp`, the upper half of a rocker, whose ring is open toward the lower half.
+    const VOLUME_UP: TouchKey = TouchKey("volumeUp");
+
+    /// The start of the ring of [`OK`] at scale 1, `start` of its `ring` in `buttons.json`.
+    const OK_RING_START: Point = Point {
+        x: 104.05,
+        y: 384.75,
     };
 
-    /// A key's layer covers its rectangle from `buttons.json` at the render's own size, and grows
-    /// with the picture.
+    /// A key's ring starts where `buttons.json` puts it at the render's own size, and it grows
+    /// with the picture, its stroke included.
     #[test]
-    fn places_a_key_layer_from_buttons_json() {
+    fn scales_a_focus_ring_with_the_picture() {
         for zoom in ZOOMS {
             let slot = Size::new(WIDE_SLOT, render_height(1) * zoom);
-            let area = Picture::HarmonyTouch
-                .key_area(OK, slot)
-                .expect("the Touch has an ok key");
-            assert!(close(area.x, OK_LAYER.x * zoom));
-            assert!(close(area.y, OK_LAYER.y * zoom));
-            assert!(close(area.width, OK_LAYER.width * zoom));
-            assert!(close(area.height, OK_LAYER.height * zoom));
+            let rings = Picture::HarmonyTouch.focus_rings(&[OK], slot);
+            assert!(close(rings.width, TOUCH_RING_WIDTH * zoom));
+            let [stroke] = rings.strokes.as_slice() else {
+                panic!("OK has one ring path");
+            };
+            assert!(close(stroke.start.x, OK_RING_START.x * zoom));
+            assert!(close(stroke.start.y, OK_RING_START.y * zoom));
         }
     }
 
-    /// A key the picture does not have has no layer.
+    /// A ring is closed where no other key is near, and open where another key touches.
     #[test]
-    fn places_no_layer_for_an_unknown_key() {
+    fn opens_a_ring_only_toward_a_close_neighbor() {
         let slot = Size::new(WIDE_SLOT, render_height(1));
-        assert_eq!(
-            Picture::HarmonyTouch.key_area(TouchKey("keypad"), slot),
-            None
-        );
+        let closed = |key| {
+            Picture::HarmonyTouch
+                .focus_rings(&[key], slot)
+                .strokes
+                .iter()
+                .map(|stroke| stroke.closed)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(closed(OK), [true]);
+        assert_eq!(closed(VOLUME_UP), [false]);
     }
 
-    /// Every embedded lit layer is a PNG whose size is its scale times its rectangle's size, so it
-    /// covers exactly that rectangle at every scale.
+    /// Rings come in the order of the keys asked for, and a key the picture does not have gets
+    /// none.
     #[test]
-    fn embeds_every_lit_layer_at_its_size() {
-        for layer in &TOUCH_KEY_LAYERS {
-            for (bytes, scale) in layer.lit.iter().zip(TOUCH_SCALES) {
-                assert!(bytes.starts_with(PNG_SIGNATURE), "{:?}", layer.key);
-                let scale = f32::from(scale);
-                let size = (
-                    f64::from(read_u32(bytes, PNG_WIDTH_BYTES)),
-                    f64::from(read_u32(bytes, PNG_HEIGHT_BYTES)),
-                );
-                assert_eq!(
-                    size,
-                    (
-                        f64::from(layer.area.width * scale),
-                        f64::from(layer.area.height * scale)
-                    ),
-                    "{:?}",
-                    layer.key
-                );
+    fn draws_the_rings_of_the_known_keys_in_order() {
+        let slot = Size::new(WIDE_SLOT, render_height(1));
+        let both = Picture::HarmonyTouch.focus_rings(&[VOLUME_UP, TouchKey("keypad"), OK], slot);
+        let volume = Picture::HarmonyTouch.focus_rings(&[VOLUME_UP], slot);
+        let ok = Picture::HarmonyTouch.focus_rings(&[OK], slot);
+        assert_eq!(both.strokes, [volume.strokes, ok.strokes].concat());
+    }
+
+    /// Every key has a ring, every path of it has segments, and a closed path ends at its start.
+    #[test]
+    fn gives_every_key_a_ring() {
+        for ring in &TOUCH_KEY_RINGS {
+            assert!(!ring.paths.is_empty(), "{:?}", ring.key);
+            for path in ring.paths {
+                let last = path.curves.last().expect("a path has segments");
+                if path.closed {
+                    assert!(close(last.end.x, path.start.x), "{:?}", ring.key);
+                    assert!(close(last.end.y, path.start.y), "{:?}", ring.key);
+                }
             }
         }
     }

@@ -2,9 +2,9 @@
 //! the color of the Touch's green key from `model/touch/layout.py`.
 //!
 //! The render pipeline writes `buttons.json` with the canvas size, the scales and the display
-//! area of the renders and the layer rectangle of every key. This script turns them into Rust
-//! constants and embeds every scale of the base render and of every key's lit layer, so the app
-//! and the renders cannot disagree about either. The model's layout holds
+//! area of the renders, and the focus ring of every key with its width. This script turns them into
+//! Rust constants and embeds every scale of the base render, so the app and the renders cannot
+//! disagree about either. The model's layout holds
 //! the base color of every material, and the window takes its accent color from the green key's.
 
 use std::env;
@@ -24,10 +24,6 @@ const BUTTONS_FILE: &str = "buttons.json";
 /// `BASE_IMAGE`.
 const BASE_IMAGE: &str = "base";
 
-/// Folder inside [`RENDERS_DIR`] that holds the layer of each key lit, which `model/touch/pipeline.py`
-/// names `LayerState.LIT`.
-const LIT_DIR: &str = "lit";
-
 /// The scale whose file name has no `@<scale>x` suffix.
 const UNSUFFIXED_SCALE: u64 = 1;
 
@@ -43,6 +39,10 @@ const GREEN_KEY_DEFINITION: &str = "COLOR_GREEN = Material(";
 
 /// The file the generated colors go to, inside Cargo's `OUT_DIR`.
 const GENERATED_COLORS_FILE: &str = "touch_colors.rs";
+
+/// Numbers in an entry of a path's `curves` in `buttons.json`: the x and y of the first control
+/// point, of the second control point and of the end point.
+const CURVE_NUMBERS: usize = 6;
 
 /// Number of hexadecimal digits of one channel in a `#rrggbb` color.
 const CHANNEL_DIGITS: usize = 2;
@@ -108,8 +108,8 @@ fn colors(layout: &str) -> String {
 
 /// Returns the Rust source of the constants for the document `buttons`.
 ///
-/// `renders` is the renders directory, whose base images and lit layers [`include_bytes!`]
-/// embeds. A file that is missing there fails the build.
+/// `renders` is the renders directory, whose base images [`include_bytes!`] embeds. A file
+/// that is missing there fails the build.
 fn constants(buttons: &Value, renders: &Path) -> String {
     let scales: Vec<u64> = buttons["scales"]
         .as_array()
@@ -156,33 +156,38 @@ fn constants(buttons: &Value, renders: &Path) -> String {
             embedded_scales(renders, BASE_IMAGE, &scales)
         ),
     );
-    let keys = buttons["buttons"]
+    constant(
+        "Width of the stroke of a focus ring at scale 1, in pixels, `ringWidth` in `buttons.json`.",
+        format!(
+            "const TOUCH_RING_WIDTH: f32 = {}_f32;",
+            decimal(&buttons["ringWidth"])
+        ),
+    );
+    let key_rings: Vec<String> = buttons["buttons"]
         .as_array()
-        .expect("buttons.json lists the buttons");
-    let lit = renders.join(LIT_DIR);
-    let key_layers: Vec<String> = keys
+        .expect("buttons.json lists the buttons")
         .iter()
         .map(|key| {
             let id = key["id"].as_str().expect("a button has an id");
-            let layer = &key["layer"];
+            let paths: Vec<String> = key["ring"]
+                .as_array()
+                .expect("a button has a ring")
+                .iter()
+                .map(ring_path)
+                .collect();
             format!(
-                "KeyLayer {{ key: TouchKey({id:?}), area: Rectangle {{ x: {}_f32, y: {}_f32, width: {}_f32, height: {}_f32 }}, lit: [{}] }}",
-                whole(&layer["x"]),
-                whole(&layer["y"]),
-                whole(&layer["width"]),
-                whole(&layer["height"]),
-                embedded_scales(&lit, id, &scales)
+                "KeyRing {{ key: TouchKey({id:?}), paths: &[{}] }}",
+                paths.join(", ")
             )
         })
         .collect();
     constant(
-        "Every key of the Touch with the rectangle its layers cover at scale 1, in pixels from the render's top \
-         left corner, and its lit layer in every scale of [`TOUCH_SCALES`], in the order of `buttons` in \
-         `buttons.json`.",
+        "Every key of the Touch with the centerline of its focus ring at scale 1, in pixels from the \
+         render's top left corner, in the order of `buttons` in `buttons.json`.",
         format!(
-            "const TOUCH_KEY_LAYERS: [KeyLayer; {}] = [{}];",
-            key_layers.len(),
-            key_layers.join(", ")
+            "const TOUCH_KEY_RINGS: [KeyRing; {}] = [{}];",
+            key_rings.len(),
+            key_rings.join(", ")
         ),
     );
     constant(
@@ -197,6 +202,48 @@ fn constants(buttons: &Value, renders: &Path) -> String {
         ),
     );
     source
+}
+
+/// Returns the Rust source of a `RingPath` for one path of a button's `ring` in `buttons.json`.
+fn ring_path(path: &Value) -> String {
+    let start = &path["start"];
+    let curves: Vec<String> = path["curves"]
+        .as_array()
+        .expect("a path lists its curves")
+        .iter()
+        .map(|curve| {
+            let numbers: Vec<f64> = curve
+                .as_array()
+                .expect("a curve is a list of numbers")
+                .iter()
+                .map(decimal)
+                .collect();
+            assert_eq!(
+                numbers.len(),
+                CURVE_NUMBERS,
+                "a curve has two control points and an end point"
+            );
+            format!(
+                "Curve {{ control_a: {}, control_b: {}, end: {} }}",
+                point(numbers[0], numbers[1]),
+                point(numbers[2], numbers[3]),
+                point(numbers[4], numbers[5])
+            )
+        })
+        .collect();
+    format!(
+        "RingPath {{ closed: {}, start: {}, curves: &[{}] }}",
+        path["closed"]
+            .as_bool()
+            .expect("a path says whether it is closed"),
+        point(decimal(&start[0]), decimal(&start[1])),
+        curves.join(", ")
+    )
+}
+
+/// Returns the Rust source of an iced `Point` at `x` and `y`.
+fn point(x: f64, y: f64) -> String {
+    format!("Point {{ x: {x}_f32, y: {y}_f32 }}")
 }
 
 /// Returns the Rust source of one [`include_bytes!`] per entry of `scales`, separated by commas,

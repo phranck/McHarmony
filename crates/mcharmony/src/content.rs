@@ -34,9 +34,9 @@ pub struct Content<'a> {
     /// The picture in the middle of the window, or `None` while there is neither a remote nor a
     /// configuration.
     pub picture: Option<Picture>,
-    /// The keys of the picture that light up: those the selected device or activity gives
+    /// The keys of the picture that get a focus ring: those the selected device or activity gives
     /// something to do, in the order of its map. Empty while nothing is selected.
-    pub lit_keys: Vec<TouchKey>,
+    pub marked_keys: Vec<TouchKey>,
     /// The state of the remote on the right of the header.
     pub status: Status<'a>,
     /// The sidebar's sections, or the note that stands in for them.
@@ -228,7 +228,7 @@ pub fn detail<'a>(
 /// Returns the keys of the Touch's picture that `selection` gives something to do, in the order of
 /// its map. A key whose presses all do nothing, a touch screen button, a gesture, and a selection
 /// `configuration` does not hold give none.
-pub fn lit_keys(configuration: &Configuration, selection: Selection) -> Vec<TouchKey> {
+pub fn marked_keys(configuration: &Configuration, selection: Selection) -> Vec<TouchKey> {
     let buttons = match selection {
         Selection::Device(id) => configuration.device(id).map(|device| &device.buttons),
         Selection::Activity(id) => configuration.activity(id).map(|activity| &activity.buttons),

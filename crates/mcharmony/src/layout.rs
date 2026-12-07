@@ -6,10 +6,11 @@
 //! apart by their background and the space between them, without lines.
 
 use iced::border::{self, Border};
+use iced::widget::canvas::{Frame, Geometry, LineJoin, Path, Stroke};
 use iced::widget::{
-    Space, button, column, container, image, responsive, row, scrollable, stack, svg, text,
+    Space, button, canvas, column, container, image, responsive, row, scrollable, stack, svg, text,
 };
-use iced::{Color, Element, Fill, Font, Padding, Rectangle, Theme};
+use iced::{Color, Element, Fill, Font, Padding, Rectangle, Renderer, Theme, mouse};
 
 use crate::app::Message;
 use crate::content::{
@@ -18,7 +19,7 @@ use crate::content::{
 use crate::fonts;
 use crate::icons::Icon;
 use crate::keys::TouchKey;
-use crate::picture::{Picture, Pictures};
+use crate::picture::{FocusRings, Picture, Pictures};
 use crate::texts::Texts;
 use crate::theme::{self, CONTROL_LABEL_COLOR, SECTION_TITLE_COLOR};
 
@@ -80,7 +81,7 @@ pub fn window<'a>(
         backup_name,
         problem,
         picture,
-        lit_keys,
+        marked_keys,
         status,
         sidebar: sidebar_content,
         detail: detail_content,
@@ -89,7 +90,7 @@ pub fn window<'a>(
         container(sidebar(sidebar_content))
             .width(SIDEBAR_WIDTH)
             .height(Fill),
-        container(stage(picture, lit_keys, pictures, scale_factor))
+        container(stage(picture, marked_keys, pictures, scale_factor))
             .width(Fill)
             .height(Fill)
             .padding(PADDING),
@@ -215,11 +216,12 @@ fn remote_status(status: Status<'_>) -> Element<'_, Message> {
 }
 
 /// The middle column: the remote's picture, filling the column's height and scaling with the
-/// window, with the screen drawn behind its display area and the lit layer of each of `lit_keys`
-/// drawn over its key, at the same scale as the picture. Empty while there is no picture.
+/// window, with the screen drawn behind its display area and the focus ring of each of
+/// `marked_keys` drawn around its key, at the same scale as the picture. Empty while there is no
+/// picture.
 fn stage(
     picture: Option<Picture>,
-    lit_keys: Vec<TouchKey>,
+    marked_keys: Vec<TouchKey>,
     pictures: &Pictures,
     scale_factor: f32,
 ) -> Element<'_, Message> {
@@ -242,17 +244,11 @@ fn stage(
         let remote = image(pictures.handle(picture, slot, scale_factor))
             .width(placement.size.width)
             .height(placement.size.height);
-        let lit = lit_keys.iter().filter_map(|&key| {
-            let area = picture.key_area(key, slot)?;
-            let handle = pictures.lit_handle(picture, key, slot, scale_factor)?;
-            Some(at(
-                image(handle).width(area.width).height(area.height),
-                area,
-            ))
-        });
+        let rings = canvas(picture.focus_rings(&marked_keys, slot))
+            .width(placement.size.width)
+            .height(placement.size.height);
         container(
-            stack![screen, remote]
-                .extend(lit)
+            stack![screen, remote, rings]
                 .width(placement.size.width)
                 .height(placement.size.height),
         )
@@ -260,6 +256,40 @@ fn stage(
         .into()
     })
     .into()
+}
+
+/// Strokes the focus rings in [`theme::ACCENT`] over the picture, whose top left corner is the
+/// canvas's. Round joins keep the corner where two segments meet as smooth as the segments.
+impl canvas::Program<Message> for FocusRings {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let stroke = Stroke::default()
+            .with_color(theme::ACCENT)
+            .with_width(self.width)
+            .with_line_join(LineJoin::Round);
+        for ring in &self.strokes {
+            let path = Path::new(|builder| {
+                builder.move_to(ring.start);
+                for curve in &ring.curves {
+                    builder.bezier_curve_to(curve.control_a, curve.control_b, curve.end);
+                }
+                if ring.closed {
+                    builder.close();
+                }
+            });
+            frame.stroke(&path, stroke);
+        }
+        vec![frame.into_geometry()]
+    }
 }
 
 /// Places `content` in a stack so that its top left corner sits at the top left corner of
