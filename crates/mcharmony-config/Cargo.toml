@@ -1,0 +1,19 @@
+[package]
+name = "mcharmony-config"
+description = "The configuration of a Logitech Harmony Touch: its files, the model parsed from them, and backups."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Adds the `fixtures` module, an invented configuration, for the tests of other crates.
+fixtures = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

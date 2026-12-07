@@ -1,0 +1,112 @@
+//! The backup file: every configuration file of a read in one JSON document.
+//!
+//! The document names its format and its version, and holds each file under its name with its
+//! text exactly as the Touch sent it.
+//!
+//! ```json
+//! {"format": "McHarmony backup", "version": 1, "files": {"DeviceList.json": "{...}"}}
+//! ```
+
+use std::borrow::Cow;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::Error;
+use crate::files::ConfigurationFiles;
+
+/// The extension of a backup file, without the dot.
+///
+/// Provisional: phranck has not named the extension yet, and this constant is the only place that
+/// holds it.
+pub const BACKUP_FILE_EXTENSION: &str = "mcharmony";
+
+/// The value of `format` in every backup, which tells a backup apart from other JSON.
+const FORMAT: &str = "McHarmony backup";
+
+/// The format version this build writes and the only one it opens. A change of the document's
+/// shape that an older build cannot read raises it.
+const VERSION: u32 = 1;
+
+/// The JSON document of a backup file.
+#[derive(Serialize, Deserialize)]
+struct Document<'a> {
+    /// Always [`FORMAT`].
+    format: Cow<'a, str>,
+    /// The format version, [`VERSION`] in what this build writes.
+    version: u32,
+    /// The configuration files.
+    files: Cow<'a, ConfigurationFiles>,
+}
+
+/// Turns `files` into the bytes of a backup file, pretty printed so that a person can read it.
+///
+/// # Panics
+///
+/// Never in practice: the document holds only strings and a number under string keys, which
+/// `serde_json` always serializes.
+#[must_use]
+pub fn encode_backup(files: &ConfigurationFiles) -> Vec<u8> {
+    let document = Document {
+        format: Cow::Borrowed(FORMAT),
+        version: VERSION,
+        files: Cow::Borrowed(files),
+    };
+    serde_json::to_vec_pretty(&document)
+        .expect("a document of strings always serializes, since every key is a string")
+}
+
+/// Reads the files back from the bytes of a backup file.
+///
+/// # Errors
+///
+/// Returns [`Error::NotABackup`] when `bytes` are not a McHarmony backup, and
+/// [`Error::UnknownBackupVersion`] when the backup has a format version this build does not know.
+pub fn decode_backup(bytes: &[u8]) -> Result<ConfigurationFiles, Error> {
+    let document: Document = serde_json::from_slice(bytes).map_err(|_| Error::NotABackup)?;
+    if document.format != FORMAT {
+        return Err(Error::NotABackup);
+    }
+    if document.version != VERSION {
+        return Err(Error::UnknownBackupVersion(document.version));
+    }
+    Ok(document.files.into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::DEVICE_LIST;
+    use crate::fixtures;
+
+    /// A backup opens again with every file and every byte of each file.
+    #[test]
+    fn opens_a_saved_backup_with_identical_content() {
+        let files = fixtures::files();
+        let opened = decode_backup(&encode_backup(&files)).expect("the backup opens");
+        assert_eq!(opened, files);
+        assert_eq!(opened.get(DEVICE_LIST), files.get(DEVICE_LIST));
+        assert!(
+            opened
+                .get(DEVICE_LIST)
+                .is_some_and(|text| text.contains(r"\/Date("))
+        );
+    }
+
+    /// A file that is no JSON, or JSON of another kind, is not a backup.
+    #[test]
+    fn refuses_a_file_that_is_not_a_backup() {
+        for bytes in [&b"PK\x03\x04"[..], br#"{"Activities":[]}"#] {
+            assert!(matches!(decode_backup(bytes), Err(Error::NotABackup)));
+        }
+    }
+
+    /// A backup of a later format version is refused with its version.
+    #[test]
+    fn refuses_an_unknown_version() {
+        let bytes = br#"{"format":"McHarmony backup","version":99,"files":{}}"#;
+        assert!(matches!(
+            decode_backup(bytes),
+            Err(Error::UnknownBackupVersion(99))
+        ));
+    }
+}

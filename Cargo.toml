@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mcharmony-protocol", "crates/mcharmony", "crates/mcharmony-read-config"]
+members = ["crates/mcharmony-config", "crates/mcharmony-protocol", "crates/mcharmony", "crates/mcharmony-read-config"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,9 +19,11 @@ iced = { version = "0.14.0", features = ["image-without-codecs"] }
 # iced decodes images through this crate. Only the PNG decoder is switched on, because the
 # renders the window shows are PNG files.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.156"
 sys-locale = "0.3.2"
 thiserror = "2.0.21"
+mcharmony-config = { path = "crates/mcharmony-config" }
 mcharmony-protocol = { path = "crates/mcharmony-protocol" }
 
 [workspace.lints.rust]
