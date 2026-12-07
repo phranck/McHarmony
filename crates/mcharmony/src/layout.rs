@@ -48,6 +48,10 @@ const HEADER_DARKENING: f32 = 0.25;
 /// in a button and in a sidebar row, so that a row's name stays in place when it is selected.
 const CONTROL_HORIZONTAL_PADDING: f32 = 14.0;
 
+/// Space in logical pixels between the header's top and bottom edges and its tallest content,
+/// the backup buttons.
+const HEADER_VERTICAL_PADDING: f32 = 14.0;
+
 /// Space in logical pixels above and below the label of a button in the header.
 const BUTTON_VERTICAL_PADDING: f32 = 5.0;
 
@@ -121,7 +125,7 @@ fn header<'a>(
     .spacing(SPACING)
     .align_y(iced::Center);
     if let Some(name) = backup_name {
-        bar = bar.push(
+        bar = bar.push(capitals_centered(
             row![
                 text(texts.backup_label)
                     .size(TEXT_SIZE)
@@ -129,18 +133,20 @@ fn header<'a>(
                 text(name).size(TEXT_SIZE),
             ]
             .spacing(SPACING),
-        );
+        ));
     }
     if let Some(problem) = problem {
-        bar = bar.push(text(problem).size(TEXT_SIZE).style(text::danger));
+        bar = bar.push(capitals_centered(
+            text(problem).size(TEXT_SIZE).style(text::danger),
+        ));
     }
     let bar = bar
         .push(Space::new().width(Fill))
-        .push(remote_status(status))
+        .push(capitals_centered(remote_status(status)))
         .spacing(PADDING)
         .align_y(iced::Center);
     container(bar)
-        .padding(Padding::from([SPACING, PADDING]))
+        .padding(Padding::from([HEADER_VERTICAL_PADDING, PADDING]))
         .width(Fill)
         .style(|theme: &Theme| {
             container::Style::default().background(darker(
@@ -313,7 +319,7 @@ fn control(
     vertical_padding: f32,
     style: fn(&Theme, button::Status) -> button::Style,
 ) -> button::Button<'_, Message> {
-    let lift = *fonts::CAP_CENTER_DROP * TEXT_SIZE;
+    let lift = capital_lift();
     button(text(label).size(TEXT_SIZE))
         .padding(Padding {
             top: vertical_padding - lift,
@@ -322,6 +328,25 @@ fn control(
             right: CONTROL_HORIZONTAL_PADDING,
         })
         .style(rounded(style))
+}
+
+/// How far ordinary text moves up so that the middle of its capital letters, rather than the
+/// middle of its line box, sits where iced centers it: [`fonts::CAP_CENTER_DROP`] of
+/// [`TEXT_SIZE`], in logical pixels.
+fn capital_lift() -> f32 {
+    *fonts::CAP_CENTER_DROP * TEXT_SIZE
+}
+
+/// Wraps ordinary text that a row centers vertically, so that the middle of its capital letters
+/// lands on the row's middle, as a control's label does. The wrapper is taller than the text by
+/// twice [`capital_lift`] and holds the text at its top.
+fn capitals_centered<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content)
+        .padding(Padding {
+            bottom: 2.0 * capital_lift(),
+            ..Padding::ZERO
+        })
+        .into()
 }
 
 /// Gives the buttons of `style` the rounded corners of every control.
