@@ -33,6 +33,8 @@ File contents travel in data packets. A data packet starts with a sequence numbe
 
 Sequence numbers run from 0 to 63 and then wrap. The host keeps one counter, and every command frame it sends takes the next number from it. The data packets the remote sends do not take numbers from the host's counter. They count on from the sequence number of the read burst they answer, as the next section shows.
 
+The Touch counts the data packets of a burst with seven bits, from 0 to 127. Only the low six bits are compared, so this shows only in a burst of more than 64 packets. There the packet numbered 127 starts with `FF`, the byte that also starts every command frame. In McHarmony's first read of a long file on 2026-12-07, the Touch sent the packets `FF BE`, `80 BE` and `81 BE` in a row. A report that starts with `FF` is a command frame only when its second byte lacks the top bit, because the length byte of every data packet from the remote has it set. Of the commands, only the control command `0xFF` has it, and that command is sent only during the handshake, never during a read.
+
 ## Commands
 
 | Byte | Command | Parameters |
@@ -86,7 +88,7 @@ This is how the Touch read `/sys/sysinfo`, a file of 234 bytes, with the handle 
 
 The Touch counts its handles up with every open, so the next open in the same connection gets the handle 2.
 
-A file longer than 50 data packets also comes in one burst. In Freebeam's log, described under "Reading the configuration", the host announced 51 packets, and the Touch answered with the count of the whole file: `01 81` for 7913 bytes, one plus 128 data packets, and `02 06 52` for 100249 bytes, one plus 1617 data packets. A count above 255 is a two-byte number. McHarmony has not read such a file yet, and announces its bursts as libconcord does.
+A file longer than 50 data packets also comes in one burst. In Freebeam's log, described under "Reading the configuration", the host announced 51 packets, and the Touch answered with the count of the whole file: `01 81` for 7913 bytes, one plus 128 data packets, and `02 06 52` for 100249 bytes, one plus 1617 data packets. A count above 255 is a two-byte number. McHarmony announces its bursts as libconcord does. Its first read of such a file, the answer to the request for `index.json`, came in one burst and ran past the packet numbered 127, as "Frames" describes.
 
 `/sys/sysinfo` holds the model, the skin and the firmware version.
 
@@ -218,7 +220,7 @@ The capture stops when the remote sends `proxy://Finished` or `proxy://Abort`, a
 
 ## Reading the configuration
 
-[Freebeam](https://github.com/freebeamremote/freebeam), a closed source desktop app for Harmony remotes, reads the whole configuration from the Touch over USB. It logs every frame it sends, and it keeps what it read as a backup ZIP file. This section describes what its log and its backup show for two reads of a Touch with firmware 4.15.330 on 2026-12-06, and what the firmware image 4.15.330 for the Touch adds to it. Freebeam's program itself was not examined. McHarmony has sent the file request for `index.json` once, without the flag, and has not written `/tde/enable`.
+[Freebeam](https://github.com/freebeamremote/freebeam), a closed source desktop app for Harmony remotes, reads the whole configuration from the Touch over USB. It logs every frame it sends, and it keeps what it read as a backup ZIP file. This section describes what its log and its backup show for two reads of a Touch with firmware 4.15.330 on 2026-12-06, and what the firmware image 4.15.330 for the Touch adds to it. Freebeam's program itself was not examined. McHarmony has sent the file request for `index.json` once without the flag and once with it, as "`/tde/enable`" and "How McHarmony reads the configuration" describe.
 
 The log has two limits. It shows at most 46 bytes of a data packet's payload, so longer requests are cut off. It names the size of each answer, but not its content.
 
@@ -311,6 +313,8 @@ The backup holds each file as its own ZIP member, and every answer is longer tha
 
 What is measured, from Freebeam's log: the Touch takes `1` and `0` with the frames above and answers every one of them. While the value is `1`, the file requests are answered. After both reads, the Touch answered the handshake, `/sys/sysinfo`, `getprovisioninfo` and a reverse sync on the next connection, and on 2026-12-07 McHarmony read it as before.
 
+What McHarmony measured on 2026-12-07, with its own frames: `/tde/enable` can be read, and it held `0`. The Touch took the write of `1`, and the request for `index.json` was then answered with data. The read failed in the middle of that answer, as "Frames" describes, so the write of `0` was not sent. The Touch then left the USB bus. On the next connection `/tde/enable` still held `1`, so the flag outlasted that. The Touch took the write of `0`, and the read after it gave `0`.
+
 What the sources say:
 
 - In the firmware image 4.15.330 for the Touch, the check for production mode asks whether the file `/etc/tdeenable` exists, through the attributes of the path rather than its content. The boot script starts an SSH server only if `/etc/tdeenable` can be read and `/usr/sbin/dropbear` exists. The stock image has no `/usr/sbin/dropbear`, so on a stock Touch the flag starts nothing at boot. The hardware layer's program names both `/tde/enable` and `/etc/tdeenable`.
@@ -335,11 +339,11 @@ What is not known: whether `0` takes `/etc/tdeenable` away, which the check for 
 2. A read of `/tde/enable`. When it fails, or the read was cancelled already, nothing is written.
 3. A write of `1` to `/tde/enable`.
 4. The file request for `index.json`, then one for every resource of type `application/json` it lists, in the order of their names. Images are not read, and neither is `preferences`, which `index.json` does not list.
-5. A write of `0` to `/tde/enable`, and a read of `/tde/enable` that must give `0`.
+5. A new session: every report still waiting is dropped until none arrives for 500 ms, then the handshake, a read of `/tde/enable`, a write of `0`, and a read of `/tde/enable` that must give `0`.
 
-Once step 3 has been sent, steps 5 run on every path: after a refused file request, after an answer whose `result` is not text, after a failed write of `1`, and after a cancel. Ctrl-C in the tool sets the cancel, which takes effect before the next file request. When the write of `0` or the read after it fails, or the read gives another value, the read reports that the flag may still be set, and that report takes precedence over any earlier error.
+Once step 3 has been sent, step 5 runs on every path: after a refused file request, after an answer whose `result` is not text, after a burst that brings more packets than it counted, after a failed write of `1`, and after a cancel. It runs in a new session because a read that fails in the middle of a burst leaves data packets behind, which would otherwise be taken for the answers to the clear. `mcharmony-read-config --clear-flag` runs step 5 on its own and prints the value of `/tde/enable` before and after. Ctrl-C in the tool sets the cancel, which takes effect before the next file request. When the write of `0` or the read after it fails, or the read gives another value, the read reports that the flag may still be set, and that report takes precedence over any earlier error.
 
-The writes to `/tde/enable` use the frames that the hlapi requests use, as "Writing a file" shows them: an open that declares two parameters, and a burst counted with one byte that ends with its data packet. Freebeam's open declares three, and its burst counts with two bytes. The Touch has answered McHarmony's form for `/sys/hlapi`. For `/tde/enable`, it has not been tried.
+The writes to `/tde/enable` use the frames that the hlapi requests use, as "Writing a file" shows them: an open that declares two parameters, and a burst counted with one byte that ends with its data packet. Freebeam's open declares three, and its burst counts with two bytes. The Touch has taken McHarmony's form for `/sys/hlapi` and for both values of `/tde/enable`.
 
 The tool stores each file under the name it was requested with, and only after the flag has been cleared and confirmed. Its console shows every name that holds an id masked.
 
@@ -829,7 +833,7 @@ The account the remote is bound to. It holds `email`, `accountId`, `remoteId`, `
 
 The form of a successful answer to a file request has not been seen, because Freebeam's log names it only by size. McHarmony expects the file as text in `result`.
 
-For `/tde/enable`, it is not known what else the flag changes on the remote, whether `0` deletes `/etc/tdeenable`, whether the path can be read, and whether the Touch takes McHarmony's frames for it.
+For `/tde/enable`, it is not known what else the flag changes on the remote and whether `0` deletes `/etc/tdeenable`.
 
 In the configuration files, the meaning of these fields is not known: `Type`, `ActivityGroup` and `State` of an activity, `ButtonState` and `FunctionGroupType` of a button, the number at the end of a `KeyCode`, and the values of `DeviceCapability`.
 
