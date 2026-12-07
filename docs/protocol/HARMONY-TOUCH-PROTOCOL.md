@@ -92,6 +92,20 @@ A file longer than 50 data packets also comes in one burst. In Freebeam's log, d
 
 `/sys/sysinfo` holds the model, the skin and the firmware version.
 
+The skin tells apart the remotes that run the Touch's firmware 4.15.330. They share the USB id `046D:C12B`, and the firmware's `Description.xml` lists their skins as intended. The firmware's `MODEL_NAME` table in `opt/luadraws/appscommon/harmony.lua` names them, and the function in that file that looks a skin up falls back to "Harmony Touch" for a skin the table does not list. `/sys/sysinfo` writes the skin as a hexadecimal number, for example `skin 0x63`.
+
+| Skin | Hexadecimal | Model |
+|---|---|---|
+| 99 | `0x63` | Harmony Touch |
+| 100 | `0x64` | Harmony Ultimate |
+| 102 | `0x66` | Harmony Ultimate One |
+| 105 | `0x69` | Harmony Ultimate Home |
+| 108 | `0x6C` | Harmony Ultimate Home |
+| 111 | `0x6F` | Harmony Elite |
+| 112 | `0x70` | Harmony 950 |
+
+Only skin 99 has been read over USB. Its value holds no hexadecimal letter, so McHarmony reads the letters of the other skins in either case.
+
 ## Writing a file
 
 1. Open the file with mode `W` and the size of the data as a four-byte number. The frame declares two parameters, although three follow. Logitech's desktop app writes it this way, and the Touch answered it with a handle. libconcord declares three.

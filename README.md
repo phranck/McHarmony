@@ -24,7 +24,7 @@ McHarmony needs the Rust release that `rust-toolchain.toml` names, which `rustup
 cargo run --release -p mcharmony
 ```
 
-On Linux, McHarmony opens the remote through libusb, and a normal user may open it only when a udev rule allows it. This rule gives the person logged in at the computer access to the Harmony Touch. Its file name has to sort before `73-seat-late.rules`, where systemd grants that access.
+On Linux, McHarmony opens the remote through libusb, and a normal user may open it only when a udev rule allows it. This rule gives the person logged in at the computer access to the remote. Its file name has to sort before `73-seat-late.rules`, where systemd grants that access.
 
 ```bash
 echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="046d", ATTR{idProduct}=="c12b", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-mcharmony.rules
@@ -38,7 +38,18 @@ Then unplug the remote and plug it in again.
 
 ## Supported remotes
 
-The Harmony Touch, USB id `046d:c12b`, is the first and for now the only remote McHarmony supports.
+McHarmony recognizes these remotes. They run the same firmware and share the USB id `046d:c12b`, and McHarmony tells them apart by the skin number in their system information.
+
+| Remote | Skin |
+|---|---|
+| Harmony Touch | 99 |
+| Harmony Ultimate | 100 |
+| Harmony Ultimate One | 102 |
+| Harmony Ultimate Home | 105, 108 |
+| Harmony Elite | 111 |
+| Harmony 950 | 112 |
+
+Only the Harmony Touch has been tried on hardware. McHarmony reads the others the same way, but nobody has connected one yet.
 
 ## Third-party material
 
