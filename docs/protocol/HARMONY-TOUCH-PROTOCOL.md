@@ -307,7 +307,7 @@ These are the requests of one read and the sizes of their answers, in the order 
 | `CS_<lineup id>.json` | 140381 |
 | `preferences` | 451 |
 
-The backup holds each file as its own ZIP member, and every answer is longer than its file. Escaping every quote and backslash of the file as in a JSON string, with every other character kept as UTF-8, leaves each answer between 125 and 184 bytes longer than the result. That fits an answer of the form `Response,{...}` that carries the file as a JSON text in `result`, as a poll answer does, but the answer itself was not seen.
+The backup holds each file as its own ZIP member, and every answer is longer than its file. Escaping every quote and backslash of the file as in a JSON string, with every other character kept as UTF-8, leaves each answer between 125 and 184 bytes longer than the result. That fits an answer of the form `Response,{...}` that carries the file as a JSON text in `result`, as a poll answer does. McHarmony's read confirmed that the file comes as text in `result`, as "How McHarmony reads the configuration" describes.
 
 ### `/tde/enable`
 
@@ -327,8 +327,6 @@ What follows from that, without being measured on a Touch:
 - `1` sets a flag that the firmware keeps as `/etc/tdeenable` on flash. A `1` that is not taken back would therefore survive a reboot.
 - At boot, the flag starts whatever HarmonyNG's rooting staged before. What the firmware does at boot with the flag set and nothing staged is not known.
 - Writing `0` takes the flag back, as Freebeam does after every read and as HarmonyNG's function offers. Whether `0` deletes `/etc/tdeenable` or keeps it with another value is not known. The hardware factory reset also removes it.
-- The current value can probably be read, since Logitech's template reads it. This has not been tried.
-
 What is not known: whether `0` takes `/etc/tdeenable` away, which the check for production mode needs, since it asks only whether the file exists; what else the flag changes on the remote; and what the firmware does when a host fails between the two writes, apart from the flag staying set. On 2026-12-07, after Freebeam's last `0`, the file requests were refused, so the check saw no flag then.
 
 ### How McHarmony reads the configuration
@@ -346,6 +344,8 @@ Once step 3 has been sent, step 5 runs on every path: after a refused file reque
 The writes to `/tde/enable` use the frames that the hlapi requests use, as "Writing a file" shows them: an open that declares two parameters, and a burst counted with one byte that ends with its data packet. Freebeam's open declares three, and its burst counts with two bytes. The Touch has taken McHarmony's form for `/sys/hlapi` and for both values of `/tde/enable`.
 
 The tool stores each file under the name it was requested with, and only after the flag has been cleared and confirmed. Its console shows every name that holds an id masked.
+
+On 2026-12-07 the tool read the configuration of the Touch with firmware 4.15.330 in one run. `/tde/enable` held `0` before, `1` before the clear and `0` after it, and the new session for the clear found no report waiting. Every answer carried `200` as its status code and the file as text in `result`. `index.json`, 6372 bytes, listed 9 JSON resources and 50 images. The JSON resources were `ActivityList.json` (2913 bytes), one `CD_` file (3210 bytes), one `CS_` file (120264 bytes), `ContentUser.json` (1828 bytes), `Context.json` (870 bytes), `DeviceList.json` (56558 bytes), `MapList.json` (89208 bytes), `ProtocolList.json` (6191 bytes) and `Settings.json` (1420 bytes). The tests read the measured `index.json` with every id and etag replaced, from `crates/mcharmony-protocol/src/fixtures/touch-index.json`.
 
 ### The configuration files
 
@@ -831,7 +831,7 @@ The account the remote is bound to. It holds `email`, `accountId`, `remoteId`, `
 
 ## Open
 
-The form of a successful answer to a file request has not been seen, because Freebeam's log names it only by size. McHarmony expects the file as text in `result`.
+A successful answer to a file request carries the status code `200` and the file as text in `result`. Its other keys, such as `errorMessage` and `mime`, were not stored.
 
 For `/tde/enable`, it is not known what else the flag changes on the remote and whether `0` deletes `/etc/tdeenable`.
 
