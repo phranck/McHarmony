@@ -2,8 +2,8 @@
 //!
 //! Usage: `mcharmony-read-config <directory>` or `mcharmony-read-config --clear-flag`.
 //!
-//! With a directory, the directory must exist. Each file is created in it under the name it was
-//! requested with, and an existing file is never overwritten. The files hold the owner's devices
+//! With a directory, the directory must exist. Each file and each image is created in it under
+//! the name it was requested with, and an existing file is never overwritten. The files hold the owner's devices
 //! and account data, so the directory belongs outside the repository.
 //!
 //! The read sets the developer flag `/tde/enable` and clears it again before the program stores
@@ -95,23 +95,29 @@ fn read_into(directory: &Path) -> ExitCode {
         Ok(api) => api,
         Err(code) => return code,
     };
-    let files = match read_configuration(&api, &cancel, show) {
-        Ok(files) => files,
+    let configuration = match read_configuration(&api, &cancel, show) {
+        Ok(configuration) => configuration,
         Err(error) => {
             eprintln!("reading failed: {error}");
             return ExitCode::FAILURE;
         }
     };
-    for file in &files {
-        if let Err(error) = store_new_file(directory, &file.name, file.content.as_bytes()) {
+    let files = configuration
+        .files
+        .iter()
+        .map(|file| (file.name.as_str(), file.content.as_bytes()));
+    let images = configuration
+        .images
+        .iter()
+        .map(|image| (image.name.as_str(), image.content.as_slice()));
+    let mut stored = 0;
+    for (name, content) in files.chain(images) {
+        if let Err(error) = store_new_file(directory, name, content) {
             eprintln!("storing a file failed: {error}");
             return ExitCode::FAILURE;
         }
+        stored += 1;
     }
-    show(&format!(
-        "{} files stored in {}",
-        files.len(),
-        directory.display()
-    ));
+    show(&format!("{stored} files stored in {}", directory.display()));
     ExitCode::SUCCESS
 }

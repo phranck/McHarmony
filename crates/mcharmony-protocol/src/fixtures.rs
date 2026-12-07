@@ -53,6 +53,11 @@ pub const TOUCH_INDEX_JSON_FILES: [&str; 9] = [
     "Settings.json",
 ];
 
+/// How many images [`TOUCH_INDEX`] lists, all of the type `image/png`: 44 station logos named by
+/// the station id, 3 pictures named by the account id and a guid, and the same 3 pictures with the
+/// suffix `_small`.
+pub const TOUCH_INDEX_IMAGE_COUNT: usize = 50;
+
 /// Returns the system information of the measured Touch.
 #[must_use]
 pub fn touch() -> SysInfo {

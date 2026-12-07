@@ -33,7 +33,8 @@ mod transport;
 
 pub use capture::{CaptureError, CaptureSummary, capture_reverse_sync};
 pub use configuration::{
-    ConfigurationError, ConfigurationFile, read_configuration, reset_developer_flag,
+    ConfigurationError, ConfigurationFile, ConfigurationImage, RemoteConfiguration,
+    read_configuration, reset_developer_flag,
 };
 pub use error::{Error, TransportError};
 pub use frame::{Command, RefusalCode};

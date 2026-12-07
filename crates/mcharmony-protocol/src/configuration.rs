@@ -58,12 +58,26 @@ const FLAG_CLEARED: &str = "0";
 /// The key of a resource's type in an entry of `index.json`.
 const TYPE_KEY: &str = "type";
 
-/// The type of a JSON resource in `index.json`. The other resources are images, which a read
-/// leaves out.
+/// The type of a JSON resource in `index.json`.
 const JSON_TYPE: &str = "application/json";
 
 /// What the file name of a JSON resource adds to the resource's name in `index.json`.
 const JSON_EXTENSION: &str = ".json";
+
+/// The type of an image in `index.json`. The firmware 4.15.330 names a file only for this type and
+/// [`JSON_TYPE`], so a read leaves a resource of any other type out.
+const IMAGE_TYPE: &str = "image/png";
+
+/// What the file name of an image adds to the resource's name in `index.json`. The firmware's
+/// resource manager stores an [`IMAGE_TYPE`] resource under its name with this extension.
+pub(crate) const IMAGE_EXTENSION: &str = ".png";
+
+/// The eight bytes every PNG file starts with.
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// The last twelve bytes of every PNG file: the `IEND` chunk, with its length 0, its type and its
+/// checksum.
+const PNG_END: &[u8] = b"\0\0\0\0IEND\xaeB`\x82";
 
 /// One configuration file as the remote sent it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +87,25 @@ pub struct ConfigurationFile {
     pub name: String,
     /// The file's text, exactly as the remote's answer carries it in [`RESULT_KEY`].
     pub content: String,
+}
+
+/// One image of the configuration as the remote sent it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigurationImage {
+    /// The name the image was requested under: its name in `index.json` with
+    /// [`IMAGE_EXTENSION`]. It may hold the account id or a station id.
+    pub name: String,
+    /// The PNG file, byte for byte.
+    pub content: Vec<u8>,
+}
+
+/// Everything a read of the configuration brings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteConfiguration {
+    /// `index.json` first, then every JSON resource it lists, in the order of their names.
+    pub files: Vec<ConfigurationFile>,
+    /// Every image `index.json` lists, in the order of their names.
+    pub images: Vec<ConfigurationImage>,
 }
 
 /// What went wrong while reading the configuration.
@@ -98,6 +131,14 @@ pub enum ConfigurationError {
         form: &'static str,
     },
 
+    /// An image did not arrive as a complete PNG: its result holds a character that is no byte,
+    /// or the bytes lack the PNG signature or the closing `IEND` chunk.
+    #[error("the image {name} did not arrive as a complete PNG")]
+    InvalidImage {
+        /// The image's file name, masked as [`mask`] masks it, because it may hold the account id.
+        name: String,
+    },
+
     /// Clearing the flag or reading it back failed, so the flag may still be set.
     #[error("clearing {FLAG_PATH} failed, so it may still be set: {0}")]
     ClearFailed(#[source] Error),
@@ -110,8 +151,8 @@ pub enum ConfigurationError {
     },
 }
 
-/// Opens the first Harmony Touch in `api`'s device list and reads its configuration: `index.json`
-/// and every JSON resource it lists, in the order of their names.
+/// Opens the first Harmony Touch in `api`'s device list and reads its configuration: `index.json`,
+/// every JSON resource it lists and every image it lists, as [`RemoteConfiguration`] orders them.
 ///
 /// Sets the developer flag [`FLAG_PATH`] for the read and clears it afterwards, as the module
 /// documentation describes. `cancel` stops the read before the next file. `progress` receives
@@ -134,7 +175,7 @@ pub fn read_configuration(
     api: &HidApi,
     cancel: &AtomicBool,
     progress: impl FnMut(&str),
-) -> Result<Vec<ConfigurationFile>, ConfigurationError> {
+) -> Result<RemoteConfiguration, ConfigurationError> {
     let (mut session, _) = open_touch(api)?;
     read_with_flag(&mut session, cancel, progress)
 }
@@ -173,7 +214,7 @@ fn read_with_flag<T: Transport>(
     session: &mut Session<T>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(&str),
-) -> Result<Vec<ConfigurationFile>, ConfigurationError> {
+) -> Result<RemoteConfiguration, ConfigurationError> {
     let before = session.read_file(FLAG_PATH)?;
     progress(&format!("{FLAG_PATH} holds {:?}", flag_text(&before)));
     stop_when_cancelled(cancel)?;
@@ -198,7 +239,7 @@ fn set_flag_and_read<T: Transport>(
     session: &mut Session<T>,
     cancel: &AtomicBool,
     progress: &mut impl FnMut(&str),
-) -> Result<Vec<ConfigurationFile>, ConfigurationError> {
+) -> Result<RemoteConfiguration, ConfigurationError> {
     session.write_file(
         FLAG_PATH,
         FLAG_SET.as_bytes(),
@@ -209,60 +250,129 @@ fn set_flag_and_read<T: Transport>(
     read_files(session, cancel, progress)
 }
 
-/// Reads `index.json` and every JSON resource it lists, checking `cancel` before each file.
+/// Reads `index.json`, every JSON resource it lists and then every image it lists, checking
+/// `cancel` before each file.
 ///
 /// # Errors
 ///
 /// Returns [`ConfigurationError::Cancelled`] once `cancel` is set, and the errors of
-/// [`read_file`] and [`json_resources`].
+/// [`read_file`], [`Resources::listed_in`] and [`read_image`].
 fn read_files<T: Transport>(
     session: &mut Session<T>,
     cancel: &AtomicBool,
     progress: &mut impl FnMut(&str),
-) -> Result<Vec<ConfigurationFile>, ConfigurationError> {
+) -> Result<RemoteConfiguration, ConfigurationError> {
     let index = read_file(session, cancel, INDEX_FILE)?;
-    let names = json_resources(&index.content)?;
+    let resources = Resources::listed_in(&index.content)?;
     progress(&format!(
-        "{INDEX_FILE} lists {} JSON resources",
-        names.len()
+        "{INDEX_FILE} lists {} JSON resources and {} images",
+        resources.json_files.len(),
+        resources.image_files.len()
     ));
     let mut files = vec![index];
-    for name in names {
+    for name in resources.json_files {
         let file = read_file(session, cancel, &name)?;
-        progress(&format!(
-            "{}: {} bytes",
-            mask(&file.name),
-            file.content.len()
-        ));
+        progress(&size_line(&file.name, file.content.len()));
         files.push(file);
     }
-    Ok(files)
+    let mut images = Vec::new();
+    for name in resources.image_files {
+        let image = read_image(session, cancel, &name)?;
+        progress(&size_line(&image.name, image.content.len()));
+        images.push(image);
+    }
+    Ok(RemoteConfiguration { files, images })
 }
 
-/// Requests `name` unless `cancel` is set, and returns the file the answer carries.
+/// Returns the progress line that names a file that arrived and its `size` in bytes, with the
+/// file's `name` masked, because it may hold an id.
+fn size_line(name: &str, size: usize) -> String {
+    format!("{}: {size} bytes", mask(name))
+}
+
+/// Requests `name` unless `cancel` is set, and returns the file the answer carries as text. Bytes
+/// of the answer that are not UTF-8 become replacement characters.
+///
+/// # Errors
+///
+/// As [`read_result`].
+fn read_file<T: Transport>(
+    session: &mut Session<T>,
+    cancel: &AtomicBool,
+    name: &str,
+) -> Result<ConfigurationFile, ConfigurationError> {
+    let content = read_result(session, cancel, name, |answer| {
+        String::from_utf8_lossy(answer).into_owned()
+    })?;
+    Ok(ConfigurationFile {
+        name: name.to_owned(),
+        content,
+    })
+}
+
+/// Requests the image `name` unless `cancel` is set, and returns its bytes.
+///
+/// The answer carries the image as a JSON text in [`RESULT_KEY`]. The answer's bytes are read as
+/// [`byte_text`] reads them, so that each byte of the text, and each escape `\u00XX`, gives back
+/// one byte of the image.
+///
+/// # Errors
+///
+/// Returns the errors of [`read_result`], and [`ConfigurationError::InvalidImage`] when the text
+/// holds a character beyond `U+00FF` or the bytes are not a complete PNG, as
+/// [`is_complete_png`] checks it.
+fn read_image<T: Transport>(
+    session: &mut Session<T>,
+    cancel: &AtomicBool,
+    name: &str,
+) -> Result<ConfigurationImage, ConfigurationError> {
+    let text = read_result(session, cancel, name, byte_text)?;
+    text.chars()
+        .map(|character| u8::try_from(character).ok())
+        .collect::<Option<Vec<u8>>>()
+        .filter(|content| is_complete_png(content))
+        .map(|content| ConfigurationImage {
+            name: name.to_owned(),
+            content,
+        })
+        .ok_or_else(|| ConfigurationError::InvalidImage { name: mask(name) })
+}
+
+/// Requests `name` in [`RESOURCES_PATH`] unless `cancel` is set, turns the answer's bytes into
+/// text with `as_text`, and returns the text the answer carries in [`RESULT_KEY`].
 ///
 /// # Errors
 ///
 /// Returns [`ConfigurationError::Cancelled`] when `cancel` is set,
 /// [`ConfigurationError::Protocol`] with the errors of [`request_file`], [`parse_answer`] and
 /// [`check_success`], and [`ConfigurationError::UnexpectedResult`] when the result is not text.
-fn read_file<T: Transport>(
+fn read_result<T: Transport>(
     session: &mut Session<T>,
     cancel: &AtomicBool,
     name: &str,
-) -> Result<ConfigurationFile, ConfigurationError> {
+    as_text: fn(&[u8]) -> String,
+) -> Result<String, ConfigurationError> {
     stop_when_cancelled(cancel)?;
-    let answer = parse_answer(&request_file(session, name)?)?;
+    let answer = parse_answer(&as_text(&request_file(session, name)?))?;
     check_success(&answer)?;
     match answer.get(RESULT_KEY) {
-        Some(Value::String(content)) => Ok(ConfigurationFile {
-            name: name.to_owned(),
-            content: content.clone(),
-        }),
+        Some(Value::String(content)) => Ok(content.clone()),
         other => Err(ConfigurationError::UnexpectedResult {
             form: form_of(other),
         }),
     }
+}
+
+/// Returns `bytes` as text with one character per byte, the character with the byte's number, so
+/// that bytes which are not UTF-8 survive the JSON parser and come back with `u8::try_from`.
+fn byte_text(bytes: &[u8]) -> String {
+    bytes.iter().copied().map(char::from).collect()
+}
+
+/// Returns whether `bytes` start with [`PNG_SIGNATURE`] and end with [`PNG_END`], so that an image
+/// whose bytes were changed on the way or cut off is not taken for the remote's file.
+fn is_complete_png(bytes: &[u8]) -> bool {
+    bytes.starts_with(PNG_SIGNATURE) && bytes.ends_with(PNG_END)
 }
 
 /// Checks whether the read may go on.
@@ -342,28 +452,43 @@ fn clear<T: Transport>(
     Ok(before)
 }
 
-/// Returns the names of the JSON resources `index` lists, each with [`JSON_EXTENSION`], in the
-/// order of their names.
-///
-/// # Errors
-///
-/// Returns [`ConfigurationError::InvalidIndex`] when `index` is not a JSON object whose values
-/// are JSON texts.
-fn json_resources(index: &str) -> Result<Vec<String>, ConfigurationError> {
-    let Ok(Value::Object(entries)) = serde_json::from_str(index) else {
-        return Err(ConfigurationError::InvalidIndex);
-    };
-    let mut names = Vec::new();
-    for (name, entry) in &entries {
-        let entry: Value = entry
-            .as_str()
-            .and_then(|text| serde_json::from_str(text).ok())
-            .ok_or(ConfigurationError::InvalidIndex)?;
-        if entry.get(TYPE_KEY).and_then(Value::as_str) == Some(JSON_TYPE) {
-            names.push(format!("{name}{JSON_EXTENSION}"));
+/// The file names of the resources `index.json` lists, by type.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Resources {
+    /// The resources of [`JSON_TYPE`], each with [`JSON_EXTENSION`], in the order of their names.
+    json_files: Vec<String>,
+    /// The resources of [`IMAGE_TYPE`], each with [`IMAGE_EXTENSION`], in the order of their
+    /// names.
+    image_files: Vec<String>,
+}
+
+impl Resources {
+    /// Returns the file names of the resources `index` lists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigurationError::InvalidIndex`] when `index` is not a JSON object whose
+    /// values are JSON texts.
+    fn listed_in(index: &str) -> Result<Self, ConfigurationError> {
+        let Ok(Value::Object(entries)) = serde_json::from_str(index) else {
+            return Err(ConfigurationError::InvalidIndex);
+        };
+        let mut resources = Self::default();
+        for (name, entry) in &entries {
+            let entry: Value = entry
+                .as_str()
+                .and_then(|text| serde_json::from_str(text).ok())
+                .ok_or(ConfigurationError::InvalidIndex)?;
+            match entry.get(TYPE_KEY).and_then(Value::as_str) {
+                Some(JSON_TYPE) => resources.json_files.push(format!("{name}{JSON_EXTENSION}")),
+                Some(IMAGE_TYPE) => resources
+                    .image_files
+                    .push(format!("{name}{IMAGE_EXTENSION}")),
+                _ => {}
+            }
         }
+        Ok(resources)
     }
-    Ok(names)
 }
 
 /// Checks that the flag `value` read back is [`FLAG_CLEARED`].
@@ -390,16 +515,17 @@ pub(crate) fn file_request(path: &str, file: &str) -> String {
     format!("{FILE_REQUEST}&{PATH_PARAMETER}={path}&{FILE_PARAMETER}={file}")
 }
 
-/// Asks the remote for `file` in [`RESOURCES_PATH`] and returns its answer as text, unparsed.
+/// Asks the remote for `file` in [`RESOURCES_PATH`] and returns its answer, unparsed and byte for
+/// byte as it arrived.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`hlapi::exchange`].
+/// Returns the errors of [`hlapi::exchange_bytes`].
 pub(crate) fn request_file<T: Transport>(
     session: &mut Session<T>,
     file: &str,
-) -> Result<String, Error> {
-    hlapi::exchange(
+) -> Result<Vec<u8>, Error> {
+    hlapi::exchange_bytes(
         session,
         &file_request(RESOURCES_PATH, file),
         BurstEnd::Plain,
@@ -415,7 +541,9 @@ mod tests {
     use super::*;
     use crate::capture::MASK;
     use crate::fake::FakeRemote;
-    use crate::fixtures::{TOUCH_INDEX, TOUCH_INDEX_JSON_FILES, TOUCH_PRODUCTION_MODE_ANSWER};
+    use crate::fixtures::{
+        TOUCH_INDEX, TOUCH_INDEX_IMAGE_COUNT, TOUCH_INDEX_JSON_FILES, TOUCH_PRODUCTION_MODE_ANSWER,
+    };
     use crate::frame::{
         self, COMMAND_OFFSET, Command, READ_MODE, RefusalCode, SERVICE, WRITE_MODE,
         decode_parameters,
@@ -476,22 +604,58 @@ mod tests {
         ("Settings.json", SETTINGS),
     ];
 
-    /// Returns the answer of a remote that holds [`FILES`] to the file `request`, with the file
-    /// as text in [`RESULT_KEY`].
-    fn answer_with_file(request: &str) -> String {
+    /// The file name of the image [`INDEX`] lists.
+    const IMAGE_FILE: &str = "0123456789abcdef01234567.png";
+
+    /// An invented PNG of the shape the checks look at: the signature, the length and type of a
+    /// first chunk, bytes that a JSON string escapes or that are not UTF-8, and the closing
+    /// `IEND` chunk. It holds NUL bytes, so a copy that stops at the first NUL is incomplete.
+    const IMAGE: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\"\\/\x7f\x80\xff\0\0\0\0IEND\xaeB`\x82";
+
+    /// The last byte a JSON encoder writes as an escape `\u00XX`, because it is a control
+    /// character.
+    const LAST_CONTROL_BYTE: u8 = 0x1F;
+
+    /// Returns a successful hlapi answer that carries `bytes` in [`RESULT_KEY`], written the way
+    /// a JSON encoder writes a string that it does not check for UTF-8: `"`, `\` and `/` with a
+    /// backslash before them, a control byte up to [`LAST_CONTROL_BYTE`] as `\u00XX`, and every
+    /// other byte unchanged. Whether the Touch's encoder writes a file this way is open, as the
+    /// protocol document says under "How McHarmony reads the configuration".
+    fn byte_answer(bytes: &[u8]) -> Vec<u8> {
+        let mut answer = format!(
+            "{RESPONSE_PREFIX}{{\"{ERROR_CODE_KEY}\":\"{SUCCESS_CODE}\",\"{RESULT_KEY}\":\""
+        )
+        .into_bytes();
+        for &byte in bytes {
+            match byte {
+                b'"' | b'\\' | b'/' => answer.extend([b'\\', byte]),
+                0..=LAST_CONTROL_BYTE => answer.extend(format!("\\u{byte:04x}").bytes()),
+                _ => answer.push(byte),
+            }
+        }
+        answer.extend(b"\"}");
+        answer
+    }
+
+    /// Returns the answer of a remote that holds [`FILES`] and [`IMAGE`] to the file `request`:
+    /// a file as text in [`RESULT_KEY`], and the image as [`byte_answer`] writes it.
+    fn answer_with_file(request: &str) -> Vec<u8> {
+        if request == file_request(RESOURCES_PATH, IMAGE_FILE) {
+            return byte_answer(IMAGE);
+        }
         let content = FILES
             .into_iter()
             .find(|(name, _)| request == file_request(RESOURCES_PATH, name))
             .map(|(_, content)| content)
             .expect("a request for a file the remote holds");
-        success_answer(&json!(content))
+        success_answer(&json!(content)).into_bytes()
     }
 
     /// Returns a session with a remote whose flag holds [`FLAG_CLEARED`] and that answers file
     /// requests with `responder`.
-    fn flag_session(
+    fn flag_session<Answer: Into<Vec<u8>>>(
         remote: FakeRemote,
-        responder: impl FnMut(&str) -> String + 'static,
+        responder: impl FnMut(&str) -> Answer + 'static,
     ) -> Session<FakeRemote> {
         let remote = remote
             .with_file(FLAG_PATH, FLAG_CLEARED.as_bytes())
@@ -592,25 +756,36 @@ mod tests {
         let mut session = Session::connect(remote).unwrap();
         let answer = request_file(&mut session, INDEX_FILE).unwrap();
         let request = file_request(RESOURCES_PATH, INDEX_FILE);
-        assert_eq!(answer, format!("Response,{{\"seen\":\"{request}\"}}"));
+        assert_eq!(
+            answer,
+            format!("Response,{{\"seen\":\"{request}\"}}").into_bytes()
+        );
         assert_eq!(
             session.transport().written,
             [(HLAPI_PATH.to_owned(), request.into_bytes())]
         );
     }
 
-    /// A read reads the flag, sets it, reads `index.json` and every JSON resource it lists but no
-    /// image, clears the flag and reads it back, and returns the files as the remote sent them.
+    /// A read reads the flag, sets it, reads `index.json`, every JSON resource and every image it
+    /// lists, clears the flag and reads it back, and returns the files as the remote sent them and
+    /// the image byte for byte.
     #[test]
-    fn reads_every_json_resource_between_setting_and_clearing_the_flag() {
+    fn reads_every_resource_between_setting_and_clearing_the_flag() {
         let mut session = flag_session(FakeRemote::default(), answer_with_file);
-        let files = read_with_flag(&mut session, &AtomicBool::new(false), |_| {}).unwrap();
+        let configuration = read_with_flag(&mut session, &AtomicBool::new(false), |_| {}).unwrap();
         assert_eq!(
-            files,
+            configuration.files,
             FILES.map(|(name, content)| ConfigurationFile {
                 name: name.to_owned(),
                 content: content.to_owned(),
             })
+        );
+        assert_eq!(
+            configuration.images,
+            [ConfigurationImage {
+                name: IMAGE_FILE.to_owned(),
+                content: IMAGE.to_vec(),
+            }]
         );
         assert_eq!(
             written(&session),
@@ -620,17 +795,19 @@ mod tests {
                 entry(HLAPI_PATH, "ActivityList.json"),
                 entry(HLAPI_PATH, DEVICE_FILE),
                 entry(HLAPI_PATH, "Settings.json"),
+                entry(HLAPI_PATH, IMAGE_FILE),
                 entry(FLAG_PATH, FLAG_CLEARED),
             ]
         );
         assert_eq!(flag_opens(&session), CLEARED_OPENS);
     }
 
-    /// A read of the index the measured Touch sent requests every JSON resource it lists, in the
-    /// order of their names and without the images, and returns each file as the answer carried
-    /// it. The index's answer is long enough that the remote numbers its data packets past 127.
+    /// A read of the index the measured Touch sent requests every JSON resource it lists, then
+    /// every image under its name with `.png`, each group in the order of the names, and returns
+    /// each file as the answer carried it. The index's answer is long enough that the remote
+    /// numbers its data packets past 127.
     #[test]
-    fn reads_every_json_resource_of_the_touch_index() {
+    fn reads_every_resource_of_the_touch_index() {
         let file_name = |request: &str| {
             request
                 .strip_prefix(&file_request(RESOURCES_PATH, ""))
@@ -639,19 +816,71 @@ mod tests {
         };
         let mut session = flag_session(FakeRemote::default(), move |request| {
             let name = file_name(request);
-            let content = if name == INDEX_FILE {
-                TOUCH_INDEX.to_owned()
+            if name == INDEX_FILE {
+                success_answer(&json!(TOUCH_INDEX)).into_bytes()
+            } else if name.ends_with(IMAGE_EXTENSION) {
+                byte_answer(IMAGE)
             } else {
-                json!({ "File": name }).to_string()
-            };
-            success_answer(&json!(content))
+                success_answer(&json!(json!({ "File": name }).to_string())).into_bytes()
+            }
         });
-        let files = read_with_flag(&mut session, &AtomicBool::new(false), |_| {}).unwrap();
-        let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
+        let configuration = read_with_flag(&mut session, &AtomicBool::new(false), |_| {}).unwrap();
+        let names: Vec<&str> = configuration
+            .files
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect();
         assert_eq!(names[0], INDEX_FILE);
         assert_eq!(names[1..], TOUCH_INDEX_JSON_FILES);
-        assert_eq!(files[0].content, TOUCH_INDEX);
+        assert_eq!(configuration.files[0].content, TOUCH_INDEX);
+        let images: Vec<&str> = configuration
+            .images
+            .iter()
+            .map(|image| image.name.as_str())
+            .collect();
+        assert_eq!(images.len(), TOUCH_INDEX_IMAGE_COUNT);
+        assert!(images.is_sorted());
+        assert!(images.iter().all(|name| name.ends_with(IMAGE_EXTENSION)));
+        assert!(images.contains(&"aaaaaaaaaaaaaaaaaaaaaaa9.png"));
+        assert!(
+            configuration
+                .images
+                .iter()
+                .all(|image| image.content == IMAGE)
+        );
         assert_eq!(flag_opens(&session), CLEARED_OPENS);
+    }
+
+    /// An image that does not arrive as a complete PNG ends the read, and the flag is still
+    /// cleared and read back. Two encoders would send such an image: one that writes every byte
+    /// above `7F` as the UTF-8 of the character with that number, and one that stops at the first
+    /// NUL byte.
+    #[test]
+    fn clears_the_flag_when_an_image_is_not_a_complete_png() {
+        let recoded: String = IMAGE.iter().copied().map(char::from).collect();
+        let first_nul = IMAGE.iter().position(|&byte| byte == 0).unwrap();
+        for answer in [
+            success_answer(&json!(recoded)).into_bytes(),
+            byte_answer(&IMAGE[..first_nul]),
+        ] {
+            let mut session = flag_session(FakeRemote::default(), move |request| {
+                if request.ends_with(IMAGE_EXTENSION) {
+                    answer.clone()
+                } else {
+                    answer_with_file(request)
+                }
+            });
+            let result = read_with_flag(&mut session, &AtomicBool::new(false), |_| {});
+            assert!(matches!(
+                result,
+                Err(ConfigurationError::InvalidImage { name }) if name == mask(IMAGE_FILE)
+            ));
+            assert_eq!(
+                written(&session).last(),
+                Some(&entry(FLAG_PATH, FLAG_CLEARED))
+            );
+            assert_eq!(flag_opens(&session), CLEARED_OPENS);
+        }
     }
 
     /// A file request the remote refuses ends the read, and the flag is still cleared and read
@@ -660,7 +889,7 @@ mod tests {
     fn clears_the_flag_when_a_file_request_fails() {
         let mut session = flag_session(FakeRemote::default(), |request| {
             if request.ends_with("Settings.json") {
-                TOUCH_PRODUCTION_MODE_ANSWER.to_owned()
+                TOUCH_PRODUCTION_MODE_ANSWER.as_bytes().to_vec()
             } else {
                 answer_with_file(request)
             }
@@ -877,11 +1106,11 @@ mod tests {
     #[test]
     fn refuses_an_index_that_is_not_an_object_of_json_texts() {
         assert!(matches!(
-            json_resources("[]"),
+            Resources::listed_in("[]"),
             Err(ConfigurationError::InvalidIndex)
         ));
         assert!(matches!(
-            json_resources(r#"{"ActivityList":{}}"#),
+            Resources::listed_in(r#"{"ActivityList":{}}"#),
             Err(ConfigurationError::InvalidIndex)
         ));
     }

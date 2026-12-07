@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use iced::futures::channel::oneshot;
 use mcharmony_config::ConfigurationFiles;
-use mcharmony_protocol::{ConfigurationError, ConfigurationFile, HidApi, read_configuration};
+use mcharmony_protocol::{ConfigurationError, HidApi, RemoteConfiguration, read_configuration};
 use serde::{Deserialize, Serialize};
 
 /// The argument that starts McHarmony as the child process that reads the remote, instead of
@@ -65,7 +65,7 @@ macro_rules! log {
 /// How a read of the remote's configuration ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadOutcome {
-    /// The remote sent these files, and the developer flag is cleared.
+    /// The remote sent these files and images, and the developer flag is cleared.
     Read(ConfigurationFiles),
     /// The read was cancelled, and the developer flag is cleared.
     Cancelled,
@@ -80,13 +80,20 @@ pub enum ReadOutcome {
 impl ReadOutcome {
     /// Sorts the `result` of [`read_configuration`] into an outcome the window reacts to.
     #[must_use]
-    pub fn of(result: Result<Vec<ConfigurationFile>, ConfigurationError>) -> Self {
+    pub fn of(result: Result<RemoteConfiguration, ConfigurationError>) -> Self {
         match result {
-            Ok(files) => Self::Read(
-                files
+            Ok(configuration) => Self::Read(
+                configuration
+                    .files
                     .into_iter()
                     .map(|file| (file.name, file.content))
-                    .collect(),
+                    .collect::<ConfigurationFiles>()
+                    .with_images(
+                        configuration
+                            .images
+                            .into_iter()
+                            .map(|image| (image.name, image.content)),
+                    ),
             ),
             Err(ConfigurationError::Cancelled) => Self::Cancelled,
             Err(ConfigurationError::ClearFailed(_) | ConfigurationError::FlagStillSet { .. }) => {
@@ -273,7 +280,8 @@ fn cancel_at_end_of(mut input: impl Read, cancel: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mcharmony_protocol::Error;
+    use mcharmony_config::fixtures::{LOGO, LOGO_PNG};
+    use mcharmony_protocol::{ConfigurationFile, ConfigurationImage, Error};
 
     /// The name of a file the tests read.
     const FILE_NAME: &str = "Settings.json";
@@ -301,18 +309,26 @@ mod tests {
         command
     }
 
-    /// The files of a successful read become the configuration files under their names.
+    /// The files and images of a successful read become the configuration files and images under
+    /// their names, the images byte for byte.
     #[test]
-    fn keeps_every_file_of_a_read_under_its_name() {
-        let outcome = ReadOutcome::of(Ok(vec![ConfigurationFile {
-            name: FILE_NAME.to_owned(),
-            content: FILE_TEXT.to_owned(),
-        }]));
+    fn keeps_every_file_and_image_of_a_read_under_its_name() {
+        let outcome = ReadOutcome::of(Ok(RemoteConfiguration {
+            files: vec![ConfigurationFile {
+                name: FILE_NAME.to_owned(),
+                content: FILE_TEXT.to_owned(),
+            }],
+            images: vec![ConfigurationImage {
+                name: LOGO.to_owned(),
+                content: LOGO_PNG.to_vec(),
+            }],
+        }));
         let ReadOutcome::Read(files) = outcome else {
             panic!("a read, got {outcome:?}");
         };
         assert_eq!(files.get(FILE_NAME), Some(FILE_TEXT));
         assert_eq!(files.len(), 1);
+        assert_eq!(files.image(LOGO), Some(LOGO_PNG));
     }
 
     /// A failed clear and a flag that stays set warn that the flag may be set, a cancel is only a
@@ -343,11 +359,14 @@ mod tests {
         );
     }
 
-    /// Every outcome comes back from the report the child writes, and an empty or broken report
-    /// is a failed read.
+    /// Every outcome comes back from the report the child writes, a read with its images byte for
+    /// byte, and an empty or broken report is a failed read.
     #[test]
     fn reads_every_outcome_back_from_its_report() {
-        let files: ConfigurationFiles = [(FILE_NAME, FILE_TEXT)].into_iter().collect();
+        let files = [(FILE_NAME, FILE_TEXT)]
+            .into_iter()
+            .collect::<ConfigurationFiles>()
+            .with_images([(LOGO, LOGO_PNG)]);
         for outcome in [
             ReadOutcome::Read(files),
             ReadOutcome::Cancelled,
