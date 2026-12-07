@@ -8,8 +8,12 @@ repository.workspace = true
 
 [dependencies]
 iced.workspace = true
+image.workspace = true
 mcharmony-protocol.workspace = true
 sys-locale.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true
 
 [dev-dependencies]
 mcharmony-protocol = { workspace = true, features = ["fixtures"] }

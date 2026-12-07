@@ -3,9 +3,10 @@
 //! [`App::update`] and [`App::content`] hold the logic and run in tests without a screen.
 //! [`App::view`] only lays out what [`App::content`] decided.
 
-use iced::widget::{column, container, row, text};
-use iced::{Element, Fill, Subscription};
+use iced::widget::{Space, column, container, image, responsive, row, stack, text};
+use iced::{Color, Element, Event, Fill, Padding, Subscription, Task, Theme, event, window};
 
+use crate::picture::{Picture, Pictures};
 use crate::texts::{Language, Texts};
 use crate::watcher::{self, RemoteState};
 
@@ -15,11 +16,26 @@ const TEXT_SIZE: f32 = 18.0;
 /// Space in logical pixels between a label and its value, and between two rows.
 const SPACING: f32 = 12.0;
 
+/// Space in logical pixels between the window's edge and its content, and between the picture of
+/// the remote and the rows beside it.
+const PADDING: f32 = 24.0;
+
+/// Color the window draws behind the transparent display area of a remote's picture: a screen
+/// that is switched off, black in light and dark mode alike.
+const SCREEN_OFF_COLOR: Color = Color::BLACK;
+
+/// Device pixels per logical pixel until the window reports its own. 1 picks the smallest render
+/// that suits the window, and the first report replaces it before the picture matters.
+const INITIAL_SCALE_FACTOR: f32 = 1.0;
+
 /// The messages the window reacts to.
 #[derive(Clone, Debug)]
 pub enum Message {
     /// The watcher saw the remote's state change.
     Remote(RemoteState),
+    /// The window's screen has this many device pixels per logical pixel, either at start or
+    /// after the window moved to another screen.
+    ScaleFactor(f32),
 }
 
 /// What the window shows, decided without drawing it.
@@ -27,8 +43,13 @@ pub enum Message {
 pub enum Content<'a> {
     /// A single sentence, such as that no remote is connected.
     Notice(&'a str),
-    /// Rows of a label and a value that describe the connected remote.
-    Rows(Vec<(&'a str, &'a str)>),
+    /// The connected remote: its picture and rows of a label and a value that describe it.
+    Remote {
+        /// The picture of the remote's model.
+        picture: Picture,
+        /// The rows beside the picture.
+        rows: Vec<(&'a str, &'a str)>,
+    },
 }
 
 /// The state of the window.
@@ -38,6 +59,11 @@ pub struct App {
     texts: &'static Texts,
     /// The last state the watcher reported. Starts as [`RemoteState::Absent`].
     remote: RemoteState,
+    /// The image handles of every remote's picture, created once.
+    pictures: Pictures,
+    /// Device pixels per logical pixel of the window's screen. Starts as
+    /// [`INITIAL_SCALE_FACTOR`] and follows [`Message::ScaleFactor`].
+    scale_factor: f32,
 }
 
 impl App {
@@ -47,13 +73,26 @@ impl App {
         Self {
             texts: language.texts(),
             remote: RemoteState::default(),
+            pictures: Pictures::new(),
+            scale_factor: INITIAL_SCALE_FACTOR,
         }
+    }
+
+    /// Creates the window's state like [`App::new`] and asks the window for its scale factor,
+    /// which arrives as [`Message::ScaleFactor`].
+    pub fn boot(language: Language) -> (Self, Task<Message>) {
+        let ask = window::oldest()
+            .and_then(window::scale_factor)
+            .map(Message::ScaleFactor);
+        (Self::new(language), ask)
     }
 
     /// Applies `message` to the state.
     pub fn update(&mut self, message: Message) {
-        let Message::Remote(state) = message;
-        self.remote = state;
+        match message {
+            Message::Remote(state) => self.remote = state,
+            Message::ScaleFactor(scale_factor) => self.scale_factor = scale_factor,
+        }
     }
 
     /// Decides what the window shows for the remote's state.
@@ -63,10 +102,13 @@ impl App {
             RemoteState::Absent => Content::Notice(self.texts.no_remote),
             RemoteState::Unreadable => Content::Notice(self.texts.unreadable_remote),
             RemoteState::UsbUnavailable => Content::Notice(self.texts.usb_unavailable),
-            RemoteState::Identified(info) => Content::Rows(vec![
-                (self.texts.model_label, info.model.name()),
-                (self.texts.firmware_label, &info.firmware),
-            ]),
+            RemoteState::Identified(info) => Content::Remote {
+                picture: Picture::of(info.model),
+                rows: vec![
+                    (self.texts.model_label, info.model.name()),
+                    (self.texts.firmware_label, &info.firmware),
+                ],
+            },
         }
     }
 
@@ -76,26 +118,73 @@ impl App {
         self.texts.window_title.to_owned()
     }
 
-    /// Lays out [`App::content`] in the middle of the window.
+    /// Lays out [`App::content`]. A notice sits in the middle of the window. A connected remote's
+    /// picture sits at the window's left edge and fills its height, scaling with the window, with
+    /// the screen drawn behind its display area. The rows sit beside it.
     #[must_use]
     pub fn view(&self) -> Element<'_, Message> {
-        let body: Element<'_, Message> = match self.content() {
-            Content::Notice(notice) => text(notice).size(TEXT_SIZE).into(),
-            Content::Rows(rows) => column(rows.into_iter().map(|(label, value)| {
-                row![text(label).size(TEXT_SIZE), text(value).size(TEXT_SIZE)]
-                    .spacing(SPACING)
+        match self.content() {
+            Content::Notice(notice) => container(text(notice).size(TEXT_SIZE)).center(Fill).into(),
+            Content::Remote { picture, rows } => {
+                let picture = responsive(move |slot| {
+                    let placement = picture.placement(slot);
+                    let screen = container(
+                        Space::new()
+                            .width(placement.display.width)
+                            .height(placement.display.height),
+                    )
+                    .style(|_theme: &Theme| {
+                        container::Style::default().background(SCREEN_OFF_COLOR)
+                    });
+                    let screen = container(screen).padding(Padding {
+                        top: placement.display.y,
+                        left: placement.display.x,
+                        ..Padding::ZERO
+                    });
+                    let remote = image(self.pictures.handle(picture, slot, self.scale_factor))
+                        .width(placement.size.width)
+                        .height(placement.size.height);
+                    container(
+                        stack![screen, remote]
+                            .width(placement.size.width)
+                            .height(placement.size.height),
+                    )
+                    .center_y(Fill)
                     .into()
-            }))
-            .spacing(SPACING)
-            .into(),
-        };
-        container(body).center(Fill).into()
+                });
+                let rows = column(rows.into_iter().map(|(label, value)| {
+                    row![text(label).size(TEXT_SIZE), text(value).size(TEXT_SIZE)]
+                        .spacing(SPACING)
+                        .into()
+                }))
+                .spacing(SPACING);
+                row![picture, container(rows).center_y(Fill)]
+                    .spacing(PADDING)
+                    .padding(PADDING)
+                    .into()
+            }
+        }
     }
 
-    /// Listens to the watcher for as long as the window is open, whatever the state. It takes
-    /// the state only because iced hands it to every subscription function.
+    /// Listens to the watcher and to changes of the window's scale factor for as long as the
+    /// window is open, whatever the state. It takes the state only because iced hands it to every
+    /// subscription function.
     pub fn subscription(_state: &Self) -> Subscription<Message> {
-        Subscription::run(watcher::states).map(Message::Remote)
+        Subscription::batch([
+            Subscription::run(watcher::states).map(Message::Remote),
+            event::listen_with(|event, _status, _window| rescaled(&event)),
+        ])
+    }
+}
+
+/// Turns a window's change of scale factor into [`Message::ScaleFactor`] and drops every other
+/// event.
+fn rescaled(event: &Event) -> Option<Message> {
+    match event {
+        Event::Window(window::Event::Rescaled(scale_factor)) => {
+            Some(Message::ScaleFactor(*scale_factor))
+        }
+        _ => None,
     }
 }
 
@@ -112,17 +201,20 @@ mod tests {
         assert_eq!(app.content(), Content::Notice(ENGLISH.no_remote));
     }
 
-    /// An identified remote is shown with its model and firmware.
+    /// An identified Touch is shown with its picture, its model and its firmware.
     #[test]
-    fn shows_model_and_firmware_of_a_plugged_remote() {
+    fn shows_picture_model_and_firmware_of_a_plugged_remote() {
         let mut app = App::new(Language::English);
         app.update(Message::Remote(RemoteState::Identified(touch())));
         assert_eq!(
             app.content(),
-            Content::Rows(vec![
-                (ENGLISH.model_label, touch().model.name()),
-                (ENGLISH.firmware_label, TOUCH_FIRMWARE),
-            ])
+            Content::Remote {
+                picture: Picture::HarmonyTouch,
+                rows: vec![
+                    (ENGLISH.model_label, touch().model.name()),
+                    (ENGLISH.firmware_label, TOUCH_FIRMWARE),
+                ],
+            }
         );
     }
 
@@ -158,10 +250,32 @@ mod tests {
         app.update(Message::Remote(RemoteState::Identified(touch())));
         assert_eq!(
             app.content(),
-            Content::Rows(vec![
-                (GERMAN.model_label, touch().model.name()),
-                (GERMAN.firmware_label, TOUCH_FIRMWARE),
-            ])
+            Content::Remote {
+                picture: Picture::HarmonyTouch,
+                rows: vec![
+                    (GERMAN.model_label, touch().model.name()),
+                    (GERMAN.firmware_label, TOUCH_FIRMWARE),
+                ],
+            }
         );
+    }
+
+    /// The scale factor starts at its initial value and follows every report of the window.
+    #[test]
+    fn follows_the_scale_factor_of_the_window() {
+        let mut app = App::new(Language::English);
+        assert!((app.scale_factor - INITIAL_SCALE_FACTOR).abs() < f32::EPSILON);
+        app.update(Message::ScaleFactor(2.0));
+        assert!((app.scale_factor - 2.0).abs() < f32::EPSILON);
+    }
+
+    /// Only a change of the scale factor becomes a message.
+    #[test]
+    fn turns_only_a_rescale_into_a_message() {
+        assert!(matches!(
+            rescaled(&Event::Window(window::Event::Rescaled(2.0))),
+            Some(Message::ScaleFactor(scale)) if (scale - 2.0).abs() < f32::EPSILON
+        ));
+        assert!(rescaled(&Event::Window(window::Event::Focused)).is_none());
     }
 }

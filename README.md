@@ -4,6 +4,8 @@
 [![last commit](https://img.shields.io/github/last-commit/phranck/McHarmony?style=flat&color=6986ff&label=last%20commit)](https://github.com/phranck/McHarmony/commits/main)
 [![open issues](https://img.shields.io/github/issues/phranck/McHarmony?style=flat&color=15c0ea&label=open%20issues)](https://github.com/phranck/McHarmony/issues)
 
+<img src="docs/images/hero.png" alt="The Harmony Touch as McHarmony renders it" width="860">
+
 </div>
 
 # McHarmony
@@ -12,7 +14,7 @@ McHarmony programs a Logitech Harmony Touch remote from a desktop app on macOS a
 
 ## Status
 
-McHarmony is at its start. Its window shows the model and firmware version of a connected Harmony Touch, or says that no remote is connected. It only reads from the remote so far. The protocol the remote speaks over USB is described in [docs/protocol/HARMONY-TOUCH-PROTOCOL.md](docs/protocol/HARMONY-TOUCH-PROTOCOL.md). The work is planned in the [issues](https://github.com/phranck/McHarmony/issues).
+McHarmony is at its start. Its window shows a connected Harmony Touch as a picture rendered from a 3D model, with its model and firmware version beside it, or says that no remote is connected. It only reads from the remote so far. The protocol the remote speaks over USB is described in [docs/protocol/HARMONY-TOUCH-PROTOCOL.md](docs/protocol/HARMONY-TOUCH-PROTOCOL.md). The work is planned in the [issues](https://github.com/phranck/McHarmony/issues).
 
 ## Building
 

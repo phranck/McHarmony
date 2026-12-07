@@ -1,0 +1,144 @@
+//! Generates the constants of the Touch's picture from `model/touch/renders/buttons.json`.
+//!
+//! The render pipeline writes that file with the canvas size, the scales and the display area of
+//! the renders. This script turns them into Rust constants and embeds every scale of the base
+//! render, so the app and the renders cannot disagree about either.
+
+use std::env;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+/// The renders directory, relative to this crate's manifest.
+const RENDERS_DIR: &str = "../../model/touch/renders";
+
+/// The outline JSON inside [`RENDERS_DIR`], which `model/touch/pipeline.py` names `BUTTONS_FILE`.
+const BUTTONS_FILE: &str = "buttons.json";
+
+/// Name of the base image before its scale suffix, which `model/touch/pipeline.py` names
+/// `BASE_IMAGE`.
+const BASE_IMAGE: &str = "base";
+
+/// The scale whose file name has no `@<scale>x` suffix.
+const UNSUFFIXED_SCALE: u64 = 1;
+
+/// The file the generated constants go to, inside Cargo's `OUT_DIR`.
+const GENERATED_FILE: &str = "touch_render.rs";
+
+/// Reads `buttons.json` and writes the constants for `src/picture.rs`.
+fn main() {
+    let manifest =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"));
+    let renders = manifest.join(RENDERS_DIR);
+    let buttons_path = renders.join(BUTTONS_FILE);
+    println!("cargo::rerun-if-changed={}", buttons_path.display());
+    let buttons: Value = serde_json::from_str(
+        &fs::read_to_string(&buttons_path).expect("model/touch/renders/buttons.json is readable"),
+    )
+    .expect("buttons.json is valid JSON");
+    let out = PathBuf::from(env::var("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    fs::write(out.join(GENERATED_FILE), constants(&buttons, &renders))
+        .expect("OUT_DIR is writable");
+}
+
+/// Returns the Rust source of the constants for the document `buttons`.
+///
+/// `renders` is the renders directory, whose base images [`include_bytes!`] embeds. A file that
+/// is missing there fails the build.
+fn constants(buttons: &Value, renders: &Path) -> String {
+    let scales: Vec<u64> = buttons["scales"]
+        .as_array()
+        .expect("buttons.json lists the scales")
+        .iter()
+        .map(|scale| scale.as_u64().expect("a scale is a whole number"))
+        .collect();
+    let display = &buttons["display"];
+    let mut source = String::new();
+    let mut constant = |doc: &str, declaration: String| {
+        writeln!(source, "/// {doc}\n{declaration}").expect("a String takes every write");
+    };
+    constant(
+        "Width in pixels of the Touch's base render at scale 1, `imageSize.width` in `buttons.json`.",
+        format!(
+            "const TOUCH_WIDTH_AT_SCALE_ONE: u16 = {};",
+            whole(&buttons["imageSize"]["width"])
+        ),
+    );
+    constant(
+        "Height in pixels of the Touch's base render at scale 1, `imageSize.height` in `buttons.json`.",
+        format!(
+            "const TOUCH_HEIGHT_AT_SCALE_ONE: u16 = {};",
+            whole(&buttons["imageSize"]["height"])
+        ),
+    );
+    constant(
+        "The scales the Touch's base render exists in, smallest first, `scales` in `buttons.json`.",
+        format!(
+            "const TOUCH_SCALES: [u16; {}] = [{}];",
+            scales.len(),
+            scales
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    );
+    constant(
+        "The PNG files of the Touch's base render, one per entry of [`TOUCH_SCALES`] in the same order.",
+        format!(
+            "const TOUCH_RENDERS: [&[u8]; {}] = [{}];",
+            scales.len(),
+            scales
+                .iter()
+                .map(|&scale| format!(
+                    "include_bytes!({:?})",
+                    renders.join(scaled_name(scale)).display().to_string()
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    );
+    constant(
+        "The display area of the Touch at scale 1, in pixels from the render's top left corner, `display` in \
+         `buttons.json`. The base render is transparent there.",
+        format!(
+            "const TOUCH_DISPLAY: Rectangle = Rectangle {{ x: {}_f32, y: {}_f32, width: {}_f32, height: {}_f32 }};",
+            decimal(&display["x"]),
+            decimal(&display["y"]),
+            decimal(&display["width"]),
+            decimal(&display["height"]),
+        ),
+    );
+    source
+}
+
+/// Returns the file name of the base image at `scale`: `base.png` at 1, `base@<scale>x.png`
+/// above.
+///
+/// `scaled_name` in `model/touch/images.py` names the files the same way. The two live apart
+/// because one runs in Blender and the other in Cargo, and [`include_bytes!`] fails the build when
+/// they disagree.
+fn scaled_name(scale: u64) -> String {
+    if scale == UNSUFFIXED_SCALE {
+        format!("{BASE_IMAGE}.png")
+    } else {
+        format!("{BASE_IMAGE}@{scale}x.png")
+    }
+}
+
+/// Returns a whole number of `buttons.json`, and fails the build for anything else.
+fn whole(value: &Value) -> u64 {
+    value
+        .as_u64()
+        .expect("a size in buttons.json is a whole number")
+}
+
+/// Returns a number of `buttons.json`, and fails the build for anything else. Its decimal text
+/// becomes an `f32` literal in the generated source.
+fn decimal(value: &Value) -> f64 {
+    value
+        .as_f64()
+        .expect("a coordinate in buttons.json is a number")
+}
