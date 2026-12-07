@@ -31,7 +31,7 @@ cargo test --workspace --locked
 
 Clippy runs with the pedantic group, and the workspace lints require a documentation comment on every item, private ones included. A gate is never weakened to let code through.
 
-On Linux, `hidapi` needs the udev headers to build, which Debian and Ubuntu ship as `libudev-dev`.
+On Linux, `hidapi` builds its libusb backend and needs the libusb headers, which Debian and Ubuntu ship as `libusb-1.0-0-dev`.
 
 ## Rules for a real remote
 

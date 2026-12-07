@@ -15,5 +15,11 @@ hidapi.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+# The Linux kernel binds no HID driver to Logitech's Harmony ids 046D:C110 to C14F, so the Touch
+# gets no hidraw node. The libusb backend opens the USB device itself. On macOS `hidapi` always
+# uses IOHIDManager and reads none of its Linux features.
+[target.'cfg(target_os = "linux")'.dependencies]
+hidapi = { workspace = true, features = ["linux-static-libusb"] }
+
 [lints]
 workspace = true

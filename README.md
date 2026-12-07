@@ -18,11 +18,23 @@ McHarmony is at its start. Its window shows a connected Harmony Touch as a pictu
 
 ## Building
 
-McHarmony needs the Rust release that `rust-toolchain.toml` names, which `rustup` installs on the first build. On Linux it also needs the udev headers, which Debian and Ubuntu ship as `libudev-dev`.
+McHarmony needs the Rust release that `rust-toolchain.toml` names, which `rustup` installs on the first build. On Linux it also needs the libusb headers, which Debian and Ubuntu ship as `libusb-1.0-0-dev`.
 
 ```bash
 cargo run --release -p mcharmony
 ```
+
+On Linux, McHarmony opens the remote through libusb, and a normal user may open it only when a udev rule allows it. This rule gives the person logged in at the computer access to the Harmony Touch. Its file name has to sort before `73-seat-late.rules`, where systemd grants that access.
+
+```bash
+echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="046d", ATTR{idProduct}=="c12b", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-mcharmony.rules
+```
+
+```bash
+sudo udevadm control --reload
+```
+
+Then unplug the remote and plug it in again.
 
 ## Supported remotes
 
