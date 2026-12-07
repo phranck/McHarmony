@@ -11,11 +11,8 @@ use crate::content::{self, Content, Selection, Sidebar, Status};
 use crate::layout;
 use crate::picture::{Picture, Pictures};
 use crate::texts::{Language, Texts};
+use crate::theme;
 use crate::watcher::{self, RemoteState};
-
-/// The window's only theme. McHarmony has no light theme, so the window is dark whatever the
-/// system appearance is. [`App::theme`] hands it to iced.
-const THEME: Theme = Theme::Dark;
 
 /// Device pixels per logical pixel until the window reports its own. 1 picks the smallest render
 /// that suits the window, and the first report replaces it before the picture matters.
@@ -201,14 +198,14 @@ impl App {
         self.texts.window_title.to_owned()
     }
 
-    /// Returns the window's theme, which is [`THEME`] in every state.
+    /// Returns the window's theme, [`theme::window_theme`] in every state.
     ///
     /// iced follows the system appearance only when the theme function returns no theme, so
     /// returning one here keeps the window and its title bar dark with the system set to light.
     /// It takes the state only because iced hands it to every theme function.
     #[must_use]
     pub fn theme(_state: &Self) -> Theme {
-        THEME
+        theme::window_theme()
     }
 
     /// Lays out [`App::content`] with the texts of the top bar and the remote's pictures.

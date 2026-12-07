@@ -8,6 +8,7 @@ mod fonts;
 mod layout;
 mod picture;
 mod texts;
+mod theme;
 mod watcher;
 
 use app::App;
