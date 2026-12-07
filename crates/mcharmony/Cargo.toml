@@ -14,6 +14,7 @@ mcharmony-protocol.workspace = true
 rfd.workspace = true
 sys-locale.workspace = true
 thiserror.workspace = true
+ttf-parser.workspace = true
 
 [build-dependencies]
 serde_json.workspace = true

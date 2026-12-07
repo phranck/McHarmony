@@ -98,12 +98,18 @@ fn header<'a>(
     status: Status<'a>,
 ) -> Element<'a, Message> {
     let mut bar = row![
-        button(text(texts.open_backup).size(TEXT_SIZE))
-            .on_press(Message::OpenBackup)
-            .style(rounded(button::secondary)),
-        button(text(texts.save_backup).size(TEXT_SIZE))
-            .on_press_maybe(can_save.then_some(Message::SaveBackup))
-            .style(rounded(button::secondary)),
+        control(
+            texts.open_backup,
+            button::DEFAULT_PADDING,
+            button::secondary
+        )
+        .on_press(Message::OpenBackup),
+        control(
+            texts.save_backup,
+            button::DEFAULT_PADDING,
+            button::secondary
+        )
+        .on_press_maybe(can_save.then_some(Message::SaveBackup)),
     ]
     .spacing(SPACING)
     .align_y(iced::Center);
@@ -170,10 +176,8 @@ fn sidebar_row(row: SidebarRow<'_>) -> Element<'_, Message> {
     } else {
         button::text
     };
-    button(text(row.name).size(TEXT_SIZE))
+    control(row.name, Padding::new(ROW_PADDING), style)
         .on_press(Message::Select(row.selection))
-        .style(rounded(style))
-        .padding(ROW_PADDING)
         .width(Fill)
         .into()
 }
@@ -287,6 +291,28 @@ fn section_title(title: &str) -> Element<'_, Message> {
 /// A dimmed sentence, such as the note of an empty section.
 fn dimmed(note: &str) -> Element<'_, Message> {
     text(note).size(TEXT_SIZE).style(text::secondary).into()
+}
+
+/// A control with a text label, such as a button or a sidebar row: the label in ordinary text
+/// with `padding` around it, drawn in `style` with the rounded corners of every control.
+///
+/// The label's capital letters sit centered between the top and the bottom of the control. iced
+/// centers the label's line box, in which Barlow's capitals sit lower than the middle by
+/// [`fonts::CAP_CENTER_DROP`], so the padding moves that share of the text size from the top to
+/// the bottom. The control keeps its height.
+fn control(
+    label: &str,
+    padding: Padding,
+    style: fn(&Theme, button::Status) -> button::Style,
+) -> button::Button<'_, Message> {
+    let lift = *fonts::CAP_CENTER_DROP * TEXT_SIZE;
+    button(text(label).size(TEXT_SIZE))
+        .padding(Padding {
+            top: padding.top - lift,
+            bottom: padding.bottom + lift,
+            ..padding
+        })
+        .style(rounded(style))
 }
 
 /// Gives the buttons of `style` the rounded corners of every control.

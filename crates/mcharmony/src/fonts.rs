@@ -4,6 +4,8 @@
 //! The files come from Google's font repository and are under the SIL Open Font License 1.1,
 //! which `assets/fonts/barlow/OFL.txt` holds.
 
+use std::sync::LazyLock;
+
 use iced::{Font, font};
 
 /// The family name the Barlow files declare, by which iced finds them once they are loaded.
@@ -18,9 +20,48 @@ pub const TITLE: Font = Font {
     ..BODY
 };
 
-/// The font files the window loads at start: Barlow Regular for [`BODY`] and Barlow Bold for
-/// [`TITLE`]. A weight the window asks for without its file here is drawn by a fallback font.
-pub const FILES: [&[u8]; 2] = [
-    include_bytes!("../assets/fonts/barlow/Barlow-Regular.ttf"),
-    include_bytes!("../assets/fonts/barlow/Barlow-Bold.ttf"),
-];
+/// The file of Barlow Regular, the weight of [`BODY`].
+const REGULAR_FILE: &[u8] = include_bytes!("../assets/fonts/barlow/Barlow-Regular.ttf");
+
+/// The file of Barlow Bold, the weight of [`TITLE`].
+const BOLD_FILE: &[u8] = include_bytes!("../assets/fonts/barlow/Barlow-Bold.ttf");
+
+/// The font files the window loads at start. A weight the window asks for without its file here
+/// is drawn by a fallback font.
+pub const FILES: [&[u8]; 2] = [REGULAR_FILE, BOLD_FILE];
+
+/// How far the middle of [`BODY`]'s capital letters sits below the middle of its line, as a share
+/// of the font size.
+///
+/// iced's text layout centers the box from the font's ascender down to its descender in the line,
+/// so the middle of that box is the line's middle. The capital letters reach from the baseline up
+/// to the cap height, which is less than the ascender, so their middle sits lower by half of
+/// ascender plus descender minus cap height (the descender counts negative). The value comes from
+/// the font file's own tables: `head` for the units per em, `hhea` or `OS/2` for the ascender and
+/// descender, the one the font marks for use, as iced's layout picks it, and `OS/2` for the cap
+/// height. A control shifts its text up by this share of the text size to center the capitals.
+pub static CAP_CENTER_DROP: LazyLock<f32> = LazyLock::new(|| {
+    let face = ttf_parser::Face::parse(REGULAR_FILE, 0).expect("the built-in Barlow file parses");
+    let capital_height = face
+        .capital_height()
+        .expect("Barlow's OS/2 table names its cap height");
+    let ascender = f32::from(face.ascender());
+    let descender = f32::from(face.descender());
+    ((ascender + descender - f32::from(capital_height)) / 2.0) / f32::from(face.units_per_em())
+});
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The middle of Barlow's capitals sits below the middle of the line, by less than a tenth of
+    /// the font size: the ascender is taller than the cap height, and the shift stays a small one.
+    #[test]
+    fn capitals_sit_slightly_below_the_middle_of_the_line() {
+        assert!(
+            *CAP_CENTER_DROP > 0.0 && *CAP_CENTER_DROP < 0.1,
+            "{}",
+            *CAP_CENTER_DROP
+        );
+    }
+}
