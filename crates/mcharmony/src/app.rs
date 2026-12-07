@@ -146,7 +146,7 @@ impl App {
             }
             Err(error) => {
                 eprintln!("The backup's configuration could not be parsed: {error}");
-                self.problem = Some(self.texts.backup_open_failed);
+                self.problem = Some(self.texts.backup_configuration_unreadable);
             }
         }
     }
@@ -597,8 +597,8 @@ mod tests {
         assert_eq!(selected, [LISTEN_TO_MUSIC_NAME]);
     }
 
-    /// A file that cannot be opened, or whose configuration cannot be parsed, is reported and
-    /// leaves the shown configuration as it is.
+    /// A file that cannot be opened, and a backup whose configuration cannot be read, are
+    /// reported each with its own text and leave the shown configuration as it is.
     #[test]
     fn reports_a_backup_that_cannot_be_opened() {
         let mut app = with_backup(Language::English);
@@ -612,7 +612,10 @@ mod tests {
             })),
         );
         let content = app.content();
-        assert_eq!(content.problem, Some(ENGLISH.backup_open_failed));
+        assert_eq!(
+            content.problem,
+            Some(ENGLISH.backup_configuration_unreadable)
+        );
         assert_eq!(
             content.backup_name,
             Some(backup_file_name(BACKUP_STEM).as_str())

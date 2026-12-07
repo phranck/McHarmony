@@ -79,9 +79,11 @@ pub struct Texts {
     pub save_backup: &'static str,
     /// Label in the top bar in front of the name of the opened backup file.
     pub backup_label: &'static str,
-    /// Shown in the top bar when a chosen file is no backup, cannot be read, or holds a
-    /// configuration that cannot be parsed.
+    /// Shown in the top bar when a chosen file is no backup or cannot be read.
     pub backup_open_failed: &'static str,
+    /// Shown in the top bar when a file is a backup but the configuration it holds cannot be
+    /// read.
+    pub backup_configuration_unreadable: &'static str,
     /// Shown in the top bar when a backup file could not be written.
     pub backup_save_failed: &'static str,
     /// Name the save panel suggests for a new backup file, before its extension.
@@ -149,6 +151,7 @@ pub const ENGLISH: Texts = Texts {
     save_backup: "Save Backup…",
     backup_label: "Backup",
     backup_open_failed: "The file could not be opened as a McHarmony backup.",
+    backup_configuration_unreadable: "The backup's configuration could not be read.",
     backup_save_failed: "The backup could not be saved.",
     backup_file_name: REMOTE_NAME,
     backup_file_type: REMOTE_NAME,
@@ -189,6 +192,7 @@ pub const GERMAN: Texts = Texts {
     save_backup: "Backup speichern…",
     backup_label: "Backup",
     backup_open_failed: "Die Datei konnte nicht als McHarmony-Backup geöffnet werden.",
+    backup_configuration_unreadable: "Die Konfiguration des Backups konnte nicht gelesen werden.",
     backup_save_failed: "Das Backup konnte nicht gespeichert werden.",
     backup_file_name: REMOTE_NAME,
     backup_file_type: REMOTE_NAME,
