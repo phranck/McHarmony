@@ -8,6 +8,9 @@ const APP_NAME: &str = "McHarmony";
 /// The name of the remote McHarmony programs, the same in every language.
 const REMOTE_NAME: &str = "Harmony Touch";
 
+/// The name of a backup file's type in the open and save panels, the same in every language.
+const BACKUP_FILE_TYPE: &str = "McHarmony Backup";
+
 /// Primary language subtag of German in a locale such as `de-DE` or `de_AT`.
 const GERMAN_SUBTAG: &str = "de";
 
@@ -154,7 +157,7 @@ pub const ENGLISH: Texts = Texts {
     backup_configuration_unreadable: "The backup's configuration could not be read.",
     backup_save_failed: "The backup could not be saved.",
     backup_file_name: REMOTE_NAME,
-    backup_file_type: REMOTE_NAME,
+    backup_file_type: BACKUP_FILE_TYPE,
     no_configuration: "Devices and activities appear here once a remote has been read or a backup has been opened.",
     devices_title: "Devices",
     activities_title: "Activities",
@@ -195,7 +198,7 @@ pub const GERMAN: Texts = Texts {
     backup_configuration_unreadable: "Die Konfiguration des Backups konnte nicht gelesen werden.",
     backup_save_failed: "Das Backup konnte nicht gespeichert werden.",
     backup_file_name: REMOTE_NAME,
-    backup_file_type: REMOTE_NAME,
+    backup_file_type: BACKUP_FILE_TYPE,
     no_configuration: "Geräte und Aktivitäten erscheinen hier, sobald eine Fernbedienung gelesen oder ein Backup geöffnet wurde.",
     devices_title: "Geräte",
     activities_title: "Aktivitäten",
