@@ -18,9 +18,9 @@ use crate::content::{
 use crate::fonts;
 use crate::picture::{Picture, Pictures};
 use crate::texts::Texts;
-use crate::theme::ACCENT_TEXT;
+use crate::theme::CONTROL_LABEL_COLOR;
 
-/// The style function of a button, such as iced's `button::secondary` or [`selected`].
+/// The style function of a button, such as iced's `button::text` or [`selected`].
 type ButtonStyle = fn(&Theme, button::Status) -> button::Style;
 
 /// Font size of ordinary text.
@@ -120,15 +120,15 @@ fn header<'a>(
         control(
             texts.open_backup,
             BUTTON_VERTICAL_PADDING,
-            button::secondary,
-            fonts::BODY
+            header_button,
+            fonts::CONTROL_LABEL
         )
         .on_press(Message::OpenBackup),
         control(
             texts.save_backup,
             BUTTON_VERTICAL_PADDING,
-            button::secondary,
-            fonts::BODY
+            header_button,
+            fonts::CONTROL_LABEL
         )
         .on_press_maybe(can_save.then_some(Message::SaveBackup)),
     ]
@@ -195,7 +195,7 @@ fn sidebar_section(section: SidebarSection<'_>) -> Element<'_, Message> {
 /// One sidebar row: the name as a button that selects it, lit while it is the selection.
 fn sidebar_row(row: SidebarRow<'_>) -> Element<'_, Message> {
     let (style, font) = if row.is_selected {
-        (selected as ButtonStyle, fonts::SELECTED)
+        (selected as ButtonStyle, fonts::CONTROL_LABEL)
     } else {
         (button::text as ButtonStyle, fonts::BODY)
     };
@@ -394,14 +394,26 @@ fn capitals_centered<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a
         .into()
 }
 
+/// The style of a button in the header: filled like iced's secondary button, with its label in
+/// [`CONTROL_LABEL_COLOR`]. The button sets its label in [`fonts::CONTROL_LABEL`].
+fn header_button(theme: &Theme, status: button::Status) -> button::Style {
+    let mut style = button::secondary(theme, status);
+    use_control_label_color(&mut style);
+    style
+}
+
 /// The style of a selected sidebar row: filled with the accent like iced's primary button, with
-/// its text in [`ACCENT_TEXT`], white on every accent. The row sets its name in
-/// [`fonts::SELECTED`].
+/// its name in [`CONTROL_LABEL_COLOR`]. The row sets its name in [`fonts::CONTROL_LABEL`].
 fn selected(theme: &Theme, status: button::Status) -> button::Style {
-    button::Style {
-        text_color: ACCENT_TEXT,
-        ..button::primary(theme, status)
-    }
+    let mut style = button::primary(theme, status);
+    use_control_label_color(&mut style);
+    style
+}
+
+/// Sets the label of `style` to [`CONTROL_LABEL_COLOR`] at the opacity `style` gives its label,
+/// so that a disabled button, whose label iced fades, stays faded.
+fn use_control_label_color(style: &mut button::Style) {
+    style.text_color = CONTROL_LABEL_COLOR.scale_alpha(style.text_color.a);
 }
 
 /// Gives the buttons of `style` the rounded corners of every control.

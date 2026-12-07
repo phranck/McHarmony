@@ -20,8 +20,9 @@ pub const TITLE: Font = Font {
     ..BODY
 };
 
-/// Barlow in semibold, for the name in a selected sidebar row.
-pub const SELECTED: Font = Font {
+/// Barlow in semibold, for the label of a filled control: a button's text and the name in a
+/// selected sidebar row.
+pub const CONTROL_LABEL: Font = Font {
     weight: font::Weight::Semibold,
     ..BODY
 };
@@ -29,7 +30,7 @@ pub const SELECTED: Font = Font {
 /// The file of Barlow Regular, the weight of [`BODY`].
 const REGULAR_FILE: &[u8] = include_bytes!("../assets/fonts/barlow/Barlow-Regular.ttf");
 
-/// The file of Barlow in semibold, `Barlow-SemiBold.ttf`, the weight of [`SELECTED`].
+/// The file of Barlow in semibold, `Barlow-SemiBold.ttf`, the weight of [`CONTROL_LABEL`].
 const SEMIBOLD_FILE: &[u8] = include_bytes!("../assets/fonts/barlow/Barlow-SemiBold.ttf");
 
 /// The file of Barlow Bold, the weight of [`TITLE`].
