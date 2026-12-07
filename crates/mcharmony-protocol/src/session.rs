@@ -540,18 +540,35 @@ mod tests {
         );
     }
 
-    /// A file of more than [`MAX_BURST_PACKETS`] packets takes a second burst, and each burst
-    /// announces what is still needed.
+    /// A file of more than [`MAX_BURST_PACKETS`] packets takes a second burst when the remote
+    /// sends no more per burst, and each burst announces what is still needed.
     #[test]
     fn reads_a_file_longer_than_one_burst() {
         let content: Vec<u8> = (0..DATA_PACKET_PAYLOAD * MAX_BURST_PACKETS + 10)
             .map(|index| u8::try_from(index % 251).unwrap())
             .collect();
-        let remote = FakeRemote::default().with_file("/long", &content);
+        let remote = FakeRemote::default()
+            .with_burst_limit(MAX_BURST_PACKETS)
+            .with_file("/long", &content);
         let mut session = Session::connect(remote).unwrap();
         assert_eq!(session.read_file("/long").unwrap(), content);
         let announced: Vec<u8> = read_bursts(&session).iter().map(|frame| frame[7]).collect();
         assert_eq!(announced, [51, 2]);
+    }
+
+    /// A long file comes in one burst whose packets the remote numbers past 127, so one of them
+    /// starts with `FF` like a command frame, here `FF BE` for the packet numbered 127. The
+    /// session reads it as data, which the failed configuration read on the Touch did not.
+    #[test]
+    fn reads_a_burst_whose_packet_starts_like_a_command_frame() {
+        const PACKETS: usize = 300;
+        let content: Vec<u8> = (0..DATA_PACKET_PAYLOAD * PACKETS)
+            .map(|index| u8::try_from(index % 251).unwrap())
+            .collect();
+        let remote = FakeRemote::default().with_file("/long", &content);
+        let mut session = Session::connect(remote).unwrap();
+        assert_eq!(session.read_file("/long").unwrap(), content);
+        assert_eq!(read_bursts(&session).len(), 1);
     }
 
     /// When the remote sends fewer packets per burst than announced, the session follows the

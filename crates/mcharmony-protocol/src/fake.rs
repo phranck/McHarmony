@@ -9,9 +9,9 @@ use std::time::Duration;
 use crate::error::TransportError;
 use crate::frame::{
     BURST_COUNT_EXTRA, COMMAND_OFFSET, Command, DATA_PACKET_HEADER, DATA_PACKET_PAYLOAD,
-    DONE_PACKET, DONE_PACKET_COUNT, MAX_BURST_PACKETS, PARAMETER_COUNT_OFFSET, Parameter,
-    REFUSAL_SEQUENCE, REMOTE_FLAG, REPORT_SIZE, RefusalCode, SEQUENCE_MASK, SEQUENCE_OFFSET,
-    SERVICE, Value, WRITE_MODE, decode_parameters, encode_command,
+    DONE_PACKET, DONE_PACKET_COUNT, PARAMETER_COUNT_OFFSET, Parameter, REFUSAL_SEQUENCE,
+    REMOTE_FLAG, REPORT_SIZE, RefusalCode, SEQUENCE_MASK, SEQUENCE_OFFSET, SERVICE, Value,
+    WRITE_MODE, decode_parameters, encode_command,
 };
 use crate::hlapi::HLAPI_PATH;
 use crate::sequence::following;
@@ -89,6 +89,17 @@ enum Fault {
     SendsSurplusHlapiPackets,
 }
 
+/// The bits the Touch numbers the data packets of a read burst with. It counts on from the
+/// burst's sequence number with seven bits and sets [`REMOTE_FLAG`], so in a burst of more than
+/// 64 packets the packet numbered 127 starts with `FF`, as it did in the failed configuration
+/// read. The host compares only the low six bits.
+const PACKET_NUMBER_MASK: u8 = 0x7F;
+
+/// Returns the number the remote gives the data packet after the one numbered `number`.
+const fn next_packet_number(number: u8) -> u8 {
+    number.wrapping_add(1) & PACKET_NUMBER_MASK
+}
+
 /// The payload of a data packet the fake remote sends beyond what it counted.
 const SURPLUS_PAYLOAD: &[u8] = b"surplus";
 
@@ -101,8 +112,9 @@ const SURPLUS_PAYLOAD: &[u8] = b"surplus";
 ///   writing gets a new handle for any path.
 /// - A read burst gets an answer that repeats the handle and names how many packets follow, plus
 ///   [`BURST_COUNT_EXTRA`]. That number depends on what is left of the file and on the burst limit,
-///   never on the count the host announced. The data packets carry the sequence numbers that
-///   follow the burst's, and both their header bytes have [`REMOTE_FLAG`] set.
+///   never on the count the host announced, and it takes two bytes above 255. The data packets
+///   carry the numbers that follow the burst's, counted with seven bits as
+///   [`PACKET_NUMBER_MASK`] describes, and both their header bytes have [`REMOTE_FLAG`] set.
 /// - A write burst gets no answer of its own. Its data packets must carry the host sequence
 ///   numbers that follow the burst's. Once the announced size has arrived, and the
 ///   [`DONE_PACKET`] where the burst count announced one, the remote answers the burst.
@@ -129,7 +141,8 @@ pub struct FakeRemote {
     next_handle: u8,
     /// How the remote departs from the measured Touch. Defaults to [`Fault::None`].
     fault: Fault,
-    /// Most data packets one burst brings. Defaults to [`MAX_BURST_PACKETS`].
+    /// Most data packets one burst brings. Defaults to `usize::MAX`, so that a burst brings the
+    /// whole rest of the file, as the Touch's answers in Freebeam's log count it.
     burst_limit: usize,
     /// How many data packets the remote sends in total before it falls silent. Defaults to
     /// `usize::MAX`, which never falls silent.
@@ -149,7 +162,7 @@ impl Default for FakeRemote {
             hlapi: None,
             next_handle: Self::FIRST_HANDLE,
             fault: Fault::None,
-            burst_limit: MAX_BURST_PACKETS,
+            burst_limit: usize::MAX,
             data_packet_limit: usize::MAX,
         }
     }
@@ -409,11 +422,15 @@ impl FakeRemote {
         let packets = (file.content.len() - file.offset)
             .div_ceil(DATA_PACKET_PAYLOAD)
             .min(self.burst_limit);
-        let count = u8::try_from(packets + BURST_COUNT_EXTRA).unwrap();
+        let count = packets + BURST_COUNT_EXTRA;
+        let count = u8::try_from(count).map_or_else(
+            |_| Parameter::Short(u16::try_from(count).unwrap()),
+            Parameter::Byte,
+        );
         self.answer(
             Command::ReadBurst,
             sequence,
-            &[Parameter::Byte(file.handle), Parameter::Byte(count)],
+            &[Parameter::Byte(file.handle), count],
         );
         let mut packet_sequence = sequence;
         for _ in 0..packets {
@@ -421,17 +438,17 @@ impl FakeRemote {
                 break;
             }
             self.data_packet_limit -= 1;
-            packet_sequence = following(packet_sequence);
+            packet_sequence = next_packet_number(packet_sequence);
             let end = (file.offset + DATA_PACKET_PAYLOAD).min(file.content.len());
             self.queue_data_packet(packet_sequence, &file.content[file.offset..end]);
             file.offset = end;
             if self.fault == Fault::SkipsASequence {
-                packet_sequence = following(packet_sequence);
+                packet_sequence = next_packet_number(packet_sequence);
                 self.fault = Fault::None;
             }
         }
         if self.fault == Fault::SendsSurplusHlapiPackets && file.path == HLAPI_PATH {
-            self.queue_data_packet(following(packet_sequence), SURPLUS_PAYLOAD);
+            self.queue_data_packet(next_packet_number(packet_sequence), SURPLUS_PAYLOAD);
         }
         self.open = Some(file);
     }
