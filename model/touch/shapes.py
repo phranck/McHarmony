@@ -19,10 +19,6 @@ CIRCLE_SEGMENTS = 64
 #: height has no straight side, so its corner arcs meet in one point that must appear once.
 DUPLICATE_POINT_DISTANCE = 1e-6
 
-#: Halvings of an outline edge when its crossing with a curve is searched. 48 halvings of an edge shorter than
-#: 200 mm leave an error below a nanometer.
-CROSSING_BISECTIONS = 48
-
 #: The corners of a rectangle in counterclockwise order, starting top right: the sign of their x and y offset from
 #: the center, and the angle in degrees where their quarter circle starts.
 CORNERS = ((1, 1, 0), (-1, 1, 90), (-1, -1, 180), (1, -1, 270))
@@ -125,58 +121,3 @@ def mirrored_half(half):
     """
     left = [(-x, y) for x, y in half[1:-1]]
     return counterclockwise(without_duplicates(list(half) + list(reversed(left))))
-
-
-def clip_above_curve(points, curve, samples):
-    """Return the part of a symmetric outline that lies above a curve y = curve(x).
-
-    The outline must cross the curve exactly twice, once on each side, as a
-    body outline does when a horizontal-ish line runs across it.
-
-    @param points: the counterclockwise outline.
-    @param curve: a function that returns the y of the curve for an x.
-    @param samples: number of points that approximate the curve between the two crossings.
-    @returns: the counterclockwise outline of the region above the curve.
-    """
-
-    def side(point):
-        return point[1] - curve(point[0])
-
-    # Starting at the topmost point puts the part above the curve at the start of the walk, so the first crossing
-    # found is the one where the outline leaves the region.
-    top = max(range(len(points)), key=lambda index: points[index][1])
-    points = points[top:] + points[:top]
-    kept = []
-    crossings = []
-    count = len(points)
-    for index, current in enumerate(points):
-        following = points[(index + 1) % count]
-        if side(current) >= 0:
-            kept.append(current)
-        if (side(current) >= 0) != (side(following) >= 0):
-            # The crossing of an outline edge with the curve is found by halving the edge until the halves agree to
-            # far below a micrometer.
-            low, high = 0.0, 1.0
-            for _ in range(CROSSING_BISECTIONS):
-                ratio = (low + high) / 2
-                point = (
-                    current[0] + (following[0] - current[0]) * ratio,
-                    current[1] + (following[1] - current[1]) * ratio,
-                )
-                if (side(point) >= 0) == (side(current) >= 0):
-                    low = ratio
-                else:
-                    high = ratio
-            kept.append(point)
-            crossings.append(len(kept) - 1)
-    if len(crossings) != 2:
-        raise ValueError(f"the outline crosses the curve {len(crossings)} times, expected 2")
-    # In counterclockwise order the outline goes down the left side, so the first crossing leaves the region and the
-    # second enters it again. The curve between them closes the region, running from left to right.
-    leave, enter = crossings
-    x_start, x_end = kept[leave][0], kept[enter][0]
-    bridge = [
-        (x_start + (x_end - x_start) * index / samples, curve(x_start + (x_end - x_start) * index / samples))
-        for index in range(1, samples)
-    ]
-    return without_duplicates(kept[: leave + 1] + bridge + kept[enter:])

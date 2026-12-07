@@ -25,10 +25,15 @@ CUTTER_TOP_Z = 25.0
 #: Extra reach of a cutter past the surfaces it cuts, so no cutter face is coplanar with a face of its target.
 CUTTER_MARGIN = 1.0
 #: Rounding segments of the top edge of a key cap and of the top face.
-EDGE_SEGMENTS = 3
+EDGE_SEGMENTS = 8
 FACE_EDGE_SEGMENTS = 5
 #: Smoothing angle for shading: faces meeting at a smaller angle are shaded as one curved surface.
 SMOOTH_ANGLE = 35
+#: Smoothing angle of the key caps. It lies below the 5.6 degrees between a cap's flat top and the first of its
+#: EDGE_SEGMENTS rounding steps, so the top keeps one normal: blending it with the rounding would tilt the long
+#: triangles of the top and shade them in visible wedges. The steps stay as facets 0.12 mm long, under two pixels even
+#: at @5x, and the far smaller angles between the facets of a bent rocker top are still smoothed.
+CAP_SMOOTH_ANGLE = 5
 #: A stroke corner sharper than this, in degrees, ends one tube and starts the next, with a sphere at the joint.
 JOINT_ANGLE_DEG = 12
 #: Depth of a stroke's center below the surface, so no tube vertex lies in the surface plane.
@@ -41,6 +46,12 @@ FILL_DEPTH = 0.05
 FILL_RISE = L.INK_STROKE_RADIUS * L.INK_FLATTENING - INK_SINK
 #: Segments of the cylinder that shapes the top of the grip. 256 keep its 40 mm radius within 0.003 mm.
 GRIP_CYLINDER_SEGMENTS = 256
+#: Height of the grip cylinder's crest above the face top, so no face of the cylinder lies in the plane of the top.
+#: The grip stays level with the face for about a millimeter below the crest, where the cylinder is still higher.
+GRIP_CREST_RISE = 0.02
+#: Distance by which the block above the grip crest reaches below the crest. The cylinder there is still above the face
+#: top, so the block's side runs through the cylinder rather than along its crest line.
+GRIP_BLOCK_OVERLAP = 0.5
 #: Decimals of every length in the model, a tenth of a micrometer.
 LENGTH_DECIMALS = 4
 
@@ -136,9 +147,49 @@ def stroke_ink(component, top_z):
     return f"{text} | scale(1,1,{number(L.INK_FLATTENING)}) | move(0,0,{number(top_z - INK_SINK)})"
 
 
-def fill_ink(component, top_z):
-    """Format a `Fill` component as a flat ink plate in a surface at `top_z`."""
-    return prism(component.outline, top_z - FILL_DEPTH, top_z + FILL_RISE)
+def fill_ink(component, low_z, high_z):
+    """Format a `Fill` component as a flat ink plate in a surface that lies between `low_z` and `high_z` under it.
+
+    On a flat key both are the key's top. On a rocker the plate reaches
+    FILL_DEPTH below the lowest and FILL_RISE above the highest point of the
+    top under it, so it shows everywhere; seen from straight above, a flat
+    plate looks the same as one that follows the dip.
+    """
+    return prism(component.outline, low_z - FILL_DEPTH, high_z + FILL_RISE)
+
+
+def half_of_bent_cap(clip, split_y):
+    """Format the cut that keeps one half of a bent rocker cap.
+
+    A boolean with the clip rectangle fails on the dense mesh that bending
+    leaves, so the half is cut off with an exact plane at the cap's middle.
+
+    @param clip: the key's clip, a `layout.half_clip` rectangle whose lower or upper edge lies on `split_y`.
+    @param split_y: y of the cap's middle, where the rectangle splits it.
+    @returns: the Forma step that keeps the side of the plane the rectangle covers.
+    """
+    if min(y for _, y in clip) >= split_y - DUPLICATE_POINT_DISTANCE:
+        return f" | bisect(normal=(0,-1,0),offset={number(-split_y)})"
+    return f" | bisect(normal=(0,1,0),offset={number(split_y)})"
+
+
+def surface_z(key, y):
+    """Return the height of a key's top at `y`: its `top_z`, less the dip of a rocker top there."""
+    return key.top_z - (key.shape.top_offset(y) if key.shape else 0.0)
+
+
+def top_extreme_ys(key, box):
+    """Return the y values where a key's top is highest or lowest under a component's bounds `box`.
+
+    A rocker top is lowest in the middle of its cap and rises toward both
+    ends, so the extremes lie at the ends of the box and, where the box spans
+    the middle, there. A flat top has the same height everywhere.
+    """
+    dip = key.shape.dip() if key.shape else None
+    ys = [box[1], box[3]]
+    if dip and box[1] < dip[0] < box[3]:
+        ys.append(dip[0])
+    return ys
 
 
 def bounds(component):
@@ -193,17 +244,20 @@ class Model:
 
         A label component that lies outside the key's clip belongs to the other
         half of a shared cap and is left out; one that crosses the clip is cut
-        to it.
+        to it. On a rocker, whose top dips, a stroke sits at the height of the
+        top under its middle, and a filled component spans the heights of the
+        top under it.
         """
         helpers = []
         for index, (component, mat) in enumerate(key.labels):
-            ink = (
-                fill_ink(component, key.top_z)
-                if isinstance(component, glyphs.Fill)
-                else stroke_ink(component, key.top_z)
-            )
+            box = bounds(component)
+            if isinstance(component, glyphs.Fill):
+                heights = [surface_z(key, y) for y in top_extreme_ys(key, box)]
+                ink = fill_ink(component, min(heights), max(heights))
+            else:
+                ink = stroke_ink(component, surface_z(key, (box[1] + box[3]) / 2))
             if key.clip:
-                relation = overlap(bounds(component), key.clip)
+                relation = overlap(box, key.clip)
                 if relation == "outside":
                     continue
                 if relation == "across":
@@ -238,21 +292,37 @@ class Model:
         self.face_cutters.append(name)
 
     def add_cap_key(self, key):
-        """Emit a key with its own cap, its labels and its hole, and return the part names, cap first."""
-        helpers = self.add_labels(key)
-        low, high = key.bottom_z - CUTTER_MARGIN, key.top_z + CUTTER_MARGIN
+        """Emit a key with its own cap, its labels and its hole, and return the part names, cap first.
+
+        A rocker's cap is built a dip lower and then bent along y around its
+        middle, which lifts its ends back to `top_z` and leaves the middle the
+        dip lower. A bent cap keeps its top under its labels: a boolean with
+        the labels fails on the dense mesh bending leaves, and the labels reach
+        above the top, so they hide the cap under them in every view from above.
+        """
+        dip = key.shape.dip()
+        depth = dip[3] if dip else 0.0
         cap = (
-            f"{prism(key.shape.outline(0.0), key.bottom_z, key.top_z)}"
+            f"{prism(key.shape.outline(0.0), key.bottom_z - depth, key.top_z - depth)}"
             f" | bevel(top_rim,{number(key.edge_radius)},segs={EDGE_SEGMENTS})"
         )
+        low, high = key.bottom_z - depth - CUTTER_MARGIN, key.top_z + CUTTER_MARGIN
         if key.shape.hole:
             cap += f" | cut({prism(key.shape.hole(), low, high)})"
         if key.shape.notch:
             cap += f" | cut({prism(key.shape.notch(0.0), low, high)})"
-        if key.clip:
+        if dip:
+            # Bending comes after the hole and the notch, because booleans fail on the mesh it leaves. It moves their
+            # walls along y by less than 0.1 mm.
+            cap += f' | deform("bend",axis=y,angle={number(dip[2])})'
+        helpers = self.add_labels(key)
+        if key.clip and dip:
+            cap += half_of_bent_cap(key.clip, dip[0])
+        elif key.clip:
             cap += f" | intersect({prism(key.clip, low, high)})"
-        cap += "".join(f" | cut({helper})" for helper, _mat in helpers)
-        self.emit(f"key_{key.id} = {cap} | smooth(angle={SMOOTH_ANGLE}) | {material(key.material)}")
+        if not dip:
+            cap += "".join(f" | cut({helper})" for helper, _mat in helpers)
+        self.emit(f"key_{key.id} = {cap} | smooth(angle={CAP_SMOOTH_ANGLE}) | {material(key.material)}")
         self.add_hole(key)
         return [f"key_{key.id}"] + self.add_label_parts(key, helpers)
 
@@ -281,34 +351,55 @@ class Model:
         self.emit(f"_display_pocket = {prism(display, bottom, CUTTER_TOP_Z)}")
         self.face_cutters.append("_display_pocket")
 
-    def add_face(self):
-        """Emit the glossy top face with every hole, the display pocket and the printed labels cut out."""
-        cutters = "".join(f" | cut({name})" for name in self.face_cutters)
+    def add_shell(self):
+        """Emit the upper body with its rounded top edge, and the region of the grip that splits it.
+
+        The face and the grip are both cut from this one shell along the grip
+        edge, so their tops meet flush at the edge, and the rounding runs along
+        the body's outline only, never along the edge between them.
+        """
         self.emit(
-            f"face = {prism(L.face_outline(), L.FACE_BOTTOM_Z, L.FACE_TOP_Z)}"
-            f" | bevel(top_rim,{number(L.FACE_EDGE_RADIUS)},segs={FACE_EDGE_SEGMENTS}){cutters}"
-            f" | smooth(angle={SMOOTH_ANGLE}) | {material(L.FACE)}"
+            f"_shell = {prism(L.body_outline(), L.FACE_BOTTOM_Z, L.FACE_TOP_Z)}"
+            f" | bevel(top_rim,{number(L.FACE_EDGE_RADIUS)},segs={FACE_EDGE_SEGMENTS})"
         )
+        self.emit(f"_grip_region = {prism(L.grip_region(), L.FACE_BOTTOM_Z - CUTTER_MARGIN, CUTTER_TOP_Z)}")
+
+    def add_face(self):
+        """Emit the glossy top face: the shell above the grip edge, with every hole, the display pocket and the printed
+        labels cut out."""
+        cutters = "".join(f" | cut({name})" for name in self.face_cutters)
+        self.emit(f"face = _shell | cut(_grip_region){cutters} | smooth(angle={SMOOTH_ANGLE}) | {material(L.FACE)}")
 
     def add_body_and_grip(self):
         """Emit the gray lower body under the face and the grip at the bottom end.
 
-        The grip's top follows a circle around the x axis through its crest and
-        GRIP_DROP lower at the bottom end, which gives the radius below.
+        The grip is the shell below the grip edge, cut down by `_grip_top`: a
+        cylinder around the x axis whose crest runs along the edge's lowest
+        point and which falls GRIP_DROP to the bottom end, joined with a block
+        that keeps everything above the crest at full height. Between the edge
+        and the crest the grip is therefore level with the face.
         """
         self.emit(
             f"body = {prism(L.body_outline(), 0.0, L.FACE_BOTTOM_Z)}"
             f" | smooth(angle={SMOOTH_ANGLE}) | {material(L.GRIP)}"
         )
-        crest_y = L.GRIP_EDGE_Y + L.GRIP_CREST_OFFSET
-        run = crest_y + L.BODY_LENGTH / 2
+        run = L.GRIP_EDGE_Y + L.BODY_LENGTH / 2
         radius = (run * run + L.GRIP_DROP * L.GRIP_DROP) / (2 * L.GRIP_DROP)
+        block_start_y = L.GRIP_EDGE_Y - GRIP_BLOCK_OVERLAP
+        above_crest = [
+            (-L.BODY_WIDTH, block_start_y),
+            (L.BODY_WIDTH, block_start_y),
+            (L.BODY_WIDTH, L.GRIP_EDGE_Y + L.BODY_LENGTH),
+            (-L.BODY_WIDTH, L.GRIP_EDGE_Y + L.BODY_LENGTH),
+        ]
         self.emit(
             f"_grip_top = cyl({number(radius)},{number(L.BODY_WIDTH * 2)},segs={GRIP_CYLINDER_SEGMENTS},axis=x)"
-            f" | align(x,center,0) | align(y,center,{number(crest_y)}) | align(z,max,{number(L.GRIP_TOP_Z)})"
+            f" | align(x,center,0) | align(y,center,{number(L.GRIP_EDGE_Y)})"
+            f" | align(z,max,{number(L.FACE_TOP_Z + GRIP_CREST_RISE)})"
+            f" | add({prism(above_crest, L.FACE_BOTTOM_Z - CUTTER_MARGIN, CUTTER_TOP_Z)})"
         )
         self.emit(
-            f"grip = {prism(L.grip_outline(), L.FACE_BOTTOM_Z, L.GRIP_TOP_Z + CUTTER_MARGIN)} | intersect(_grip_top)"
+            f"grip = _shell | intersect(_grip_region) | intersect(_grip_top)"
             f" | smooth(angle={SMOOTH_ANGLE}) | {material(L.GRIP)}"
         )
 
@@ -316,6 +407,7 @@ class Model:
         """Emit the whole model in dependency order."""
         self.add_keys()
         self.add_display()
+        self.add_shell()
         self.add_face()
         self.add_body_and_grip()
 

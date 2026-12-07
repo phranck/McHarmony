@@ -58,17 +58,44 @@ BORDER_NUDGE = 0.25
 #: Cycles settings. A fixed seed and a fixed sample count make every run produce the same pixels.
 SAMPLES = 256
 SEED = 7
+#: Width in pixels of the filter that spreads each sample over the pixels around it. Cycles' default is 1.5; 1.0
+#: spreads an edge over fewer pixels and still smooths it, which keeps the thin label strokes sharp.
+PIXEL_FILTER_WIDTH = 1.0
 #: Height of the camera above the origin, in meters. It only has to clear the model.
 CAMERA_HEIGHT = 0.1
 
 #: Lighting in meters and watts, tuned so the top face, the keys and the grip come out as bright as in the front view.
+#: Four soft lights stand at 45 degrees on the diagonals, like the soft boxes of a product shot. Every side of a key
+#: gets light, so a key casts only a faint shadow on the face. The strongest comes from the upper left and gives the
+#: keys their shading. Each disk stays more than 20 degrees away from straight up, because the glossy face would
+#: otherwise mirror it into the camera wherever its smoothed normals tilt by a few degrees.
 WORLD_COLOR = (0.03, 0.03, 0.032, 1.0)
-KEY_LIGHT_LOCATION = (-0.22, 0.26, 0.30)
-KEY_LIGHT_SIZE = 0.3
-KEY_LIGHT_ENERGY = 3.4
-FILL_LIGHT_LOCATION = (0.26, -0.2, 0.24)
-FILL_LIGHT_SIZE = 0.3
-FILL_LIGHT_ENERGY = 1.0
+SOFT_LIGHTS = (
+    ((-0.23, 0.23, 0.33), 1.7),
+    ((0.23, -0.23, 0.33), 1.2),
+    ((0.23, 0.23, 0.33), 0.72),
+    ((-0.23, -0.23, 0.33), 0.72),
+)
+SOFT_LIGHT_SIZE = 0.35
+#: Lights that only show in reflections and cast no shadow. The first one stands high above the top end: the satin key
+#: caps reflect it more where they face the top end, which shows the dip of the rockers as in the front view. Its
+#: center stands 40 degrees and its rim 15 degrees away from straight up, outside the narrow reflection of the glossy
+#: face. The second, lower above the top end,
+#: draws the bright line along the upper edge of every key. The others stand below the horizon around the remote,
+#: like the white ground of a product shot, and draw the thin bright line along the outer rim of the body. Each entry
+#: is a location and an energy.
+RIM_LIGHTS = (
+    ((0.0, 0.27, 0.32), 1.2),
+    ((0.0, 0.36, 0.17), 2.0),
+    ((0.0, 0.38, -0.12), 0.6),
+    ((0.38, 0.0, -0.12), 0.4),
+    ((-0.38, 0.0, -0.12), 0.4),
+    ((0.0, -0.38, -0.12), 0.2),
+)
+RIM_LIGHT_SIZE = 0.15
+#: Size of the first, high rim light. It is large, so the caps mirror a wide area of it and their brightness follows
+#: the few degrees a rocker top tilts, not the smaller tilts that smoothing leaves on a flat cap.
+HIGH_RIM_LIGHT_SIZE = 0.4
 
 #: glTF scenes are sized in meters.
 METERS_PER_MM = 0.001
@@ -107,6 +134,7 @@ def configure_render(scene):
     scene.cycles.use_adaptive_sampling = False
     scene.cycles.use_denoising = True
     scene.cycles.denoiser = "OPENIMAGEDENOISE"
+    scene.cycles.filter_width = PIXEL_FILTER_WIDTH
     scene.render.film_transparent = True
     scene.render.resolution_percentage = 100
     scene.render.pixel_aspect_x = 1
@@ -141,7 +169,7 @@ def add_camera(scene):
 
 
 def add_area_light(scene, name, location, size, energy):
-    """Add a round area light at `location` that points at the body center."""
+    """Add a round area light at `location` that points at the body center, and return its object."""
     data = bpy.data.lights.new(name, "AREA")
     data.shape = "DISK"
     data.size = size
@@ -150,17 +178,24 @@ def add_area_light(scene, name, location, size, energy):
     light.location = location
     light.rotation_euler = (-Vector(location)).to_track_quat("-Z", "Y").to_euler()
     scene.collection.objects.link(light)
+    return light
 
 
 def add_lighting(scene):
-    """Add a dim gray world, a soft key light from the upper left and a weaker fill from the lower right."""
+    """Add a dim gray world, the soft lights, and the rim lights, which Cycles uses for glossy reflections only."""
     world = bpy.data.worlds.new("world")
     background = world.node_tree.nodes["Background"]
     background.inputs["Color"].default_value = WORLD_COLOR
     background.inputs["Strength"].default_value = 1.0
     scene.world = world
-    add_area_light(scene, "key_light", KEY_LIGHT_LOCATION, KEY_LIGHT_SIZE, KEY_LIGHT_ENERGY)
-    add_area_light(scene, "fill_light", FILL_LIGHT_LOCATION, FILL_LIGHT_SIZE, FILL_LIGHT_ENERGY)
+    for index, (location, energy) in enumerate(SOFT_LIGHTS):
+        add_area_light(scene, f"soft_light_{index}", location, SOFT_LIGHT_SIZE, energy)
+    for index, (location, energy) in enumerate(RIM_LIGHTS):
+        size = HIGH_RIM_LIGHT_SIZE if index == 0 else RIM_LIGHT_SIZE
+        light = add_area_light(scene, f"rim_light_{index}", location, size, energy)
+        light.visible_diffuse = False
+        light.visible_transmission = False
+        light.visible_volume_scatter = False
 
 
 def import_model(path):

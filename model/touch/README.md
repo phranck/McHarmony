@@ -25,13 +25,13 @@ blender --background --factory-startup --python verify.py -- renders build/overl
 
 It prints the measured body size, how much of each key its outline covers, and whether a key of the layout is missing or doubled. It checks that every image exists in every scale at its size, that no key reaches the edge of its layer, and that `renders` stays within 35 MiB. It also writes `build/overlay.png`, the @2x render with every outline drawn on it.
 
-Given a straight front photo of the Touch as a third argument, whose edges touch the body on all four sides, `verify.py` also compares the render with it. It prints how far the silhouettes agree and, for every key, how much of its outline lies on a key in the photo and how much of the photo's key it covers. The overlay then shows the render half transparent over the photo.
+Given a straight front photo of the Touch as a third argument, whose edges touch the body on all four sides, `verify.py` also compares the render with it. It prints how far the silhouettes agree and, for every key, how far its outline lies shifted against the key's rim in the photo, and it fails when one key or all keys together are shifted too far. The overlay then shows the render half transparent over the photo.
 
 ## Sources
 
 `layout.py` is the only place that holds dimensions, positions and materials. The body measures 56 × 186.5 mm, the size Logitech gives. Its outline, the key positions and the label positions come from a straight front view of the Touch, and the display window of 36 × 49 mm was measured on the remote. `glyphs.py` holds the stroke font and the icons printed on the keys, and `shapes.py` the plane outlines both are built from.
 
-The model shows the front of the remote: the glossy top face with its display window, every hard key with its label, the favorite and home icons printed above the display, and the matte grip at the bottom end. It does not model the swell of the grip below the remote, which a view from above does not show. The Logitech wordmark is left out.
+The model shows the front of the remote: the glossy top face with its display window, every hard key with its label, the favorite and home icons printed above the display, and the matte grip at the bottom end, which meets the glossy face flush. The play and pause key and the volume and channel rockers dip toward their middle. It does not model the swell of the grip below the remote, which a view from above does not show. The Logitech wordmark is left out.
 
 ## Output
 

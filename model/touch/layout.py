@@ -18,7 +18,7 @@ import math
 from dataclasses import dataclass, field
 
 import glyphs
-from shapes import circle, clip_above_curve, counterclockwise, mirrored_half, rounded_rect, turned_45
+from shapes import circle, mirrored_half, rounded_rect, turned_45
 
 #: Body width at its widest point, from Logitech's specification.
 BODY_WIDTH = 56.0
@@ -94,18 +94,15 @@ FACE_EDGE_RADIUS = 2.6
 
 #: The matte gray grip at the bottom end begins where the top face ends, on the curve y = GRIP_EDGE_Y +
 #: GRIP_EDGE_CURVATURE * x^2. On the front view the edge lies at y = -75.8 on the axis and at -73.7 mm, 18.6 mm out.
+#: The edge is a flush seam: the face and the grip are one surface there, without a step or a rounded edge.
 GRIP_EDGE_Y = -75.8
 GRIP_EDGE_CURVATURE = 0.00607
-#: Points that approximate the grip edge between the two sides of the body.
-GRIP_EDGE_SAMPLES = 32
-#: Height of the grip's highest point, under the face's rounded edge, so the face overhangs the grip.
-GRIP_TOP_Z = 12.0
-#: The grip's top falls toward the bottom end along a circle around the x axis. It is GRIP_DROP lower at the bottom
-#: end than at its highest point, which lies GRIP_CREST_OFFSET above the grip edge on the axis.
+#: Segments that approximate the grip edge across `grip_region`, 112 mm wide. 64 keep every segment within 0.005 mm of
+#: the curve.
+GRIP_EDGE_SAMPLES = 64
+#: The grip's top stays level with the face down to the edge's lowest point on the axis and from there falls toward
+#: the bottom end along a circle around the x axis, GRIP_DROP lower at the bottom end.
 GRIP_DROP = 6.0
-GRIP_CREST_OFFSET = 3.8
-#: Rounding of the grip's upper edge along the body sides.
-GRIP_EDGE_RADIUS = 2.0
 
 #: The display window: measured 36 x 49 mm, centered across the body, its top edge 47.0 mm below the top end.
 DISPLAY_WIDTH = 36.0
@@ -118,9 +115,11 @@ DISPLAY_DEPTH = 1.0
 DISPLAY_RISE = 0.01
 
 #: Top of a regular key cap above the face, the lowest point of a cap inside the body, and the floor of the key holes.
+#: The floor lies only 0.3 mm below the face, so the narrow gap around a cap catches light and shows as a fine line
+#: as in the front view, not as a black trench. A pressed cap goes KEY_TRAVEL down and still ends inside the floor.
 KEY_TOP_Z = 15.6
-KEY_BOTTOM_Z = 12.6
-KEY_HOLE_FLOOR_Z = 11.6
+KEY_BOTTOM_Z = 13.6
+KEY_HOLE_FLOOR_Z = 13.7
 #: Rounding of the top edge of a key cap.
 KEY_EDGE_RADIUS = 0.6
 #: Gap between a key cap and the hole of the face around it.
@@ -128,8 +127,9 @@ KEY_CLEARANCE = 0.25
 #: Distance a key moves down when pressed.
 KEY_TRAVEL = 0.5
 
-#: Stroke radius of printed labels, and how far a stroke is flattened into an ink layer.
-INK_STROKE_RADIUS = 0.15
+#: Stroke radius of printed labels, and how far a stroke is flattened into an ink layer. The strokes of the text on the
+#: front view measure 0.40 mm across.
+INK_STROKE_RADIUS = 0.2
 INK_FLATTENING = 0.25
 
 #: Media keys at the top: Off, rewind, play and pause, fast forward, record and stop.
@@ -151,6 +151,9 @@ PLAY_ICON_Y = 68.2
 PAUSE_ICON_Y = 60.5
 PLAY_PAUSE_ICON_SIZE = 2.3
 MEDIA_TOP_Z = 15.8
+#: The play and pause key is a rocker whose top dips toward its middle along its length: the middle lies this much
+#: lower than the two ends.
+PLAY_PAUSE_SAG = 0.3
 
 #: Favorite and home: icons printed on the face above the display, each over a key under the surface.
 PRINTED_KEY_X = 11.2
@@ -187,6 +190,8 @@ ROCKER_Y = -32.2
 ROCKER_RADIUS = 1.6
 ROCKER_LABEL_X = 17.9
 ROCKER_LABEL_Y = -32.1
+#: The rocker tops dip toward their middle along their length: the middle lies this much lower than the two ends.
+ROCKER_SAG = 0.5
 
 #: DVR, Guide and Info: one bar of three keys with a narrow gap between them.
 TRIO_Y = -56.9
@@ -203,12 +208,11 @@ TRIO_LABEL_X = (-12.8, 0.0, 13.75)
 TEXT_LABEL_HEIGHT = 2.15
 OFF_LABEL_HEIGHT = 1.6
 
-#: Color keys, each with a colored bar in its upper half.
+#: Color keys, each with a colored bar centered on its cap.
 COLOR_KEY_SIZE = (8.3, 3.5)
 COLOR_KEY_X = (-16.55, -5.5, 5.5, 16.55)
 COLOR_KEY_Y = -65.35
 COLOR_KEY_RADIUS = 1.6
-COLOR_BAR_Y = -64.65
 COLOR_BAR_LENGTH = 6.2
 
 
@@ -233,8 +237,8 @@ class Material:
 
 
 FACE = Material("face", "#1e1d20", 0.08)
-GRIP = Material("grip", "#4b4a4d", 0.85)
-KEYCAP = Material("keycap", "#3c3b3e", 0.45)
+GRIP = Material("grip", "#444346", 0.85)
+KEYCAP = Material("keycap", "#333235", 0.45)
 INK = Material("ink", "#efeef1", 0.4)
 INK_RECORD = Material("ink_record", "#e5474c", 0.4)
 DISPLAY = Material("display", "#000000", 0.5)
@@ -254,19 +258,19 @@ def grip_edge_y(x):
     return GRIP_EDGE_Y + GRIP_EDGE_CURVATURE * x * x
 
 
-def face_outline():
-    """Return the outline of the glossy top face: the body outline above the grip edge."""
-    return clip_above_curve(body_outline(), grip_edge_y, GRIP_EDGE_SAMPLES)
+def grip_region():
+    """Return the region below the grip edge, reaching past the body on both sides and past its bottom end.
 
+    The body is split along this region into the glossy face above the edge
+    and the grip below it, so both share the edge exactly. The region reaches
+    a body width past each side and a body length below the center, so none
+    of its sides lies on a face of the body.
 
-def grip_outline():
-    """Return the outline of the grip seen from above: the body outline below the grip edge.
-
-    The region below a curve is the region above the mirrored curve in the mirrored outline, mirrored back.
+    @returns: the counterclockwise outline: the bottom from left to right, then the grip edge from right to left.
     """
-    flipped = [(x, -y) for x, y in body_outline()]
-    region = clip_above_curve(counterclockwise(flipped), lambda x: -grip_edge_y(x), GRIP_EDGE_SAMPLES)
-    return counterclockwise([(x, -y) for x, y in region])
+    reach_x, reach_y = BODY_WIDTH, BODY_LENGTH
+    edge_xs = [reach_x - 2 * reach_x * index / GRIP_EDGE_SAMPLES for index in range(GRIP_EDGE_SAMPLES + 1)]
+    return [(-reach_x, -reach_y), (reach_x, -reach_y)] + [(x, grip_edge_y(x)) for x in edge_xs]
 
 
 def dpad_outline(dilate=0.0):
@@ -284,11 +288,41 @@ class Shape:
         of the four way pad that OK sits in.
     @property notch: None, or a function of `dilate` that returns an outline cut out of the cap and, shrunk by
         `dilate`, out of its hole in the face. Keys around the four way pad use it to follow the pad's edge.
+    @property sag: how much lower the middle of the cap top lies than its two ends along y, in millimeters. 0, the
+        default, gives a flat top; a rocker has a positive sag, and its top follows a circular arc along y.
     """
 
     outline: object
     hole: object = None
     notch: object = None
+    sag: float = 0.0
+
+    def dip(self):
+        """Return the arc of a sagging top, or None for a flat top.
+
+        The top is the cap's length L bent into an arc of angle 8 * sag / L
+        around the cap's middle. The ends then rise above the middle by the
+        arc's true depth, which is within 0.2 percent of the sag for every sag
+        of this layout.
+
+        @returns: (center y, radius, bend angle in degrees, true depth), lengths in millimeters.
+        """
+        if not self.sag:
+            return None
+        ys = [y for _, y in self.outline(0.0)]
+        length = max(ys) - min(ys)
+        angle = 8 * self.sag / length
+        radius = length / angle
+        return (max(ys) + min(ys)) / 2, radius, math.degrees(angle), radius * (1 - math.cos(angle / 2))
+
+    def top_offset(self, y):
+        """Return how far the cap top at `y` lies below the top of its ends: the true depth in the middle, 0 at the
+        ends, and 0 everywhere for a flat top."""
+        dip = self.dip()
+        if dip is None:
+            return 0.0
+        center_y, radius, _angle, depth = dip
+        return depth - radius * (1 - math.cos((y - center_y) / radius))
 
 
 @dataclass
@@ -325,9 +359,12 @@ def labeled(components, material=INK):
     return [(component, material) for component in components]
 
 
-def rect_shape(center, size, radius, notch=None):
-    """Return the shape of a key with a rounded rectangular cap, optionally notched by the four way pad."""
-    return Shape(lambda dilate: rounded_rect(center[0], center[1], size[0], size[1], radius, dilate), notch=notch)
+def rect_shape(center, size, radius, notch=None, sag=0.0):
+    """Return the shape of a key with a rounded rectangular cap, optionally notched by the four way pad and with a top
+    that sags by `sag` toward its middle."""
+    return Shape(
+        lambda dilate: rounded_rect(center[0], center[1], size[0], size[1], radius, dilate), notch=notch, sag=sag
+    )
 
 
 def pad_notch(dilate):
@@ -336,7 +373,7 @@ def pad_notch(dilate):
 
 
 def half_clip(center, size, upper):
-    """Return a rectangle that selects the upper or lower half of a cap of the given size."""
+    """Return a rectangle that selects the upper or lower half of a cap of the given size, split at its middle."""
     cx, cy = center
     width, height = size[0] * 2, size[1] * 2
     if upper:
@@ -382,7 +419,7 @@ def media_keys():
                 top_z=MEDIA_TOP_Z,
             )
         )
-    play_pause = rect_shape(PLAY_PAUSE_CENTER, PLAY_PAUSE_SIZE, MEDIA_KEY_RADIUS)
+    play_pause = rect_shape(PLAY_PAUSE_CENTER, PLAY_PAUSE_SIZE, MEDIA_KEY_RADIUS, sag=PLAY_PAUSE_SAG)
     for key_id, upper, icon_y in (("play", True, PLAY_ICON_Y), ("pause", False, PAUSE_ICON_Y)):
         result.append(
             Key(
@@ -428,7 +465,7 @@ def pad_keys():
         )
     for prefix, label, side in (("volume", "Vol", -1), ("channel", "Ch", 1)):
         center = (side * ROCKER_X, ROCKER_Y)
-        rocker = rect_shape(center, ROCKER_SIZE, ROCKER_RADIUS, pad_notch)
+        rocker = rect_shape(center, ROCKER_SIZE, ROCKER_RADIUS, pad_notch, sag=ROCKER_SAG)
         label_parts = labeled(text(label, TEXT_LABEL_HEIGHT, (side * ROCKER_LABEL_X, ROCKER_LABEL_Y)))
         # The label sits across the middle of the rocker, so each half carries the part of it that the half covers;
         # the generator clips the label with the key.
@@ -491,7 +528,7 @@ def lower_keys():
     for key_id, x, color in zip(
         ("red", "green", "yellow", "blue"), COLOR_KEY_X, (COLOR_RED, COLOR_GREEN, COLOR_YELLOW, COLOR_BLUE), strict=True
     ):
-        bar = glyphs.icon("bar", COLOR_BAR_LENGTH, (x, COLOR_BAR_Y))
+        bar = glyphs.icon("bar", COLOR_BAR_LENGTH, (x, COLOR_KEY_Y))
         result.append(
             Key(key_id, rect_shape((x, COLOR_KEY_Y), COLOR_KEY_SIZE, COLOR_KEY_RADIUS), labels=labeled(bar, color))
         )
