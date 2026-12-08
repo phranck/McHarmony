@@ -9,9 +9,6 @@ license = "MIT"
 repository = "https://github.com/phranck/McHarmony"
 
 [workspace.dependencies]
-# A backup holds the remote's images as base64 text, because JSON holds no bytes. The lock file
-# already has this version through usvg, which iced's `svg` feature uses.
-base64 = "0.22.1"
 # `mcharmony-read-config` and the app's child process that reads the remote turn Ctrl-C, and
 # through `termination` also SIGTERM and SIGHUP, into a cancel, so that the developer flag is
 # cleared before the process ends.

@@ -38,29 +38,15 @@ pub(crate) const SUCCESS_CODE: &str = "200";
 ///
 /// # Errors
 ///
-/// Returns the errors of [`exchange_bytes`].
+/// Returns the errors of [`Session::write_file`] and [`Session::read_file_within`].
 pub(crate) fn exchange<T: Transport>(
     session: &mut Session<T>,
     request: &str,
     end: BurstEnd,
 ) -> Result<String, Error> {
-    let answer = exchange_bytes(session, request, end)?;
-    Ok(String::from_utf8_lossy(&answer).into_owned())
-}
-
-/// Writes `request` to `/sys/hlapi` framed as `end`, then reads the remote's answer and returns
-/// its bytes exactly as they arrived, also where they are not UTF-8.
-///
-/// # Errors
-///
-/// Returns the errors of [`Session::write_file`] and [`Session::read_file_within`].
-pub(crate) fn exchange_bytes<T: Transport>(
-    session: &mut Session<T>,
-    request: &str,
-    end: BurstEnd,
-) -> Result<Vec<u8>, Error> {
     session.write_file(HLAPI_PATH, request.as_bytes(), end, HLAPI_TIMEOUT)?;
-    session.read_file_within(HLAPI_PATH, HLAPI_TIMEOUT)
+    let answer = session.read_file_within(HLAPI_PATH, HLAPI_TIMEOUT)?;
+    Ok(String::from_utf8_lossy(&answer).into_owned())
 }
 
 /// Reads the JSON object out of an answer `Response,{...}`.

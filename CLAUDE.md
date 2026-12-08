@@ -40,7 +40,7 @@ A Harmony Touch is somebody's daily remote, so the code and every test run on ha
 
 - Allowed without asking the owner: the handshake, file reads and read-only hlapi requests.
 - Only with the owner's OK for that run: a reverse or full sync, which includes every run of `mcharmony-capture`, any configuration write, `configChanged`, a language change, and every run of `mcharmony-read-config`.
-- The developer flag `/tde/enable` is written only by `read_configuration`, `capture_image_answer` and `reset_developer_flag` in `crates/mcharmony-protocol/src/configuration.rs`, in exactly this sequence: read the flag, write `1`, request `index.json` and then its JSON resources and its images, or for `capture_image_answer` only its first image, then in a new session that first drops every waiting report, read the flag, write `0` and read back `0`. `mcharmony-read-config --clear-flag` runs only that last part.
+- The developer flag `/tde/enable` is written only by `read_configuration` and `reset_developer_flag` in `crates/mcharmony-protocol/src/configuration.rs`, in exactly this sequence: read the flag, write `1`, request `index.json` and its JSON resources, then in a new session that first drops every waiting report, read the flag, write `0` and read back `0`. `mcharmony-read-config --clear-flag` runs only that last part.
 - Never: a reboot (`FF FF <sequence> 01 01 00`), a factory reset, any other write to `/tde/enable`, a firmware update, binding the remote to an account.
 - A backup is saved before every write.
 - The remote's serial number and the account it is bound to (email, user name, account id, remote id) are masked in every log, test fixture, issue and commit.

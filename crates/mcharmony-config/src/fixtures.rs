@@ -4,7 +4,8 @@
 //! It holds two devices, `Example TV` and `Example Receiver`, and two activities, `Watch TV`
 //! and `Listen to Music`. The files list them in another order than the remote shows them, so
 //! that a test sees the sorting. Besides the files McHarmony parses, it holds one file of each
-//! other kind `index.json` lists, which a backup keeps unchanged.
+//! other kind `index.json` lists, which a backup keeps unchanged. `index.json` also lists one
+//! image, [`LOGO`].
 
 use crate::files::{ACTIVITY_LIST, ConfigurationFiles, DEVICE_LIST, MAP_LIST};
 use crate::model::{ActivityId, DeviceId};
@@ -34,7 +35,18 @@ pub const LISTEN_TO_MUSIC: ActivityId = ActivityId(1_000_002);
 pub const LISTEN_TO_MUSIC_NAME: &str = "Listen to Music";
 
 /// Name of the file that lists the resources of the configuration.
-const INDEX: &str = "index.json";
+pub const INDEX: &str = "index.json";
+
+/// Name of the invented station logo [`INDEX`] lists as an image, 24 hexadecimal digits like a
+/// station id. The configuration holds no file for it, because the remote does not send images
+/// with its configuration.
+pub const LOGO: &str = "fedcba9876543210fedcba98";
+
+/// The type [`INDEX`] gives [`LOGO`].
+pub const LOGO_TYPE: &str = "image/png";
+
+/// The etag [`INDEX`] gives [`LOGO`].
+pub const LOGO_ETAG: &str = "9c0d1e2f-0000-1111-2222-333344445555";
 
 /// Name of the file with the remote's own settings.
 const SETTINGS: &str = "Settings.json";
@@ -51,17 +63,6 @@ pub const LINEUP: &str = "CS_0123456789abcdef01234567.json";
 
 /// Name of the file with the favorite channels of [`TV`], `CD_` and the device's id.
 pub const FAVORITES: &str = "CD_3000001.json";
-
-/// Name of the image of an invented station logo, the station's id and `.png`, as `index.json`
-/// lists it with the type `image/png`.
-pub const LOGO: &str = "fedcba9876543210fedcba98.png";
-
-/// The bytes of [`LOGO`]: the PNG signature, an invented first chunk with bytes that are not
-/// UTF-8 and a NUL byte, and the closing `IEND` chunk. It is not a picture a decoder can show.
-pub const LOGO_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\x80\xff\"\\/\0\0\0\0IEND\xaeB`\x82";
-
-/// Every image of the invented configuration, by name.
-const IMAGES: [(&str, &[u8]); 1] = [(LOGO, LOGO_PNG)];
 
 /// Expands to the text of the fixture file `$name`, from the folder that holds every fixture.
 macro_rules! fixture {
@@ -83,24 +84,26 @@ const FILES: [(&str, &str); 9] = [
     (FAVORITES, fixture!("CD_3000001.json")),
 ];
 
-/// Returns every file and every image of the invented configuration, as a read of the remote
-/// would.
+/// Returns every file of the invented configuration, as a read of the remote would.
 #[must_use]
 pub fn files() -> ConfigurationFiles {
-    FILES
-        .into_iter()
-        .collect::<ConfigurationFiles>()
-        .with_images(IMAGES)
+    FILES.into_iter().collect()
 }
 
-/// Returns every file and every image of the invented configuration with the file `name` replaced
-/// by `text`, for a test that needs one file in another shape. The set is unchanged when it holds
-/// no file `name`.
+/// Returns every file of the invented configuration with the file `name` replaced by `text`, for
+/// a test that needs one file in another shape. The set is unchanged when it holds no file
+/// `name`.
 #[must_use]
 pub fn files_with(name: &str, text: &str) -> ConfigurationFiles {
-    FILES
-        .into_iter()
-        .map(|(file, content)| (file, if file == name { text } else { content }))
-        .collect::<ConfigurationFiles>()
-        .with_images(IMAGES)
+    let all = files();
+    all.names()
+        .map(|file| {
+            let replaced = if file == name {
+                text
+            } else {
+                all.get(file).unwrap_or_default()
+            };
+            (file, replaced)
+        })
+        .collect()
 }

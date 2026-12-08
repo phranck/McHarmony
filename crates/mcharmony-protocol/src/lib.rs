@@ -8,9 +8,7 @@
 //! [`capture_reverse_sync`] also runs a reverse sync, and writes nothing to the remote but hlapi
 //! requests. [`read_configuration`] reads the configuration files. It writes nothing but hlapi
 //! requests and the developer flag `/tde/enable`, which it sets for the read and clears
-//! afterwards. [`capture_image_answer`] sets and clears the flag the same way, and between
-//! them reads only `index.json` and the unparsed answer for one image. [`reset_developer_flag`]
-//! only clears that flag. [`store_new_file`] stores what
+//! afterwards. [`reset_developer_flag`] only clears that flag. [`store_new_file`] stores what
 //! a tool read in a new file.
 //!
 //! The `fixtures` feature adds the `fixtures` module, what the measured Touch reported, for the
@@ -35,8 +33,7 @@ mod transport;
 
 pub use capture::{CaptureError, CaptureSummary, capture_reverse_sync};
 pub use configuration::{
-    ConfigurationError, ConfigurationFile, ConfigurationImage, ImageAnswer, RemoteConfiguration,
-    capture_image_answer, read_configuration, reset_developer_flag,
+    ConfigurationError, ConfigurationFile, read_configuration, reset_developer_flag,
 };
 pub use error::{Error, TransportError};
 pub use frame::{Command, RefusalCode};

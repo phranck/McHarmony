@@ -122,14 +122,14 @@ fn requests_the_index_on_a_real_touch() {
         .expect("clock")
         .as_secs();
     let name = format!("{INDEX_ANSWER_FILE_PREFIX}{stamp}{INDEX_ANSWER_FILE_EXTENSION}");
-    store_new_file(&directory, &name, &answer).expect("capture file");
+    store_new_file(&directory, &name, answer.as_bytes()).expect("capture file");
     println!(
         "answer of {} bytes stored in {}",
         answer.len(),
         directory.join(&name).display()
     );
 
-    let value = parse_answer(&String::from_utf8_lossy(&answer)).expect("an hlapi answer");
+    let value = parse_answer(&answer).expect("an hlapi answer");
     for key in PRINTED_ANSWER_KEYS {
         println!(
             "{key}: {}",

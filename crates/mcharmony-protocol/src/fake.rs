@@ -58,11 +58,8 @@ struct WrittenFile {
     expects_done_packet: bool,
 }
 
-/// What turns the text of an hlapi request into the bytes the remote answers with.
-type Respond = dyn FnMut(&str) -> Vec<u8>;
-
-/// Turns the text of an hlapi request into the bytes the remote answers with.
-pub struct HlapiResponder(Box<Respond>);
+/// Turns the text of an hlapi request into the text the remote answers with.
+pub struct HlapiResponder(Box<dyn FnMut(&str) -> String>);
 
 impl fmt::Debug for HlapiResponder {
     /// Names the responder without its closure, which has no debug form.
@@ -192,15 +189,9 @@ impl FakeRemote {
         self
     }
 
-    /// Answers each hlapi request with what `responder` returns for its text: a text, or bytes
-    /// that need not be UTF-8.
-    pub fn with_hlapi<Answer: Into<Vec<u8>>>(
-        mut self,
-        mut responder: impl FnMut(&str) -> Answer + 'static,
-    ) -> Self {
-        self.hlapi = Some(HlapiResponder(Box::new(move |request| {
-            responder(request).into()
-        })));
+    /// Answers each hlapi request with what `responder` returns for its text.
+    pub fn with_hlapi(mut self, responder: impl FnMut(&str) -> String + 'static) -> Self {
+        self.hlapi = Some(HlapiResponder(Box::new(responder)));
         self
     }
 
@@ -483,7 +474,7 @@ impl FakeRemote {
                 self.set_file(&file.path, file.content.clone());
             } else if let Some(HlapiResponder(responder)) = self.hlapi.as_mut() {
                 let answer = responder(&String::from_utf8_lossy(&file.content));
-                self.set_file(HLAPI_PATH, answer);
+                self.set_file(HLAPI_PATH, answer.into_bytes());
             }
             self.written.push((file.path, file.content));
             file.handle
