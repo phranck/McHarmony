@@ -28,7 +28,7 @@ use crate::configuration::{
 use crate::error::Error;
 use crate::proxy::{
     Outcome, ProxyHandler, ProxySettings, answer_aborting, answer_polls, answer_unchanged,
-    answer_with_resource, answer_without_resource, ends_the_sync, new_session_id, start_full_sync,
+    answer_with_resource, answer_without_resource, ends_the_sync, new_entity_tag, start_full_sync,
     status_of, uri_of, verb_of,
 };
 use crate::session::Session;
@@ -479,7 +479,7 @@ impl BackupAnswers {
         let mut resources = HashMap::new();
         for entry in entries.into_iter().filter(|entry| entry.kind == JSON_TYPE) {
             let resource = BackupResource {
-                etag: entry.etag.unwrap_or_else(new_session_id),
+                etag: entry.etag.unwrap_or_else(new_entity_tag),
                 resource: json_file(backup, &format!("{}{JSON_EXTENSION}", entry.name))?,
             };
             resources.insert(entry.name, resource);
@@ -643,7 +643,6 @@ fn device_id_in(uri: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::collections::VecDeque;
     use std::io;
     use std::rc::Rc;
 
@@ -653,12 +652,10 @@ mod tests {
     use crate::configuration::tests::success_answer;
     use crate::configuration::{FLAG_PATH, RESOURCES_PATH, file_request};
     use crate::fake::FakeRemote;
-    use crate::fixtures::{
-        TOUCH_CONTENT_LENGTH_ANSWER, TOUCH_FINISHED_POLL_ANSWER, TOUCH_RESPONSE_WRITE_ANSWER,
-    };
-    use crate::frame::{COMMAND_OFFSET, Command, SERVICE};
+    use crate::fixtures::TOUCH_FINISHED_POLL_ANSWER;
+    use crate::frame::Command;
     use crate::hlapi::HLAPI_PATH;
-    use crate::proxy::tests::{NO_WAIT, poll_answer};
+    use crate::proxy::tests::{NO_WAIT, poll_answer, scripted_remote_with};
     use crate::proxy::{
         CONTENT_LENGTH_PREFIX, FULL_SYNC_REQUEST, MAX_ROUNDS, PROXY_READ_PREFIX,
         PROXY_WRITE_PREFIX, STATUS_CODE_KEY,
@@ -740,7 +737,7 @@ mod tests {
                 index_entry(JSON_TYPE, &format!("{activity}-{number}")),
             );
             files.push(ConfigurationFile {
-                name: format!("{name}.json"),
+                name: format!("{name}{JSON_EXTENSION}"),
                 content: content.to_string(),
             });
         }
@@ -816,37 +813,22 @@ mod tests {
     }
 
     /// Returns a remote whose current configuration is `current`, which answers the start of the
-    /// sync with `started`, and each poll with the next of `polls`, or with no requests once they
-    /// are used up. Every other request gets the answer the measured Touch gave.
+    /// sync with `started`, and the rest as [`scripted_remote_with`] does with `polls`.
     fn remote(
         current: Vec<ConfigurationFile>,
         started: &'static str,
         polls: Vec<String>,
     ) -> FakeRemote {
-        let polls = Rc::new(RefCell::new(VecDeque::from(polls)));
-        FakeRemote::default()
-            .with_file(FLAG_PATH, b"0")
-            .with_hlapi(move |request| {
-                if let Some(file) = current
-                    .iter()
-                    .find(|file| request == file_request(RESOURCES_PATH, &file.name))
-                {
-                    return success_answer(&json!(file.content));
-                }
-                if request == FULL_SYNC_REQUEST {
-                    return started.into();
-                }
-                if request.starts_with(PROXY_READ_PREFIX) {
-                    return polls
-                        .borrow_mut()
-                        .pop_front()
-                        .unwrap_or_else(|| poll_answer(&json!([])));
-                }
-                if request.starts_with(CONTENT_LENGTH_PREFIX) {
-                    return TOUCH_CONTENT_LENGTH_ANSWER.into();
-                }
-                TOUCH_RESPONSE_WRITE_ANSWER.into()
-            })
+        scripted_remote_with(polls, move |request| {
+            if request == FULL_SYNC_REQUEST {
+                return Some(started.to_owned());
+            }
+            current
+                .iter()
+                .find(|file| request == file_request(RESOURCES_PATH, &file.name))
+                .map(|file| success_answer(&json!(file.content)))
+        })
+        .with_file(FLAG_PATH, b"0")
     }
 
     /// The polls of a full sync that the remote finishes: the configuration's requests, then the
@@ -876,13 +858,7 @@ mod tests {
     /// that makes the remote abort in a new session runs one more than
     /// [`HANDSHAKES_WITHOUT_ABORT`].
     fn handshakes(remote: &FakeRemote) -> usize {
-        remote
-            .sent
-            .iter()
-            .filter(|frame| {
-                frame.first() == Some(&SERVICE) && frame[COMMAND_OFFSET] == Command::Control.byte()
-            })
-            .count()
+        remote.frames_of(Command::Control).count()
     }
 
     /// Restores [`backup`] onto `remote` with `keep_current`, and returns the outcome and the
@@ -974,11 +950,7 @@ mod tests {
             &AtomicBool::new(false),
         );
         assert!(matches!(result, Err(RestoreError::CurrentNotSaved(_))));
-        assert!(
-            !hlapi_requests(session.transport())
-                .iter()
-                .any(|request| request.contains("sync"))
-        );
+        assert!(!sync_started(session.transport()));
     }
 
     /// A backup of another account never reaches the remote.
@@ -994,11 +966,7 @@ mod tests {
             &AtomicBool::new(false),
         );
         assert!(matches!(result, Err(RestoreError::OtherRemote)));
-        assert!(
-            !hlapi_requests(session.transport())
-                .iter()
-                .any(|request| request.contains("sync"))
-        );
+        assert!(!sync_started(session.transport()));
     }
 
     /// A remote that is already syncing refuses the start, and the restore stops with its status
@@ -1014,11 +982,11 @@ mod tests {
             result,
             Err(RestoreError::NotStarted(Error::HlapiStatus { ref code })) if code == "202"
         ));
-        assert!(
-            !hlapi_requests(session.transport())
+        assert!(!hlapi_requests(session.transport()).iter().any(|request| {
+            [PROXY_READ_PREFIX, PROXY_WRITE_PREFIX]
                 .iter()
-                .any(|request| request.starts_with("vnd.logitech.proxy/"))
-        );
+                .any(|prefix| request.starts_with(*prefix))
+        }));
     }
 
     /// A remote that aborts the sync ends the restore with [`RestoreError::Aborted`].
@@ -1084,10 +1052,10 @@ mod tests {
         let answers = BackupAnswers::from_backup(&backup).unwrap();
         for (request, name) in sync_requests().iter().zip(SYNCED_RESOURCES) {
             let answer = answers.answer(request);
-            let file = json_file(&backup, &format!("{name}.json")).unwrap();
+            let file = json_file(&backup, &format!("{name}{JSON_EXTENSION}")).unwrap();
             assert_eq!(answer[STATUS_CODE_KEY], "200", "{name}");
             assert_eq!(answer["uri"], request["uri"]);
-            assert_eq!(answer["body-type"], "application/json");
+            assert_eq!(answer["body-type"], JSON_TYPE);
             assert_eq!(answer["resource"], file, "{name}");
             assert!(answer["etag"].as_str().unwrap().starts_with("Watch TV-"));
         }
@@ -1204,11 +1172,7 @@ mod tests {
             &AtomicBool::new(false),
         );
         assert!(matches!(result, Err(RestoreError::OtherRemote)));
-        assert!(
-            !hlapi_requests(session.transport())
-                .iter()
-                .any(|request| request == FULL_SYNC_REQUEST)
-        );
+        assert!(!sync_started(session.transport()));
     }
 
     /// A start request whose answer cannot be read was written, so the remote may have started

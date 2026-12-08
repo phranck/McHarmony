@@ -276,7 +276,7 @@ pub(crate) fn answer_without_resource(request: &Value) -> Value {
             STATUS_CODE_KEY: SUCCESS_CODE,
             URI_KEY: uri,
             BODY_TYPE_KEY: JSON_TYPE,
-            ETAG_KEY: new_session_id(),
+            ETAG_KEY: new_entity_tag(),
         })
     }
 }
@@ -301,7 +301,7 @@ pub(crate) fn answer_unchanged(request: &Value) -> Value {
     let etag = request
         .get(ETAG_KEY)
         .and_then(Value::as_str)
-        .map_or_else(new_session_id, str::to_owned);
+        .map_or_else(new_entity_tag, str::to_owned);
     json!({ STATUS_CODE_KEY: NOT_MODIFIED_CODE, URI_KEY: uri_of(request), ETAG_KEY: etag })
 }
 
@@ -420,10 +420,21 @@ fn url_encode(text: &str) -> String {
     encoded
 }
 
-/// Returns a fresh session id in the 8-4-4-4-12 hex form of Logitech's `newGuid`. The digits
-/// come from the random keys of the standard library's `RandomState`, which is unpredictable
-/// enough for an id that only has to differ from the last one.
+/// Returns a fresh session id for a poll, in the form [`new_guid`] makes.
 pub(crate) fn new_session_id() -> String {
+    new_guid()
+}
+
+/// Returns a fresh entity tag for an answer whose resource has none of its own, in the form
+/// [`new_guid`] makes.
+pub(crate) fn new_entity_tag() -> String {
+    new_guid()
+}
+
+/// Returns a fresh id in the 8-4-4-4-12 hex form of Logitech's `newGuid`. The digits come from
+/// the random keys of the standard library's `RandomState`, which is unpredictable enough for an
+/// id that only has to differ from the last one.
+fn new_guid() -> String {
     let digit_count: usize = SESSION_ID_GROUPS.iter().sum();
     let mut digits = String::with_capacity(digit_count);
     while digits.len() < digit_count {
@@ -456,7 +467,7 @@ pub(crate) mod tests {
         TOUCH_CONTENT_LENGTH_ANSWER, TOUCH_FINISHED_POLL_ANSWER, TOUCH_RESPONSE_WRITE_ANSWER,
         TOUCH_REVERSE_SYNC_ANSWER,
     };
-    use crate::frame::{BURST_COUNT_WIDTH_OFFSET, COMMAND_OFFSET, Command, SERVICE};
+    use crate::frame::{BURST_COUNT_WIDTH_OFFSET, BYTE_WIDTH, Command, SHORT_WIDTH};
     use crate::hlapi::HLAPI_PATH;
 
     /// The `mime` of a poll answer as the Touch writes it, with `/` written `\/`.
@@ -507,9 +518,20 @@ pub(crate) mod tests {
     /// as the measured Touch did, and each poll with the next of `polls`, or with no requests
     /// once they are used up.
     pub(crate) fn scripted_remote(polls: Vec<String>) -> FakeRemote {
+        scripted_remote_with(polls, |_| None)
+    }
+
+    /// A remote like [`scripted_remote`] that first asks `answer` for the answer to each hlapi
+    /// request, and answers as [`scripted_remote`] does where `answer` returns `None`.
+    pub(crate) fn scripted_remote_with(
+        polls: Vec<String>,
+        mut answer: impl FnMut(&str) -> Option<String> + 'static,
+    ) -> FakeRemote {
         let polls = Rc::new(RefCell::new(VecDeque::from(polls)));
         FakeRemote::default().with_hlapi(move |request| {
-            if request == REVERSE_SYNC_REQUEST {
+            if let Some(answer) = answer(request) {
+                answer
+            } else if request == REVERSE_SYNC_REQUEST {
                 TOUCH_REVERSE_SYNC_ANSWER.to_owned()
             } else if request.starts_with(PROXY_READ_PREFIX) {
                 polls
@@ -524,12 +546,11 @@ pub(crate) mod tests {
         })
     }
 
-    /// Returns the length byte of the packet count of every write burst announcement in `sent`.
-    fn burst_count_widths(sent: &[Vec<u8>]) -> Vec<u8> {
-        sent.iter()
-            .filter(|frame| {
-                frame[0] == SERVICE && frame[COMMAND_OFFSET] == Command::WriteBurst.byte()
-            })
+    /// Returns the length byte of the packet count of every write burst announcement `remote`
+    /// received.
+    fn burst_count_widths(remote: &FakeRemote) -> Vec<u8> {
+        remote
+            .frames_of(Command::WriteBurst)
             .map(|frame| frame[BURST_COUNT_WIDTH_OFFSET])
             .collect()
     }
@@ -639,9 +660,10 @@ pub(crate) mod tests {
             .map(|(path, _)| path.as_str())
             .collect();
         assert_eq!(written, [HLAPI_PATH; 7]);
+        let (plain, posted) = (BYTE_WIDTH, SHORT_WIDTH);
         assert_eq!(
-            burst_count_widths(&session.transport().sent),
-            [1, 1, 2, 2, 1, 2, 2]
+            burst_count_widths(session.transport()),
+            [plain, plain, posted, posted, plain, posted, posted]
         );
     }
 
@@ -705,7 +727,7 @@ pub(crate) mod tests {
         let answer = answer_without_resource(&json!({"uri": uri, "verb": "get"}));
         assert_eq!(answer["statusCode"], "200");
         assert_eq!(answer["uri"], uri);
-        assert_eq!(answer["body-type"], "application/json");
+        assert_eq!(answer["body-type"], JSON_TYPE);
         assert!(answer["etag"].is_string());
         assert!(answer.get("resource").is_none());
 

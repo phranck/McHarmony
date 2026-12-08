@@ -70,7 +70,7 @@ pub(crate) const HEADER_LENGTH: usize = PARAMETER_COUNT_OFFSET + 1;
 pub(crate) const BURST_COUNT_WIDTH_OFFSET: usize = HEADER_LENGTH + 2;
 
 /// Length byte of a [`Parameter::Byte`], the number of value bytes that follow it.
-const BYTE_WIDTH: u8 = 1;
+pub(crate) const BYTE_WIDTH: u8 = 1;
 
 /// Length byte of a [`Parameter::Short`], the number of value bytes that follow it.
 pub(crate) const SHORT_WIDTH: u8 = 2;

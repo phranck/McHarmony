@@ -24,7 +24,7 @@ const OPEN_FOR_WRITE_PARAMETERS: u8 = 3;
 /// What the Touch put in place of a sequence number when it answered a posted write burst on
 /// 2026-12-08, as "Writing a file" in the protocol document shows. It already has
 /// [`REMOTE_FLAG`] set.
-const POSTED_BURST_ANSWER_SEQUENCE: u8 = 0xFE;
+pub(crate) const POSTED_BURST_ANSWER_SEQUENCE: u8 = 0xFE;
 
 /// Pads `frame` with zeros to a full report, as it goes onto the wire.
 pub fn padded(frame: &[u8]) -> Vec<u8> {
@@ -263,6 +263,14 @@ impl FakeRemote {
     pub fn omitting_the_size(mut self) -> Self {
         self.fault = Fault::OmitsTheSize;
         self
+    }
+
+    /// Returns the command frames of `command` the session sent, in order. A data packet never
+    /// starts with [`SERVICE`], because the host's sequence numbers leave its top bits clear.
+    pub fn frames_of(&self, command: Command) -> impl Iterator<Item = &Vec<u8>> {
+        self.sent.iter().filter(move |frame| {
+            frame.first() == Some(&SERVICE) && frame[COMMAND_OFFSET] == command.byte()
+        })
     }
 
     /// Offers `content` at `path`, replacing what was there.

@@ -308,14 +308,15 @@ impl<T: Transport> Session<T> {
 
     /// Writes `content` to the file at `path` in write bursts framed as `end`.
     ///
-    /// Opens the file with [`WRITE_MODE`] and the size, writes the bursts with
-    /// [`Session::write_bursts`], and closes the handle. Once the open answer names a handle, the
-    /// handle is closed on every path. `timeout` bounds the wait for each answer.
+    /// Splits `content` with [`bursts_of`], opens the file with [`WRITE_MODE`] and the size,
+    /// writes the bursts with [`Session::write_bursts`], and closes the handle. Once the open
+    /// answer names a handle, the handle is closed on every path. `timeout` bounds the wait for
+    /// each answer.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::RequestTooLong`] before anything is sent when `content` does not fit into
-    /// one plain burst or its size not into the open's four bytes, [`Error::Refused`] when the
+    /// Returns [`Error::RequestTooLong`] before anything is sent when [`bursts_of`] refuses
+    /// `content` or its size does not fit into the open's four bytes, [`Error::Refused`] when the
     /// remote refuses a command, [`Error::NoAnswer`] when it stops answering,
     /// [`Error::MalformedAnswer`] or [`Error::UnexpectedAnswer`] when an answer does not fit the
     /// protocol, and [`Error::Transport`] when the transport fails. An error before the close
@@ -327,16 +328,9 @@ impl<T: Transport> Session<T> {
         end: BurstEnd,
         timeout: Duration,
     ) -> Result<(), Error> {
-        let too_long = || Error::RequestTooLong {
-            length: content.len(),
-        };
-        if end == BurstEnd::Plain
-            && content.len().div_ceil(DATA_PACKET_PAYLOAD) > PLAIN_BURST_MAX_PACKETS
-        {
-            return Err(too_long());
-        }
+        let bursts = bursts_of(content, end)?;
         let handle = self.open_for_writing(path, content.len(), timeout)?;
-        let written = self.write_bursts(handle, content, end, timeout);
+        let written = self.write_bursts(handle, &bursts, end, timeout);
         let closed = self.request_within(timeout, Command::Close, &[Parameter::Byte(handle)]);
         written?;
         closed?;
@@ -376,14 +370,13 @@ impl<T: Transport> Session<T> {
         handle_of(&opened.numbers()?)
     }
 
-    /// Writes `content` to the open file `handle` and waits up to `timeout` for the remote's
-    /// answer to each burst.
+    /// Writes `bursts`, the parts [`bursts_of`] split a file into, to the open file `handle` and
+    /// waits up to `timeout` for the remote's answer to each burst.
     ///
-    /// A [`BurstEnd::Plain`] write is one burst. A [`BurstEnd::DonePacket`] write is split into
-    /// bursts of at most [`POSTED_BURST_MAX_PACKETS`] data packets, each announced with its own
-    /// count and ended by a [`DONE_PACKET`], as Logitech's `postresponse` template writes it. The
-    /// Touch answered each such burst right after its done packet, so every burst waits for its
-    /// answer before the next one starts.
+    /// Each [`BurstEnd::DonePacket`] burst is announced with its own count and ended by a
+    /// [`DONE_PACKET`], as Logitech's `postresponse` template writes it. The Touch answered each
+    /// such burst right after its done packet, so every burst waits for its answer before the
+    /// next one starts.
     ///
     /// # Errors
     ///
@@ -391,11 +384,11 @@ impl<T: Transport> Session<T> {
     fn write_bursts(
         &mut self,
         handle: u8,
-        content: &[u8],
+        bursts: &[&[u8]],
         end: BurstEnd,
         timeout: Duration,
     ) -> Result<(), Error> {
-        for burst in bursts_of(content, end) {
+        for burst in bursts {
             self.write_burst(handle, burst, end)?;
             let report = self.receive_within(timeout, Command::WriteBurst)?;
             Answer::parse_any_sequence(&report, Command::WriteBurst)?;
@@ -515,18 +508,28 @@ impl<T: Transport> Session<T> {
     }
 }
 
-/// Splits `content` into the bursts a write framed as `end` takes: bursts of at most
-/// [`PLAIN_BURST_MAX_PACKETS`] or [`POSTED_BURST_MAX_PACKETS`] data packets. Empty content is one
-/// empty burst.
-pub(crate) fn bursts_of(content: &[u8], end: BurstEnd) -> Vec<&[u8]> {
+/// Splits `content` into the bursts a write framed as `end` takes. A [`BurstEnd::Plain`] write
+/// is one burst of at most [`PLAIN_BURST_MAX_PACKETS`] data packets, and a
+/// [`BurstEnd::DonePacket`] write takes as many bursts of at most [`POSTED_BURST_MAX_PACKETS`]
+/// data packets as it needs. Empty content is one empty burst.
+///
+/// # Errors
+///
+/// Returns [`Error::RequestTooLong`] when a plain write does not fit into one burst.
+pub(crate) fn bursts_of(content: &[u8], end: BurstEnd) -> Result<Vec<&[u8]>, Error> {
     let burst_bytes = match end {
         BurstEnd::Plain => PLAIN_BURST_MAX_PACKETS,
         BurstEnd::DonePacket => POSTED_BURST_MAX_PACKETS,
     } * DATA_PACKET_PAYLOAD;
+    if end == BurstEnd::Plain && content.len() > burst_bytes {
+        return Err(Error::RequestTooLong {
+            length: content.len(),
+        });
+    }
     if content.is_empty() {
-        vec![content]
+        Ok(vec![content])
     } else {
-        content.chunks(burst_bytes).collect()
+        Ok(content.chunks(burst_bytes).collect())
     }
 }
 
@@ -548,7 +551,7 @@ mod hardware_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{FakeRemote, padded};
+    use crate::fake::{FakeRemote, POSTED_BURST_ANSWER_SEQUENCE, padded};
     use crate::fixtures::{TOUCH_FIRMWARE, TOUCH_PROVISION_INFO_REQUEST, touch_sysinfo};
     use crate::frame::{BURST_COUNT_WIDTH_OFFSET, COMMAND_OFFSET, RefusalCode, SHORT_WIDTH};
     use crate::hlapi::HLAPI_PATH;
@@ -565,13 +568,9 @@ mod tests {
         Session::connect(remote.with_file(SYSINFO_PATH, touch_sysinfo().as_bytes())).unwrap()
     }
 
-    /// Returns the read bursts a session sent after its handshake.
-    fn read_bursts(session: &Session<FakeRemote>) -> Vec<Vec<u8>> {
-        session.transport().sent[HANDSHAKE_FRAMES..]
-            .iter()
-            .filter(|frame| frame[COMMAND_OFFSET] == Command::ReadBurst.byte())
-            .cloned()
-            .collect()
+    /// Returns the read bursts a session sent.
+    fn read_bursts(session: &Session<FakeRemote>) -> Vec<&Vec<u8>> {
+        session.transport().frames_of(Command::ReadBurst).collect()
     }
 
     /// The handshake sends the frames of the protocol document in their order.
@@ -674,7 +673,7 @@ mod tests {
             })
         ));
         assert_eq!(
-            session.transport().sent.last().unwrap()[1],
+            session.transport().sent.last().unwrap()[COMMAND_OFFSET],
             Command::Close.byte()
         );
     }
@@ -750,7 +749,7 @@ mod tests {
             })
         ));
         assert_eq!(
-            session.transport().sent.last().unwrap()[1],
+            session.transport().sent.last().unwrap()[COMMAND_OFFSET],
             Command::Close.byte()
         );
     }
@@ -810,16 +809,9 @@ mod tests {
         assert_eq!(session.transport().written[0].1, content);
     }
 
-    /// Returns the write burst announcements a session sent after its handshake.
-    fn write_bursts(session: &Session<FakeRemote>) -> Vec<Vec<u8>> {
-        session.transport().sent[HANDSHAKE_FRAMES..]
-            .iter()
-            .filter(|frame| {
-                frame.first() == Some(&crate::frame::SERVICE)
-                    && frame[COMMAND_OFFSET] == Command::WriteBurst.byte()
-            })
-            .cloned()
-            .collect()
+    /// Returns the write burst announcements a session sent.
+    fn write_bursts(session: &Session<FakeRemote>) -> Vec<&Vec<u8>> {
+        session.transport().frames_of(Command::WriteBurst).collect()
     }
 
     /// Content longer than one posted burst goes out in bursts of
@@ -845,9 +837,9 @@ mod tests {
         assert_eq!(
             counts,
             [
-                vec![0x02, 0x01, 0xF6],
-                vec![0x02, 0x01, 0xF6],
-                vec![0x02, 0x00, 0x03]
+                vec![SHORT_WIDTH, 0x01, 0xF6],
+                vec![SHORT_WIDTH, 0x01, 0xF6],
+                vec![SHORT_WIDTH, 0x00, 0x03]
             ]
         );
         let done_packets = session.transport().sent[HANDSHAKE_FRAMES..]
@@ -876,7 +868,7 @@ mod tests {
         ));
         assert_eq!(write_bursts(&session).len(), 1);
         assert_eq!(
-            session.transport().sent.last().unwrap()[1],
+            session.transport().sent.last().unwrap()[COMMAND_OFFSET],
             Command::Close.byte()
         );
     }
@@ -904,7 +896,10 @@ mod tests {
             .write_burst(handle, &content, BurstEnd::DonePacket)
             .unwrap();
         let report = session.transport.receive(ANSWER_TIMEOUT).unwrap().unwrap();
-        assert_eq!(report[..6], [0xFF, 0x03, 0xFE, 0x01, 0x01, handle]);
+        assert_eq!(
+            report[..6],
+            [0xFF, 0x03, POSTED_BURST_ANSWER_SEQUENCE, 0x01, 0x01, handle]
+        );
     }
 
     /// A write burst the remote does not answer is reported, and the file is still closed.
@@ -924,7 +919,7 @@ mod tests {
             })
         ));
         assert_eq!(
-            session.transport().sent.last().unwrap()[1],
+            session.transport().sent.last().unwrap()[COMMAND_OFFSET],
             Command::Close.byte()
         );
     }

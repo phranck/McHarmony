@@ -253,7 +253,7 @@ mod posted_write {
             .open_for_writing(HLAPI_PATH, content.len(), HLAPI_TIMEOUT)
             .expect("open");
 
-        let bursts = bursts_of(content, BurstEnd::DonePacket);
+        let bursts = bursts_of(content, BurstEnd::DonePacket).expect("bursts");
         let last = bursts.len() - 1;
         let mut answers = Vec::new();
         for (index, burst) in bursts.into_iter().enumerate() {
