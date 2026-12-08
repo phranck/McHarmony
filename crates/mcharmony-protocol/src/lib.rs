@@ -11,6 +11,7 @@
 //! afterwards. [`reset_developer_flag`] only clears that flag. [`restore_configuration`] reads
 //! the configuration as [`read_configuration`] does, hands it to its caller to save, and then
 //! restores a backup through a full sync, which writes nothing but hlapi requests.
+//! [`check_backup`] checks a backup without talking to a remote.
 //! [`store_new_file`] stores what a tool read in a new file.
 //!
 //! The `fixtures` feature adds the `fixtures` module, what the measured Touch reported, for the
@@ -42,7 +43,7 @@ pub use error::{Error, TransportError};
 pub use frame::{Command, RefusalCode};
 pub use hidapi::HidApi;
 pub use proxy::Outcome;
-pub use restore::{RestoreError, SaveError, restore_configuration};
+pub use restore::{RestoreError, SaveError, check_backup, restore_configuration};
 pub use store::store_new_file;
 pub use sysinfo::{Model, SysInfo};
 

@@ -1802,6 +1802,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcharmony-restore"
+version = "0.1.0"
+dependencies = [
+ "ctrlc",
+ "mcharmony-config",
+ "mcharmony-protocol",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -179,6 +179,16 @@ pub enum RestoreError {
     },
 }
 
+/// Checks that `backup` holds everything a restore needs, without talking to a remote.
+///
+/// # Errors
+///
+/// Returns [`RestoreError::InvalidBackup`] as [`restore_configuration`] does before it opens the
+/// device.
+pub fn check_backup(backup: &[ConfigurationFile]) -> Result<(), RestoreError> {
+    BackupAnswers::from_backup(backup).map(|_| ())
+}
+
 /// Opens the first Harmony Touch in `api`'s device list and restores `backup` onto it.
 ///
 /// Checks the backup first. Then it reads the remote's current configuration and hands it to
@@ -1101,6 +1111,20 @@ mod tests {
             device_id_in("content://1.0/device;a/b/3000001-x"),
             Some("3000001")
         );
+    }
+
+    /// A complete backup passes the check, and one without its index does not.
+    #[test]
+    fn checks_a_backup_without_a_remote() {
+        assert!(check_backup(&backup()).is_ok());
+        let without_index: Vec<ConfigurationFile> = backup()
+            .into_iter()
+            .filter(|file| file.name != INDEX_FILE)
+            .collect();
+        assert!(matches!(
+            check_backup(&without_index),
+            Err(RestoreError::InvalidBackup { .. })
+        ));
     }
 
     /// A backup that lacks a resource a full sync asks for is refused before anything is sent.

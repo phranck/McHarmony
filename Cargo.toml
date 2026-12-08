@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mcharmony-config", "crates/mcharmony-protocol", "crates/mcharmony", "crates/mcharmony-read-config"]
+members = ["crates/mcharmony-config", "crates/mcharmony-protocol", "crates/mcharmony", "crates/mcharmony-read-config", "crates/mcharmony-restore"]
 
 [workspace.package]
 version = "0.1.0"

@@ -867,7 +867,7 @@ The account the remote is bound to. It holds `email`, `accountId`, `remoteId`, `
 
 ## Restoring a backup
 
-A backup is restored through a full sync. The remote asks for each resource of its configuration, and McHarmony answers from the backup. Nothing in this section has run on a Touch. It comes from the firmware image 4.15.330 for the Touch, whose scripts in `opt/luaworks` are Lua bytecode and whose scripts in `opt/luadraws` are Lua source, and from Logitech's desktop app. The function is `restore_configuration` in `crates/mcharmony-protocol/src/restore.rs`.
+A backup is restored through a full sync. The remote asks for each resource of its configuration, and McHarmony answers from the backup. Nothing in this section has run on a Touch. It comes from the firmware image 4.15.330 for the Touch, whose scripts in `opt/luaworks` are Lua bytecode and whose scripts in `opt/luadraws` are Lua source, and from Logitech's desktop app. The function is `restore_configuration` in `crates/mcharmony-protocol/src/restore.rs`, and the command line tool `mcharmony-restore` runs it.
 
 ### What the firmware does in a full sync
 
