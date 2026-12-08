@@ -20,7 +20,7 @@ from enum import Enum
 from typing import NamedTuple
 
 import glyphs
-from shapes import circle, mirrored_half, rounded_rect, turned_45
+from shapes import MODEL_RESOLUTION, circle, mirrored_half, rounded_rect, turned_45
 
 #: Body width at its widest point, from Logitech's specification.
 BODY_WIDTH = 56.0
@@ -386,9 +386,15 @@ def grip_region():
     return [(-reach_x, -reach_y), (reach_x, -reach_y)] + [(edge_x, grip_edge_y(edge_x)) for edge_x in edge_xs]
 
 
-def dpad_outline(dilate=0.0):
-    """Return the four way pad outline grown by `dilate`, without its hole for OK."""
-    return turned_45(rounded_rect(*DPAD_CENTER, DPAD_SIDE, DPAD_SIDE, DPAD_CORNER_RADIUS, dilate), DPAD_CENTER)
+def dpad_outline(dilate=0.0, resolution=MODEL_RESOLUTION):
+    """Return the four way pad outline grown by `dilate`, without its hole for OK.
+
+    @param dilate: distance by which every edge moves outward.
+    @param resolution: how finely the corners follow their arcs; MODEL_RESOLUTION, the default, is the model's.
+    """
+    return turned_45(
+        rounded_rect(*DPAD_CENTER, DPAD_SIDE, DPAD_SIDE, DPAD_CORNER_RADIUS, dilate, resolution), DPAD_CENTER
+    )
 
 
 @dataclass
@@ -396,7 +402,8 @@ class Shape:
     """Outline of a key cap seen from above.
 
     @property outline: function of `dilate` that returns the outer outline grown by that distance, so the same shape
-        gives the hole the key needs in the face.
+        gives the hole the key needs in the face. Every outline function takes a `shapes.Resolution` as its last,
+        optional argument, MODEL_RESOLUTION by default.
     @property hole: None, or a function that returns an outline cut out of the cap after rounding, such as the hole
         of the four way pad that OK sits in.
     @property notch: None, or a function of `dilate` that returns an outline cut out of the cap and, shrunk by
@@ -448,6 +455,8 @@ class Key:
     """One pressable element of the Touch, rendered and outlined on its own.
 
     @property id: names the key in `buttons.json` and in the layer file names.
+    @property name: the `ButtonKey` the remote's configuration names the key by, such as `VolumeMute`. The names are
+        the key codes the Touch's firmware 4.15.330 uses in its own key test, which lays out the same keys.
     @property shape: the cap outline, or None for a printed key.
     @property material: the cap material; KEYCAP for every hard key.
     @property labels: pairs of a glyph component in model coordinates and the material it is printed in.
@@ -462,6 +471,7 @@ class Key:
 
     id: str
     shape: object
+    name: str = field(kw_only=True)
     material: Material = KEYCAP
     labels: list = field(default_factory=list)
     top_z: float = KEY_TOP_Z
@@ -493,18 +503,23 @@ def rect_shape(center, size, radius, notch=None, sag=0.0):
     @returns: the `Shape`.
     """
     return Shape(
-        lambda dilate: rounded_rect(center[0], center[1], size[0], size[1], radius, dilate), notch=notch, sag=sag
+        lambda dilate, resolution=MODEL_RESOLUTION: rounded_rect(
+            center[0], center[1], size[0], size[1], radius, dilate, resolution
+        ),
+        notch=notch,
+        sag=sag,
     )
 
 
-def pad_notch(dilate):
+def pad_notch(dilate, resolution=MODEL_RESOLUTION):
     """Return the area that keys around the four way pad leave free.
 
     @param dilate: the distance by which the notch shrinks, so a hole in the face, grown by the key clearance, follows
         the pad as closely as the cap does.
+    @param resolution: how finely the corners follow their arcs; MODEL_RESOLUTION, the default, is the model's.
     @returns: the pad outline grown by DPAD_SURROUND_GAP less `dilate`.
     """
-    return dpad_outline(DPAD_SURROUND_GAP - dilate)
+    return dpad_outline(DPAD_SURROUND_GAP - dilate, resolution)
 
 
 def half_clip(center, size, upper):
@@ -544,33 +559,40 @@ def media_keys():
     result = [
         Key(
             "off",
-            Shape(lambda dilate: rounded_rect(*OFF_CENTER, *OFF_SIZE, OFF_SIZE[1] / 2, dilate)),
+            Shape(
+                lambda dilate, resolution=MODEL_RESOLUTION: rounded_rect(
+                    *OFF_CENTER, *OFF_SIZE, OFF_SIZE[1] / 2, dilate, resolution
+                )
+            ),
+            name="PowerOffActivity",
             labels=labeled(glyphs.text("Off", OFF_LABEL_HEIGHT, OFF_CENTER)),
             top_z=OFF_TOP_Z,
             edge_radius=OFF_EDGE_RADIUS,
         )
     ]
-    for key_id, side, row_y, size, ink in (
-        ("rewind", -1, MEDIA_UPPER_Y, SKIP_ICON_SIZE, INK),
-        ("fastForward", 1, MEDIA_UPPER_Y, SKIP_ICON_SIZE, INK),
-        ("record", -1, MEDIA_LOWER_Y, RECORD_STOP_ICON_SIZE, INK_RECORD),
-        ("stop", 1, MEDIA_LOWER_Y, RECORD_STOP_ICON_SIZE, INK),
+    for key_id, name, side, row_y, size, ink in (
+        ("rewind", "Rewind", -1, MEDIA_UPPER_Y, SKIP_ICON_SIZE, INK),
+        ("fastForward", "FastForward", 1, MEDIA_UPPER_Y, SKIP_ICON_SIZE, INK),
+        ("record", "Record", -1, MEDIA_LOWER_Y, RECORD_STOP_ICON_SIZE, INK_RECORD),
+        ("stop", "Stop", 1, MEDIA_LOWER_Y, RECORD_STOP_ICON_SIZE, INK),
     ):
         center = (side * MEDIA_KEY_X, row_y)
         result.append(
             Key(
                 key_id,
                 rect_shape(center, MEDIA_KEY_SIZE, MEDIA_KEY_RADIUS),
+                name=name,
                 labels=labeled(icon(key_id, size, center), ink),
                 top_z=MEDIA_TOP_Z,
             )
         )
     play_pause = rect_shape(PLAY_PAUSE_CENTER, PLAY_PAUSE_SIZE, MEDIA_KEY_RADIUS, sag=PLAY_PAUSE_SAG)
-    for key_id, upper, icon_y in (("play", True, PLAY_ICON_Y), ("pause", False, PAUSE_ICON_Y)):
+    for key_id, name, upper, icon_y in (("play", "Play", True, PLAY_ICON_Y), ("pause", "Pause", False, PAUSE_ICON_Y)):
         result.append(
             Key(
                 key_id,
                 play_pause,
+                name=name,
                 labels=labeled(icon(key_id, PLAY_PAUSE_ICON_SIZE, (0.0, icon_y))),
                 top_z=MEDIA_TOP_Z,
                 clip=half_clip(PLAY_PAUSE_CENTER, PLAY_PAUSE_SIZE, upper),
@@ -585,12 +607,13 @@ def printed_keys():
         Key(
             key_id,
             None,
+            name=name,
             labels=labeled(glyphs.icon(key_id, PRINTED_ICON_SIZE, (side * PRINTED_KEY_X, PRINTED_KEY_Y))),
             top_z=FACE_TOP_Z,
             travel=0.0,
             kind=KeyKind.PRINTED,
         )
-        for key_id, side in (("favorite", -1), ("home", 1))
+        for key_id, name, side in (("favorite", "Favorites", -1), ("home", "Home", 1))
     ]
 
 
@@ -606,37 +629,51 @@ def pad_keys():
             Key(
                 key_id,
                 rect_shape((side * WIDE_KEY_X, row_y), WIDE_KEY_SIZE, WIDE_KEY_RADIUS, pad_notch),
+                name=label,
                 labels=labeled(text(label, TEXT_LABEL_HEIGHT, (side * WIDE_LABEL_X, label_y))),
             )
         )
-    for prefix, label, side in (("volume", "Vol", -1), ("channel", "Ch", 1)):
+    for prefix, name_prefix, label, side in (("volume", "Volume", "Vol", -1), ("channel", "Channel", "Ch", 1)):
         center = (side * ROCKER_X, ROCKER_Y)
         rocker = rect_shape(center, ROCKER_SIZE, ROCKER_RADIUS, pad_notch, sag=ROCKER_SAG)
         label_parts = labeled(text(label, TEXT_LABEL_HEIGHT, (side * ROCKER_LABEL_X, ROCKER_LABEL_Y)))
         # The label sits across the middle of the rocker, so each half carries the part of it that the half covers;
         # the generator clips the label with the key.
         for suffix, upper in (("Up", True), ("Down", False)):
-            result.append(Key(prefix + suffix, rocker, labels=label_parts, clip=half_clip(center, ROCKER_SIZE, upper)))
-    pad = Shape(dpad_outline, hole=lambda: circle(*DPAD_CENTER, OK_RADIUS + OK_GAP))
-    for key_id, direction in (
-        ("up", DPAD_UP_DEG),
-        ("left", DPAD_LEFT_DEG),
-        ("right", DPAD_RIGHT_DEG),
-        ("down", DPAD_DOWN_DEG),
+            result.append(
+                Key(
+                    prefix + suffix,
+                    rocker,
+                    name=name_prefix + suffix,
+                    labels=label_parts,
+                    clip=half_clip(center, ROCKER_SIZE, upper),
+                )
+            )
+    pad = Shape(
+        dpad_outline,
+        hole=lambda resolution=MODEL_RESOLUTION: circle(*DPAD_CENTER, OK_RADIUS + OK_GAP, resolution=resolution),
+    )
+    for key_id, name, direction in (
+        ("up", "DirectionUp", DPAD_UP_DEG),
+        ("left", "DirectionLeft", DPAD_LEFT_DEG),
+        ("right", "DirectionRight", DPAD_RIGHT_DEG),
+        ("down", "DirectionDown", DPAD_DOWN_DEG),
     ):
-        result.append(Key(key_id, pad, top_z=DPAD_TOP_Z, clip=dpad_wedge(direction)))
+        result.append(Key(key_id, pad, name=name, top_z=DPAD_TOP_Z, clip=dpad_wedge(direction)))
     result.append(
         Key(
             "ok",
-            Shape(lambda dilate: circle(*DPAD_CENTER, OK_RADIUS, dilate)),
+            Shape(lambda dilate, resolution=MODEL_RESOLUTION: circle(*DPAD_CENTER, OK_RADIUS, dilate, resolution)),
+            name="Select",
             labels=labeled(text("OK", OK_LABEL_HEIGHT, DPAD_CENTER)),
         )
     )
-    for key_id, side in (("mute", -1), ("back", 1)):
+    for key_id, name, side in (("mute", "VolumeMute", -1), ("back", "PrevChannel", 1)):
         result.append(
             Key(
                 key_id,
                 rect_shape((side * WIDE_KEY_X, MUTE_BACK_Y), WIDE_KEY_SIZE, WIDE_KEY_RADIUS, pad_notch),
+                name=name,
                 labels=labeled(glyphs.icon(key_id, MUTE_BACK_ICON_SIZE, (side * WIDE_LABEL_X, MUTE_BACK_LABEL_Y))),
             )
         )
@@ -655,7 +692,11 @@ def trio_shape(left, right, outer_side):
     outer, inner = TRIO_OUTER_RADIUS, TRIO_INNER_RADIUS
     # Corner order of `rounded_rect`: top right, top left, bottom left, bottom right.
     radii = {-1: (inner, outer, outer, inner), 0: (inner,) * 4, 1: (outer, inner, inner, outer)}[outer_side]
-    return Shape(lambda dilate: rounded_rect((left + right) / 2, TRIO_Y, right - left, TRIO_HEIGHT, radii, dilate))
+    return Shape(
+        lambda dilate, resolution=MODEL_RESOLUTION: rounded_rect(
+            (left + right) / 2, TRIO_Y, right - left, TRIO_HEIGHT, radii, dilate, resolution
+        )
+    )
 
 
 def lower_keys():
@@ -673,15 +714,25 @@ def lower_keys():
             Key(
                 key_id,
                 trio_shape(left, right, outer_side),
+                name=label,
                 labels=labeled(glyphs.text(label, TEXT_LABEL_HEIGHT, (label_x, TRIO_LABEL_Y))),
             )
         )
-    for key_id, key_x, color in zip(
-        ("red", "green", "yellow", "blue"), COLOR_KEY_X, (COLOR_RED, COLOR_GREEN, COLOR_YELLOW, COLOR_BLUE), strict=True
+    for key_id, name, key_x, color in zip(
+        ("red", "green", "yellow", "blue"),
+        ("Red", "Green", "Yellow", "Blue"),
+        COLOR_KEY_X,
+        (COLOR_RED, COLOR_GREEN, COLOR_YELLOW, COLOR_BLUE),
+        strict=True,
     ):
         bar = glyphs.icon("bar", COLOR_BAR_LENGTH, (key_x, COLOR_KEY_Y))
         result.append(
-            Key(key_id, rect_shape((key_x, COLOR_KEY_Y), COLOR_KEY_SIZE, COLOR_KEY_RADIUS), labels=labeled(bar, color))
+            Key(
+                key_id,
+                rect_shape((key_x, COLOR_KEY_Y), COLOR_KEY_SIZE, COLOR_KEY_RADIUS),
+                name=name,
+                labels=labeled(bar, color),
+            )
         )
     return result
 

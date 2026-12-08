@@ -87,6 +87,31 @@ pub struct Assignment {
     pub double_press: Option<Action>,
 }
 
+impl Assignment {
+    /// Returns what each kind of press of the button does, in the order press, long press,
+    /// double press, leaving out every press that does nothing.
+    pub fn presses(&self) -> impl Iterator<Item = (Press, &Action)> {
+        [
+            (Press::Short, &self.press),
+            (Press::Long, &self.long_press),
+            (Press::Double, &self.double_press),
+        ]
+        .into_iter()
+        .filter_map(|(press, action)| action.as_ref().map(|action| (press, action)))
+    }
+}
+
+/// A kind of press of a button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// A short press, [`Assignment::press`].
+    Short,
+    /// A long press, [`Assignment::long_press`].
+    Long,
+    /// A double press, [`Assignment::double_press`].
+    Double,
+}
+
 /// Something on the Touch that can be pressed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -117,4 +142,43 @@ pub enum Action {
     },
     /// Runs a function of the remote itself, named as in `ActionName`, such as `Numpad`.
     Function(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A command the tests assign to a press.
+    fn command(name: &str) -> Action {
+        Action::Command {
+            device: DeviceId(1),
+            command: name.to_owned(),
+        }
+    }
+
+    /// The presses come in the order press, long press, double press, without those that do
+    /// nothing.
+    #[test]
+    fn lists_the_presses_that_do_something_in_order() {
+        let assignment = Assignment {
+            button: Button::Key("Play".to_owned()),
+            press: Some(command("Play")),
+            long_press: None,
+            double_press: Some(command("Pause")),
+        };
+        let presses: Vec<_> = assignment.presses().collect();
+        assert_eq!(
+            presses,
+            [
+                (Press::Short, &command("Play")),
+                (Press::Double, &command("Pause"))
+            ]
+        );
+        let idle = Assignment {
+            press: None,
+            double_press: None,
+            ..assignment
+        };
+        assert_eq!(idle.presses().next(), None);
+    }
 }

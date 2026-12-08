@@ -5,14 +5,96 @@
 //! flickers along sharp edges. [`Pictures::handle`] therefore picks the smallest scale whose pixels
 //! still cover every device pixel the picture is drawn on.
 //!
-//! The render's size, its scales and its display area come from
+//! The render's size, its scales, its display area and the focus ring of every key come from
 //! `model/touch/renders/buttons.json`, which `build.rs` turns into the constants below.
 
 use iced::widget::image::Handle;
-use iced::{Rectangle, Size};
+use iced::{Point, Rectangle, Size};
 use mcharmony_protocol::Model;
 
+use crate::keys::TouchKey;
+
 include!(concat!(env!("OUT_DIR"), "/touch_render.rs"));
+
+/// One cubic Bézier segment of a focus ring's centerline. It starts where the segment before it
+/// ends, or at the start of its path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Curve {
+    /// The control point the segment leaves its start toward.
+    pub control_a: Point,
+    /// The control point the segment arrives at its end from.
+    pub control_b: Point,
+    /// The point where the segment ends.
+    pub end: Point,
+}
+
+impl Curve {
+    /// Returns the segment with every point's distance from the picture's top left corner
+    /// multiplied by `zoom`.
+    fn scaled(self, zoom: f32) -> Self {
+        Self {
+            control_a: scaled(self.control_a, zoom),
+            control_b: scaled(self.control_b, zoom),
+            end: scaled(self.end, zoom),
+        }
+    }
+}
+
+/// One path of a key's focus ring at scale 1, an entry of the key's `ring` in `buttons.json`.
+#[derive(Debug)]
+struct RingPath {
+    /// Whether the path ends at its start. A ring is open where another key comes too close.
+    closed: bool,
+    /// The first point of the path, in pixels from the render's top left corner.
+    start: Point,
+    /// The segments of the path, in pixels from the render's top left corner.
+    curves: &'static [Curve],
+}
+
+impl RingPath {
+    /// Returns the path as the window draws it when one pixel of the scale 1 render takes up
+    /// `zoom` logical pixels.
+    fn scaled(&self, zoom: f32) -> RingStroke {
+        RingStroke {
+            closed: self.closed,
+            start: scaled(self.start, zoom),
+            curves: self.curves.iter().map(|curve| curve.scaled(zoom)).collect(),
+        }
+    }
+}
+
+/// One key of the Touch's picture, an entry of [`TOUCH_KEYS`].
+#[derive(Debug)]
+struct PictureKey {
+    /// The key, by its `id` in `buttons.json`.
+    key: TouchKey,
+    /// The `ButtonKey` the remote's configuration names the key by, `name` in `buttons.json`.
+    name: &'static str,
+    /// The paths of the centerline of the key's focus ring, `ring` in `buttons.json`.
+    ring: &'static [RingPath],
+}
+
+/// One path of the focus rings as the window strokes it, in logical pixels from the picture's
+/// top left corner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RingStroke {
+    /// Whether the path ends at its start.
+    pub closed: bool,
+    /// The first point of the path.
+    pub start: Point,
+    /// The segments of the path, each starting where the one before it ends.
+    pub curves: Vec<Curve>,
+}
+
+/// The focus rings of the marked keys, fitted to the picture: the centerline of every ring as
+/// paths, and the width their stroke has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FocusRings {
+    /// Width of the stroke in logical pixels.
+    pub width: f32,
+    /// The paths of every ring, key after key.
+    pub strokes: Vec<RingStroke>,
+}
 
 /// The pictures the window can show, one per supported remote model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,12 +134,40 @@ impl Picture {
                         f32::from(TOUCH_WIDTH_AT_SCALE_ONE) * zoom,
                         f32::from(TOUCH_HEIGHT_AT_SCALE_ONE) * zoom,
                     ),
-                    display: Rectangle {
-                        x: TOUCH_DISPLAY.x * zoom,
-                        y: TOUCH_DISPLAY.y * zoom,
-                        width: TOUCH_DISPLAY.width * zoom,
-                        height: TOUCH_DISPLAY.height * zoom,
-                    },
+                    display: TOUCH_DISPLAY * zoom,
+                }
+            }
+        }
+    }
+
+    /// Returns the key of the picture that the remote's configuration names `name`, or `None`
+    /// when the picture has no such key.
+    #[must_use]
+    pub fn key_named(self, name: &str) -> Option<TouchKey> {
+        match self {
+            Self::HarmonyTouch => TOUCH_KEYS
+                .iter()
+                .find(|entry| entry.name == name)
+                .map(|entry| entry.key),
+        }
+    }
+
+    /// Returns the focus rings of `keys` when the picture is fitted into `slot`, in the order of
+    /// `keys`. A key the picture does not have gets none. The rings grow with the picture, their
+    /// stroke included.
+    #[must_use]
+    pub fn focus_rings(self, keys: &[TouchKey], slot: Size) -> FocusRings {
+        match self {
+            Self::HarmonyTouch => {
+                let zoom = touch_zoom(slot);
+                FocusRings {
+                    width: TOUCH_RING_WIDTH * zoom,
+                    strokes: keys
+                        .iter()
+                        .filter_map(|&key| TOUCH_KEYS.iter().find(|entry| entry.key == key))
+                        .flat_map(|entry| entry.ring)
+                        .map(|path| path.scaled(zoom))
+                        .collect(),
                 }
             }
         }
@@ -91,6 +201,11 @@ impl Pictures {
             Picture::HarmonyTouch => &self.touch[touch_scale_index(slot, scale_factor)],
         }
     }
+}
+
+/// Returns `point` with its distance from the picture's top left corner multiplied by `zoom`.
+fn scaled(point: Point, zoom: f32) -> Point {
+    Point::new(point.x * zoom, point.y * zoom)
 }
 
 /// Returns how many logical pixels one pixel of the scale 1 render takes up when the Touch is
@@ -220,6 +335,84 @@ mod tests {
         assert!(placement.display.x > 0.0 && placement.display.y > 0.0);
         assert!(placement.display.x + placement.display.width < placement.size.width);
         assert!(placement.display.y + placement.display.height < placement.size.height);
+    }
+
+    /// The key `ok`, whose ring runs closed inside its edge.
+    const OK: TouchKey = TouchKey("ok");
+
+    /// The key `volumeUp`, the upper half of a rocker, whose ring is open toward the lower half.
+    const VOLUME_UP: TouchKey = TouchKey("volumeUp");
+
+    /// A key's ring starts where `buttons.json` puts it at the render's own size, and it grows
+    /// with the picture, its stroke included.
+    #[test]
+    fn scales_a_focus_ring_with_the_picture() {
+        let stored = TOUCH_KEYS
+            .iter()
+            .find(|entry| entry.key == OK)
+            .expect("the Touch has an ok key")
+            .ring[0]
+            .start;
+        for zoom in ZOOMS {
+            let slot = Size::new(WIDE_SLOT, render_height(1) * zoom);
+            let rings = Picture::HarmonyTouch.focus_rings(&[OK], slot);
+            assert!(close(rings.width, TOUCH_RING_WIDTH * zoom));
+            let [stroke] = rings.strokes.as_slice() else {
+                panic!("OK has one ring path");
+            };
+            assert!(close(stroke.start.x, stored.x * zoom));
+            assert!(close(stroke.start.y, stored.y * zoom));
+        }
+    }
+
+    /// A ring is closed where no other key is near, and open where another key touches.
+    #[test]
+    fn opens_a_ring_only_toward_a_close_neighbor() {
+        let slot = Size::new(WIDE_SLOT, render_height(1));
+        let closed = |key| {
+            Picture::HarmonyTouch
+                .focus_rings(&[key], slot)
+                .strokes
+                .iter()
+                .map(|stroke| stroke.closed)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(closed(OK), [true]);
+        assert_eq!(closed(VOLUME_UP), [false]);
+    }
+
+    /// Rings come in the order of the keys asked for, and a key the picture does not have gets
+    /// none.
+    #[test]
+    fn draws_the_rings_of_the_known_keys_in_order() {
+        let slot = Size::new(WIDE_SLOT, render_height(1));
+        let both = Picture::HarmonyTouch.focus_rings(&[VOLUME_UP, TouchKey("keypad"), OK], slot);
+        let volume = Picture::HarmonyTouch.focus_rings(&[VOLUME_UP], slot);
+        let ok = Picture::HarmonyTouch.focus_rings(&[OK], slot);
+        assert_eq!(both.strokes, [volume.strokes, ok.strokes].concat());
+    }
+
+    /// Every key has a ring, every path of it has segments, and a closed path ends at its start.
+    #[test]
+    fn gives_every_key_a_ring() {
+        for entry in &TOUCH_KEYS {
+            assert!(!entry.ring.is_empty(), "{:?}", entry.key);
+            for path in entry.ring {
+                let last = path.curves.last().expect("a path has segments");
+                if path.closed {
+                    assert!(close(last.end.x, path.start.x), "{:?}", entry.key);
+                    assert!(close(last.end.y, path.start.y), "{:?}", entry.key);
+                }
+            }
+        }
+    }
+
+    /// The configuration's name of a key finds that key, and a name the picture does not have
+    /// finds none.
+    #[test]
+    fn finds_a_key_by_its_configuration_name() {
+        assert_eq!(Picture::HarmonyTouch.key_named("Select"), Some(OK));
+        assert_eq!(Picture::HarmonyTouch.key_named("NumberEnter"), None);
     }
 
     /// Every embedded render is a PNG whose size is its scale times the scale 1 size.

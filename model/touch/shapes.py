@@ -7,6 +7,7 @@ turns them into Forma extrusions.
 """
 
 import math
+from typing import NamedTuple
 
 #: Segments per quarter circle of a rounded corner. 8 keeps a 7 mm corner within 0.05 mm of the true arc,
 #: which is below a sixth of a pixel at the largest render scale.
@@ -14,6 +15,21 @@ CORNER_SEGMENTS = 8
 
 #: Segments of a full circle. 64 keeps a 5 mm circle within 0.02 mm of the true circle.
 CIRCLE_SEGMENTS = 64
+
+
+class Resolution(NamedTuple):
+    """How finely an outline approximates its arcs.
+
+    @property corner_segments: segments per quarter circle of a rounded corner.
+    @property circle_segments: segments of a full circle.
+    """
+
+    corner_segments: int
+    circle_segments: int
+
+
+#: The resolution the model is built with.
+MODEL_RESOLUTION = Resolution(CORNER_SEGMENTS, CIRCLE_SEGMENTS)
 
 #: Points closer than this, in millimeters, count as one point. A rounded rectangle whose radius equals half its
 #: height has no straight side, so its corner arcs meet in one point that must appear once.
@@ -45,7 +61,7 @@ def without_duplicates(points, keep_closing_point=False):
     return result
 
 
-def rounded_rect(cx, cy, width, height, radius, dilate=0.0):
+def rounded_rect(cx, cy, width, height, radius, dilate=0.0, resolution=MODEL_RESOLUTION):
     """Return a rectangle with rounded corners, grown outward by `dilate`.
 
     @param cx: x of the center.
@@ -57,6 +73,7 @@ def rounded_rect(cx, cy, width, height, radius, dilate=0.0):
         with equal radii into a stadium.
     @param dilate: distance by which every edge moves outward; a negative value shrinks the shape. Growing adds it to
         every radius as well, so the result is the true offset of the original outline.
+    @param resolution: how finely the corners follow their arcs; MODEL_RESOLUTION, the default, is the model's.
     @returns: the counterclockwise outline.
     """
     half_w = width / 2 + dilate
@@ -67,29 +84,30 @@ def rounded_rect(cx, cy, width, height, radius, dilate=0.0):
         corner_radius = max(0.0, min(corner_radius + dilate, half_w, half_h))
         corner_x = sign_x * (half_w - corner_radius)
         corner_y = sign_y * (half_h - corner_radius)
-        for index in range(CORNER_SEGMENTS + 1):
-            angle = math.radians(start + 90 * index / CORNER_SEGMENTS)
+        for index in range(resolution.corner_segments + 1):
+            angle = math.radians(start + 90 * index / resolution.corner_segments)
             points.append(
                 (cx + corner_x + corner_radius * math.cos(angle), cy + corner_y + corner_radius * math.sin(angle))
             )
     return without_duplicates(points)
 
 
-def circle(cx, cy, radius, dilate=0.0):
+def circle(cx, cy, radius, dilate=0.0, resolution=MODEL_RESOLUTION):
     """Return a circle grown outward by `dilate`.
 
     @param cx: x of the center.
     @param cy: y of the center.
     @param radius: radius before growing.
     @param dilate: distance added to the radius.
-    @returns: the counterclockwise outline with `CIRCLE_SEGMENTS` points.
+    @param resolution: how finely the outline follows the circle; MODEL_RESOLUTION, the default, is the model's.
+    @returns: the counterclockwise outline with `resolution.circle_segments` points.
     """
     return [
         (
-            cx + (radius + dilate) * math.cos(2 * math.pi * index / CIRCLE_SEGMENTS),
-            cy + (radius + dilate) * math.sin(2 * math.pi * index / CIRCLE_SEGMENTS),
+            cx + (radius + dilate) * math.cos(2 * math.pi * index / resolution.circle_segments),
+            cy + (radius + dilate) * math.sin(2 * math.pi * index / resolution.circle_segments),
         )
-        for index in range(CIRCLE_SEGMENTS)
+        for index in range(resolution.circle_segments)
     ]
 
 

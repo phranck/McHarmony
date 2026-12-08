@@ -1,8 +1,8 @@
-"""Render the Touch from straight above and write the key outline JSON.
+"""Render the Touch from straight above and write `buttons.json`.
 
 Usage:
     blender --background --factory-startup --python render.py -- \\
-        <touch.glb> <keys.json> <output directory> [--base-only | --outlines-only]
+        <touch.glb> <keys.json> <output directory> [--base-only]
 
 The script builds no geometry. It imports the scene Forma exported, adds the
 camera and the lights, and renders into the output directory:
@@ -10,10 +10,10 @@ camera and the lights, and renders into the output directory:
 - `base.png` and its @2x, @3x and @5x variants, the whole remote with the display area transparent,
 - `lit/<id>.png` and `pressed/<id>.png` with the same variants for every key, each cropped to the key's layer
   rectangle,
-- `buttons.json`, the display area and the outline and layer rectangle of every key in @1x pixels.
+- `buttons.json`, the display area and the layer rectangle of every key in @1x pixels. `keypaths.py` adds every
+  key's outline and focus ring to it afterwards.
 
-With `--base-only` it renders `base@2x.png` alone, which is enough to judge the lighting. With
-`--outlines-only` it renders nothing and writes `buttons.json` again from the layers in the output directory.
+With `--base-only` it renders `base@2x.png` alone, which is enough to judge the lighting.
 """
 
 import json
@@ -27,7 +27,6 @@ from mathutils import Vector
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import images  # noqa: E402
-import outline  # noqa: E402
 import pipeline  # noqa: E402
 from pipeline import LayerState  # noqa: E402
 
@@ -43,14 +42,8 @@ PIXELS_PER_MM = 3
 SCALES = (1, 2, 3, 5)
 #: Mode that renders `base@2x.png` alone into the output directory.
 BASE_ONLY = "--base-only"
-#: Mode that renders nothing and traces the outlines again from the layers already in the output directory.
-OUTLINES_ONLY = "--outlines-only"
 #: The scale BASE_ONLY renders.
 PREVIEW_SCALE = 2
-#: The outlines are traced on the layers of this scale and given in @1x pixels.
-OUTLINE_SCALE = 2
-#: Largest distance in pixels of OUTLINE_SCALE between a traced outline and its simplified polygon.
-OUTLINE_TOLERANCE = 0.5
 #: Extra @1x pixels around a key's bounds in its layer rectangle, which hold the key's soft edge.
 LAYER_MARGIN = 2
 #: The compression Blender writes PNG files with, from 0 to 100; 100 gives the smallest files with the same pixels.
@@ -389,33 +382,8 @@ def render_layers(scene, objects, key_list, output):
     return rects
 
 
-def key_outlines(output, key_list, rects):
-    """Trace every key's outline on its lit layer at OUTLINE_SCALE and return the outlines in @1x pixels.
-
-    A printed key, which has no cap, gets the convex hull of its icon, so the
-    outline is one solid target rather than the shape of a thin icon.
-    """
-    canvas = (IMAGE_WIDTH, IMAGE_HEIGHT)
-    alphas = [
-        images.layer_alpha_on_canvas(
-            layer_path(output, LayerState.LIT, key["id"], OUTLINE_SCALE), rect, OUTLINE_SCALE, canvas
-        )
-        for key, rect in zip(key_list, rects, strict=True)
-    ]
-    result = []
-    for key, mask in zip(key_list, outline.exclusive_masks(alphas), strict=True):
-        if key["cap"] is None:
-            polygon = outline.hull(mask)
-        else:
-            polygon, extra_loops = outline.trace(mask, OUTLINE_TOLERANCE)
-            if extra_loops:
-                print(f"note: {key['id']} renders with {extra_loops} further loops; the outline follows the largest")
-        result.append([[point[0] / OUTLINE_SCALE, point[1] / OUTLINE_SCALE] for point in polygon])
-    return result
-
-
 def main():
-    """Render every image and write the outline JSON, or only the preview, or only the outlines."""
+    """Render every image and write `buttons.json`, or only the preview."""
     glb, keys_json, output, mode = arguments()
     key_list = json.loads(keys_json.read_text())
     scene = reset_scene()
@@ -428,22 +396,15 @@ def main():
     if mode == BASE_ONLY:
         render(scene, output / images.scaled_name(pipeline.BASE_IMAGE, PREVIEW_SCALE), PREVIEW_SCALE)
         return
-    if mode == OUTLINES_ONLY:
-        rects = [layer_rect([objects[name] for name in key["parts"]]) for key in key_list]
-    else:
-        for scale in SCALES:
-            render(scene, output / images.scaled_name(pipeline.BASE_IMAGE, scale), scale)
-        rects = render_layers(scene, objects, key_list, output)
-    outlines = key_outlines(output, key_list, rects)
+    for scale in SCALES:
+        render(scene, output / images.scaled_name(pipeline.BASE_IMAGE, scale), scale)
+    rects = render_layers(scene, objects, key_list, output)
     document = {
         "imageSize": {"width": IMAGE_WIDTH, "height": IMAGE_HEIGHT},
         "scales": list(SCALES),
         "pixelsPerMillimeter": PIXELS_PER_MM,
         "display": display_rect(objects),
-        "buttons": [
-            {"id": key["id"], "layer": rect, "outline": polygon}
-            for key, rect, polygon in zip(key_list, rects, outlines, strict=True)
-        ],
+        "buttons": [{"id": key["id"], "layer": rect} for key, rect in zip(key_list, rects, strict=True)],
     }
     (output / pipeline.BUTTONS_FILE).write_text(json.dumps(document, indent=2) + "\n")
 
