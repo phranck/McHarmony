@@ -213,6 +213,14 @@ impl ConfigurationFiles {
         }
     }
 
+    /// Returns whether `MapList.json` holds the button map of `map`, the map that
+    /// [`Edit::Assign`] and [`Edit::Unassign`] change. A missing or malformed `MapList.json`
+    /// holds none.
+    #[must_use]
+    pub fn has_button_map(&self, map: MapOwner) -> bool {
+        document(self, MAP_LIST).is_ok_and(|mut maps| map_buttons(&mut maps, map).is_ok())
+    }
+
     /// Returns a copy of the files in which `press` of `key` in the button map of `map` sends
     /// `command` of `device`. A key the map holds no entry for gets one.
     fn assign(
@@ -548,6 +556,17 @@ mod tests {
                 Err(Error::EmptyName)
             ));
         }
+    }
+
+    /// The activities and the device that have a button map have one, the device without one has
+    /// none, and files without `MapList.json` have no map at all.
+    #[test]
+    fn tells_which_button_maps_exist() {
+        let files = fixtures::files();
+        assert!(files.has_button_map(MapOwner::Activity(WATCH_TV)));
+        assert!(files.has_button_map(MapOwner::Device(TV)));
+        assert!(!files.has_button_map(MapOwner::Device(RECEIVER)));
+        assert!(!ConfigurationFiles::default().has_button_map(MapOwner::Activity(WATCH_TV)));
     }
 
     /// Returns the JSON of the file `name` of `files`, which must be there and parse.
