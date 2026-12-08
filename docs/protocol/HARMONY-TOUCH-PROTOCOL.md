@@ -100,10 +100,10 @@ A file longer than 50 data packets also comes in one burst. In Freebeam's log, d
 4. Wait for the remote to answer the burst with a `0x03` frame.
 5. Close the handle.
 
-The desktop app's scripts write `/sys/hlapi` in one burst and count it in one of two ways.
+The desktop app's scripts write `/sys/hlapi` in bursts counted in one of two ways.
 
-- A request is counted with a one-byte number, one plus the data packets, and the burst ends with its last data packet.
-- An answer the host posts during a sync is counted with a two-byte number, one plus the data packets plus one, and the byte `7E` follows the last data packet as a done packet. The done packet takes no sequence number.
+- A request is one burst counted with a one-byte number, one plus the data packets, and the burst ends with its last data packet.
+- An answer the host posts during a sync is counted with a two-byte number, one plus the data packets plus one, and the byte `7E` follows the last data packet as a done packet. The done packet takes no sequence number. The `postresponse` template splits a posted write into bursts of at most 500 data packets within one open. Each burst has its own announcement with its own count and its own done packet, and the template reads one answer after the last burst.
 
 The Touch has taken the first form. These are the frames the host sent for the request `vnd.logitech.setup/vnd.logitech.account?getprovisioninfo`, 56 bytes long, with the handle 1. The data packet shows only its header. The Touch answered the open, the burst and the close.
 
@@ -114,7 +114,9 @@ FF 03 04 02 01 01 01 02
 FF 07 06 01 01 01
 ```
 
-The Touch has taken the second form as well, for the two posted writes of a reverse sync described below: it answered each burst, and the reads that followed returned the answers. The frames of these bursts were not recorded. Which sequence number the answer to a burst carries is not settled, so McHarmony does not check it. Files other than `/sys/hlapi` have not been written to the Touch.
+The Touch has taken the second form as well, for the two posted writes of a reverse sync described below: it answered each burst, and the reads that followed returned the answers. Both writes fit into one burst. The frames of these bursts were not recorded. Which sequence number the answer to a burst carries is not settled, so McHarmony does not check it. Files other than `/sys/hlapi` have not been written to the Touch.
+
+A posted write of more than 500 data packets has not been sent to the Touch, so it is not known whether the Touch answers every burst or only the last. McHarmony writes such a write as the template does. After each burst before the last it takes an answer that arrives within half a second, `DRAIN_QUIET` in `crates/mcharmony-protocol/src/session.rs`, and goes on without one otherwise. After the last burst it waits for the answer.
 
 ## The hlapi channel
 
@@ -848,6 +850,55 @@ The account the remote is bound to. It holds `email`, `accountId`, `remoteId`, `
 {"email":"owner@example.com","accountId":"1234567","remoteId":9200001,"discoveryServerUri":"https:\/\/svcs.example.com\/Discovery\/Discovery.svc","configStale":false,"authToken":"<token>","mode":0,"susChannel":"production","language":"en-US"}
 ```
 
+## Restoring a backup
+
+A backup is restored through a full sync. The remote asks for each resource of its configuration, and McHarmony answers from the backup. Nothing in this section has run on a Touch. It comes from the firmware image 4.15.330 for the Touch, whose scripts in `opt/luaworks` are Lua bytecode and whose scripts in `opt/luadraws` are Lua source, and from Logitech's desktop app. The function is `restore_configuration` in `crates/mcharmony-protocol/src/restore.rs`.
+
+### What the firmware does in a full sync
+
+The firmware handles `vnd.logitech.setup/vnd.logitech.sync` in `startSync`. While a sync is running it answers with the status `202` and the message `Sync in progress`. Otherwise it starts a sync, empties its queue of requests and answers with `200`.
+
+The sync then runs in two phases. In the first, a remote in the offline mode `0` or `1`, the mode `getprovisioninfo` reported on the measured Touch, queues one `get` for each of these resources, with the entity tag it holds for it.
+
+```text
+harmony://Account/<account id>/ActivityList
+harmony://Account/<account id>/DeviceList
+harmony://Account/<account id>/MapList?excludeFunctionMaps=true
+harmony://Remote/<remote id>/Context
+harmony://Account/<account id>/Remote/<remote id>/Settings
+harmony://Account/<account id>/ProtocolList
+```
+
+A remote in the modes `3` and `4` also asks for `harmony://Account/<account id>/CapabilityList`. A poll hands the host every queued request at once, each with `uri`, `verb` and, where the remote holds one, `etag`. Once the last of these requests is answered, the firmware reloads its configuration.
+
+In the second phase the remote's interface asks for the content and the images. In this order it asks for the household's user content, `content://1.0/user;<HouseholdUserProfileUri>`, the content of each device with favorite channels, the channel lineup of each favorite service, `content://1.0/service/<service id>`, and then the images. The images are the pictures of the activities at `BaseImageUri` and `ImageKey` with their `_small` versions, station logos as `content-image://1.0/station/<station id>/image;maxX=54;maxY=54;type=png`, custom pictures as `content-image://1.0/image/<id>`, and pictures of scenes and albums as `content-image://1.0/externalImage/<URL-encoded URL>`. Once every image is answered, the interface sends `proxy.finished`, the firmware ends the sync, and the next poll brings `proxy://Finished`.
+
+The firmware stores each answered resource under a name it takes from the URI. A `harmony://` resource is named by the letters and digits after the last `/`, so `MapList?excludeFunctionMaps=true` becomes `MapList`. The user content becomes `ContentUser`, the content of a device becomes `CD_` and the `ContentProfileKey` of the device whose id stands between a `/` and a `-` in the URI, and a lineup becomes `CS_` and the service id. A station logo is named by the part before the last `/`, another `content-image://` image by the last part up to its last `.`, and an image on the web by its file name before `.png`. These are the names in `index.json`.
+
+During a sync the firmware writes the resources into a separate folder. When the sync finishes, it renames its resource folder aside, puts the new folder in its place and deletes the old one, and it moves the old folder back when a rename fails. When the sync aborts, it drops the new folder. So the configuration changes only at the end of a sync that finishes.
+
+The firmware takes the answers as follows.
+
+| Answer | What the firmware does |
+|--------|------------------------|
+| `200` with `etag` and `resource` to a `harmony://` request | Stores the resource, which it writes back as JSON, under the entity tag. |
+| `304` | Keeps the resource it holds. |
+| `200` with `etag` and `resource` to a `content://` request | Stores the resource as JSON. |
+| `200` with `etag` and `resource` to an image request | Decodes the resource from base64 and stores the bytes with the `body-type`, or `image/png` without one. |
+| A status from `400` to `599` to any request but an image | Aborts the sync. The interface then sends `proxy.abort`, and the next poll brings `proxy://Abort`. |
+
+### How McHarmony restores a backup
+
+1. It checks the backup: `index.json` must list the six resources of the first phase, every JSON resource it lists must be there as a file that parses, and `Context.json` must hold `AccountId-` and `GlobalRemoteUri`. A backup that fails sends nothing.
+2. It reads the remote's current configuration as "How McHarmony reads the configuration" describes, so the developer flag is set for the read and cleared afterwards, and hands it to the caller to save. When the save fails, it stops.
+3. It compares `AccountId-` and `GlobalRemoteUri` in both `Context.json` files and stops when they differ, because the URIs of the sync carry the account id and the remote id.
+4. It sends `vnd.logitech.setup/vnd.logitech.sync` and stops when the answer is not `200`. A sync that is already running is left alone. McHarmony does not set the clock as the desktop app does.
+5. It answers the polls. A request gets the backup's resource under the name the firmware gives it, with status `200`, the URI, the backup's entity tag, the `body-type` `application/json` and the resource as parsed JSON. A backup holds no image bytes, so every image request gets `304` and the request's entity tag, and the remote keeps its own image. A request for any other resource the backup does not hold gets the same answer. Answers longer than 500 data packets are written in several bursts.
+6. When the restore is cancelled, or the remote asks with another verb than `get`, every further request gets `500`, which makes the remote abort.
+7. It ends when the remote sends `proxy://Finished`. When a write or a read fails during the sync, McHarmony starts a new session and answers every request with `500` until the remote sends `proxy://Abort` or stops asking.
+
+The sync itself writes nothing but hlapi requests, and it does not touch the developer flag.
+
 ## Open
 
 A successful answer to a file request carries the status code `200` and the file as text in `result`. Of its other keys, only the cut off answer to an image request was kept, and it begins with `errorMessage` holding `OK` and `mime` naming the request without its parameters. How a host can read an image file whole is not known.
@@ -859,5 +910,7 @@ In the configuration files, the meaning of these fields is not known: `Type`, `A
 The resources behind `content://`, `harmony://`, `/CommandList` and `/Context` that the remote asks for during a full sync have not been seen, so it is not known whether they have the format of the files. The reverse syncs did not bring them: two ran on the Touch with firmware 4.15.330 on 2026-12-07, and neither brought a request for a resource. Whether a reverse sync sends resources after changes made on the remote itself was not tried.
 
 It is not known how the firmware takes a `get` answered without a resource.
+
+A restore has not run on a Touch. Not measured are the answer to `vnd.logitech.setup/vnd.logitech.sync`, the requests of a full sync and their order, whether the Touch takes the answers of "Restoring a backup" as its firmware's scripts suggest, whether it answers every burst of a posted write longer than 500 data packets or only the last, and whether a sync that the host stops answering ends on the remote by itself. The second phase asks for the content of a device with a URI that the scripts build in `favMgr`, which was not examined, so the form `/<device id>-` is taken from the firmware's pattern alone.
 
 Access on Linux through libusb has not been tried with a Touch.
