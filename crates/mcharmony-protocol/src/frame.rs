@@ -61,13 +61,13 @@ pub(crate) const SEQUENCE_OFFSET: usize = 2;
 pub(crate) const PARAMETER_COUNT_OFFSET: usize = 3;
 
 /// Length of a frame header: service, command, sequence and parameter count.
-const HEADER_LENGTH: usize = PARAMETER_COUNT_OFFSET + 1;
+pub(crate) const HEADER_LENGTH: usize = PARAMETER_COUNT_OFFSET + 1;
 
 /// Length byte of a [`Parameter::Byte`], the number of value bytes that follow it.
 const BYTE_WIDTH: u8 = 1;
 
 /// Length byte of a [`Parameter::Short`], the number of value bytes that follow it.
-const SHORT_WIDTH: u8 = 2;
+pub(crate) const SHORT_WIDTH: u8 = 2;
 
 /// Length byte of a [`Parameter::Word`], the number of value bytes that follow it.
 const WORD_WIDTH: u8 = 4;

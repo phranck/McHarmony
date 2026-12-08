@@ -55,10 +55,10 @@ const OPEN_FOR_WRITE_DECLARED_PARAMETERS: u8 = 2;
 const PLAIN_BURST_MAX_PACKETS: usize = u8::MAX as usize - BURST_COUNT_EXTRA;
 
 /// Most data packets a [`BurstEnd::DonePacket`] burst holds, the chunk size of Logitech's
-/// `postresponse` template.
+/// `postresponse` template. A longer file takes several bursts.
 const POSTED_BURST_MAX_PACKETS: usize = 500;
 
-/// How the one write burst of a file the host writes is counted and ended. Logitech's desktop
+/// How the write bursts of a file the host writes are counted and ended. Logitech's desktop
 /// app uses both forms on `/sys/hlapi`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BurstEnd {
@@ -69,7 +69,7 @@ pub(crate) enum BurstEnd {
     Plain,
     /// The packet count is a two-byte number, one plus the data packets plus
     /// [`DONE_PACKET_COUNT`], and a [`DONE_PACKET`] follows the last data packet. Logitech's
-    /// `postresponse` template writes answers this way. Holds at most
+    /// `postresponse` template writes answers this way, in bursts of at most
     /// [`POSTED_BURST_MAX_PACKETS`] data packets.
     DonePacket,
 }
@@ -306,21 +306,20 @@ impl<T: Transport> Session<T> {
         Ok(content)
     }
 
-    /// Writes `content` to the file at `path` in one write burst framed as `end`.
+    /// Writes `content` to the file at `path` in write bursts framed as `end`.
     ///
-    /// Opens the file with [`WRITE_MODE`] and the size, announces the burst, sends the data
-    /// packets with the host's next sequence numbers, ends the burst as `end` says, waits for the
-    /// remote's answer to the burst, and closes the handle. Once the open answer names a handle,
-    /// the handle is closed on every path. `timeout` bounds the wait for each answer.
+    /// Opens the file with [`WRITE_MODE`] and the size, writes the bursts with
+    /// [`Session::write_bursts`], and closes the handle. Once the open answer names a handle, the
+    /// handle is closed on every path. `timeout` bounds the wait for each answer.
     ///
     /// # Errors
     ///
     /// Returns [`Error::RequestTooLong`] before anything is sent when `content` does not fit into
-    /// one burst of `end`, [`Error::Refused`] when the remote refuses a command,
-    /// [`Error::NoAnswer`] when it stops answering, [`Error::MalformedAnswer`] or
-    /// [`Error::UnexpectedAnswer`] when an answer does not fit the protocol, and
-    /// [`Error::Transport`] when the transport fails. An error before the close takes precedence
-    /// over an error of the close.
+    /// one plain burst or its size not into the open's four bytes, [`Error::Refused`] when the
+    /// remote refuses a command, [`Error::NoAnswer`] when it stops answering,
+    /// [`Error::MalformedAnswer`] or [`Error::UnexpectedAnswer`] when an answer does not fit the
+    /// protocol, and [`Error::Transport`] when the transport fails. An error before the close
+    /// takes precedence over an error of the close.
     pub(crate) fn write_file(
         &mut self,
         path: &str,
@@ -328,23 +327,14 @@ impl<T: Transport> Session<T> {
         end: BurstEnd,
         timeout: Duration,
     ) -> Result<(), Error> {
-        let packets = content.len().div_ceil(DATA_PACKET_PAYLOAD);
         let too_long = || Error::RequestTooLong {
             length: content.len(),
         };
-        let count = match end {
-            BurstEnd::Plain if packets <= PLAIN_BURST_MAX_PACKETS => {
-                u8::try_from(packets + BURST_COUNT_EXTRA)
-                    .map(Parameter::Byte)
-                    .map_err(|_| too_long())?
-            }
-            BurstEnd::DonePacket if packets <= POSTED_BURST_MAX_PACKETS => {
-                u16::try_from(packets + BURST_COUNT_EXTRA + DONE_PACKET_COUNT)
-                    .map(Parameter::Short)
-                    .map_err(|_| too_long())?
-            }
-            BurstEnd::Plain | BurstEnd::DonePacket => return Err(too_long()),
-        };
+        if end == BurstEnd::Plain
+            && content.len().div_ceil(DATA_PACKET_PAYLOAD) > PLAIN_BURST_MAX_PACKETS
+        {
+            return Err(too_long());
+        }
         let size = u32::try_from(content.len()).map_err(|_| too_long())?;
         let opened = self.request_encoded(timeout, Command::Open, |sequence| {
             encode_command_declaring(
@@ -359,32 +349,86 @@ impl<T: Transport> Session<T> {
             )
         })?;
         let handle = handle_of(&opened.numbers()?)?;
-        let written = self.write_burst(handle, content, count, end, timeout);
+        let written = self.write_bursts(handle, content, end, timeout);
         let closed = self.request_within(timeout, Command::Close, &[Parameter::Byte(handle)]);
         written?;
         closed?;
         Ok(())
     }
 
-    /// Sends the write burst announcement with `count`, the data packets of `content`, and the
-    /// [`DONE_PACKET`] where `end` asks for it, then waits up to `timeout` for the remote's
-    /// answer to the burst.
+    /// Writes `content` to the open file `handle` and waits up to `timeout` for the remote's
+    /// answer to the last burst.
     ///
-    /// The announcement gets no answer of its own, as in the probe and in libconcord. Which
-    /// sequence number the answer to the burst carries has not been measured, so it is not
-    /// checked.
+    /// A [`BurstEnd::Plain`] write is one burst. A [`BurstEnd::DonePacket`] write is split into
+    /// bursts of at most [`POSTED_BURST_MAX_PACKETS`] data packets, each announced with its own
+    /// count and ended by a [`DONE_PACKET`], as Logitech's `postresponse` template writes it.
+    /// That template reads one answer after all bursts. Whether the Touch also answers the bursts
+    /// before the last is not measured, so after each of them the session takes an answer that
+    /// arrives within [`DRAIN_QUIET`] and goes on without one otherwise.
     ///
     /// # Errors
     ///
     /// As [`Session::write_file`].
-    fn write_burst(
+    fn write_bursts(
         &mut self,
         handle: u8,
         content: &[u8],
-        count: Parameter<'_>,
         end: BurstEnd,
         timeout: Duration,
     ) -> Result<(), Error> {
+        let burst_bytes = match end {
+            BurstEnd::Plain => PLAIN_BURST_MAX_PACKETS,
+            BurstEnd::DonePacket => POSTED_BURST_MAX_PACKETS,
+        } * DATA_PACKET_PAYLOAD;
+        let bursts: Vec<&[u8]> = if content.is_empty() {
+            vec![content]
+        } else {
+            content.chunks(burst_bytes).collect()
+        };
+        let last = bursts.len() - 1;
+        for (index, burst) in bursts.into_iter().enumerate() {
+            self.write_burst(handle, burst, end)?;
+            let wait = if index == last { timeout } else { DRAIN_QUIET };
+            match self.transport.receive(wait).map_err(Error::Transport)? {
+                Some(report) => {
+                    Answer::parse_any_sequence(&report, Command::WriteBurst)?;
+                }
+                None if index == last => {
+                    return Err(Error::NoAnswer {
+                        command: Command::WriteBurst,
+                    });
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends one write burst: the announcement with the count `end` asks for, the data packets
+    /// of `content` with the host's next sequence numbers, and the [`DONE_PACKET`] where `end`
+    /// asks for it.
+    ///
+    /// The announcement gets no answer of its own, as in the probe and in libconcord. Which
+    /// sequence number the answer to the burst carries has not been measured, so the caller does
+    /// not check it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::RequestTooLong`] when the count does not fit its parameter, and
+    /// [`Error::Transport`] when the transport fails.
+    fn write_burst(&mut self, handle: u8, content: &[u8], end: BurstEnd) -> Result<(), Error> {
+        let packets = content.len().div_ceil(DATA_PACKET_PAYLOAD);
+        let too_long = || Error::RequestTooLong {
+            length: content.len(),
+        };
+        let count = match end {
+            BurstEnd::Plain => u8::try_from(packets + BURST_COUNT_EXTRA)
+                .map(Parameter::Byte)
+                .map_err(|_| too_long())?,
+            BurstEnd::DonePacket => u16::try_from(packets + BURST_COUNT_EXTRA + DONE_PACKET_COUNT)
+                .map(Parameter::Short)
+                .map_err(|_| too_long())?,
+        };
         self.send(Command::WriteBurst, &[Parameter::Byte(handle), count])?;
         for chunk in content.chunks(DATA_PACKET_PAYLOAD) {
             let packet = encode_data_packet(self.sequence.take(), chunk)?;
@@ -395,8 +439,6 @@ impl<T: Transport> Session<T> {
                 .send(&[DONE_PACKET])
                 .map_err(Error::Transport)?;
         }
-        let report = self.receive_within(timeout, Command::WriteBurst)?;
-        Answer::parse_any_sequence(&report, Command::WriteBurst)?;
         Ok(())
     }
 
@@ -748,6 +790,66 @@ mod tests {
             [0xFF, 0x03, 0x04, 0x02, 0x01, HANDLE, 0x02, 0x00, 0x05]
         );
         assert_eq!(sent[5], [DONE_PACKET]);
+        assert_eq!(session.transport().written[0].1, content);
+    }
+
+    /// Returns the write burst announcements a session sent after its handshake.
+    fn write_bursts(session: &Session<FakeRemote>) -> Vec<Vec<u8>> {
+        session.transport().sent[HANDSHAKE_FRAMES..]
+            .iter()
+            .filter(|frame| {
+                frame.first() == Some(&crate::frame::SERVICE)
+                    && frame[1] == Command::WriteBurst.byte()
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Content longer than one posted burst goes out in bursts of
+    /// [`POSTED_BURST_MAX_PACKETS`] data packets within one open, each counted on its own and
+    /// ended by a done packet, as Logitech's `postresponse` template writes it.
+    #[test]
+    fn writes_a_long_posted_answer_in_several_bursts() {
+        let content: Vec<u8> = (0..DATA_PACKET_PAYLOAD * POSTED_BURST_MAX_PACKETS * 2 + 7)
+            .map(|index| u8::try_from(index % 251).unwrap())
+            .collect();
+        let mut session = Session::connect(FakeRemote::default()).unwrap();
+        session
+            .write_file(HLAPI_PATH, &content, BurstEnd::DonePacket, ANSWER_TIMEOUT)
+            .unwrap();
+        let counts: Vec<Vec<u8>> = write_bursts(&session)
+            .iter()
+            .map(|frame| frame[6..9].to_vec())
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                vec![0x02, 0x01, 0xF6],
+                vec![0x02, 0x01, 0xF6],
+                vec![0x02, 0x00, 0x03]
+            ]
+        );
+        let done_packets = session.transport().sent[HANDSHAKE_FRAMES..]
+            .iter()
+            .filter(|frame| frame.as_slice() == [DONE_PACKET])
+            .count();
+        assert_eq!(done_packets, 3);
+        assert_eq!(
+            session.transport().written,
+            [(HLAPI_PATH.to_owned(), content)]
+        );
+    }
+
+    /// When the remote answers every burst of a long posted answer and not only the last, the
+    /// session takes each answer, so that none is left over for the close.
+    #[test]
+    fn takes_an_answer_to_every_burst_of_a_long_posted_answer() {
+        let content = vec![b'x'; DATA_PACKET_PAYLOAD * POSTED_BURST_MAX_PACKETS + 1];
+        let mut session = Session::connect(FakeRemote::default().answering_every_burst()).unwrap();
+        session
+            .write_file(HLAPI_PATH, &content, BurstEnd::DonePacket, ANSWER_TIMEOUT)
+            .unwrap();
+        assert_eq!(write_bursts(&session).len(), 2);
         assert_eq!(session.transport().written[0].1, content);
     }
 
