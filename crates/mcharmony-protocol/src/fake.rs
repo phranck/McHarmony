@@ -94,11 +94,6 @@ enum Fault {
     /// The remote leaves the first write burst unanswered. It behaves again once it has ignored
     /// one.
     IgnoresTheFirstWrite,
-    /// The remote answers every posted burst of a file. Without the fault it answers only the
-    /// burst that completes the file, the literal reading of Logitech's `postresponse` template,
-    /// which reads one answer after all its bursts. Which of the two the Touch does is not
-    /// measured.
-    AnswersEveryBurst,
     /// The remote skips one sequence number after its first data packet, as if a packet got
     /// lost. It behaves again once it has skipped one.
     SkipsASequence,
@@ -138,8 +133,8 @@ const SURPLUS_PAYLOAD: &[u8] = b"surplus";
 ///   [`PACKET_NUMBER_MASK`] describes, and both their header bytes have [`REMOTE_FLAG`] set.
 /// - A write burst gets no answer of its own. Its data packets must carry the host sequence
 ///   numbers that follow the burst's. A file may take several bursts ended by a [`DONE_PACKET`].
-///   Once the announced size has arrived, and the done packet where the burst count announced
-///   one, the remote answers the last burst.
+///   Once a burst's data has arrived, and its done packet where the burst count announced one,
+///   the remote answers the burst.
 /// - A close answers with the handle. Closing `/sys/hlapi` after writing a request hands the
 ///   request to the hlapi responder and offers its answer as the content of `/sys/hlapi`. Closing
 ///   any other written file offers what was written as its content, so it reads back.
@@ -211,12 +206,6 @@ impl FakeRemote {
     /// Answers each hlapi request with what `responder` returns for its text.
     pub fn with_hlapi(mut self, responder: impl FnMut(&str) -> String + 'static) -> Self {
         self.hlapi = Some(HlapiResponder(Box::new(responder)));
-        self
-    }
-
-    /// Answers every posted burst of a file, not only the one that completes it.
-    pub fn answering_every_burst(mut self) -> Self {
-        self.fault = Fault::AnswersEveryBurst;
         self
     }
 
@@ -447,15 +436,11 @@ impl FakeRemote {
         self.acknowledge_when_complete(due);
     }
 
-    /// Answers the write burst once all its data and its done packet have arrived and the file
-    /// is complete, or with [`Fault::AnswersEveryBurst`] at the end of every burst, unless the
-    /// fault leaves it unanswered.
+    /// Answers the write burst once all its data and its done packet have arrived, unless the
+    /// fault leaves it unanswered. The Touch answered every burst of a posted write this way.
     fn acknowledge_when_complete(&mut self, sequence: u8) {
         let file = self.writing.as_ref().expect("an open file");
         if file.burst_packets_left > 0 || file.expects_done_packet {
-            return;
-        }
-        if file.content.len() != file.size && self.fault != Fault::AnswersEveryBurst {
             return;
         }
         match self.fault {

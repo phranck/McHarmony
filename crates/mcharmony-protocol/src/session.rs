@@ -357,14 +357,13 @@ impl<T: Transport> Session<T> {
     }
 
     /// Writes `content` to the open file `handle` and waits up to `timeout` for the remote's
-    /// answer to the last burst.
+    /// answer to each burst.
     ///
     /// A [`BurstEnd::Plain`] write is one burst. A [`BurstEnd::DonePacket`] write is split into
     /// bursts of at most [`POSTED_BURST_MAX_PACKETS`] data packets, each announced with its own
-    /// count and ended by a [`DONE_PACKET`], as Logitech's `postresponse` template writes it.
-    /// That template reads one answer after all bursts. Whether the Touch also answers the bursts
-    /// before the last is not measured, so after each of them the session takes an answer that
-    /// arrives within [`DRAIN_QUIET`] and goes on without one otherwise.
+    /// count and ended by a [`DONE_PACKET`], as Logitech's `postresponse` template writes it. The
+    /// Touch answered each such burst right after its done packet, so every burst waits for its
+    /// answer before the next one starts.
     ///
     /// # Errors
     ///
@@ -385,21 +384,10 @@ impl<T: Transport> Session<T> {
         } else {
             content.chunks(burst_bytes).collect()
         };
-        let last = bursts.len() - 1;
-        for (index, burst) in bursts.into_iter().enumerate() {
+        for burst in bursts {
             self.write_burst(handle, burst, end)?;
-            let wait = if index == last { timeout } else { DRAIN_QUIET };
-            match self.transport.receive(wait).map_err(Error::Transport)? {
-                Some(report) => {
-                    Answer::parse_any_sequence(&report, Command::WriteBurst)?;
-                }
-                None if index == last => {
-                    return Err(Error::NoAnswer {
-                        command: Command::WriteBurst,
-                    });
-                }
-                None => {}
-            }
+            let report = self.receive_within(timeout, Command::WriteBurst)?;
+            Answer::parse_any_sequence(&report, Command::WriteBurst)?;
         }
         Ok(())
     }
@@ -840,17 +828,24 @@ mod tests {
         );
     }
 
-    /// When the remote answers every burst of a long posted answer and not only the last, the
-    /// session takes each answer, so that none is left over for the close.
+    /// The Touch answers every burst of a long posted answer, so a burst before the last that
+    /// gets no answer stops the write, and the file is still closed.
     #[test]
-    fn takes_an_answer_to_every_burst_of_a_long_posted_answer() {
+    fn stops_when_a_burst_before_the_last_is_not_answered() {
         let content = vec![b'x'; DATA_PACKET_PAYLOAD * POSTED_BURST_MAX_PACKETS + 1];
-        let mut session = Session::connect(FakeRemote::default().answering_every_burst()).unwrap();
-        session
-            .write_file(HLAPI_PATH, &content, BurstEnd::DonePacket, ANSWER_TIMEOUT)
-            .unwrap();
-        assert_eq!(write_bursts(&session).len(), 2);
-        assert_eq!(session.transport().written[0].1, content);
+        let mut session = Session::connect(FakeRemote::default().ignoring_first_write()).unwrap();
+        let result = session.write_file(HLAPI_PATH, &content, BurstEnd::DonePacket, ANSWER_TIMEOUT);
+        assert!(matches!(
+            result,
+            Err(Error::NoAnswer {
+                command: Command::WriteBurst
+            })
+        ));
+        assert_eq!(write_bursts(&session).len(), 1);
+        assert_eq!(
+            session.transport().sent.last().unwrap()[1],
+            Command::Close.byte()
+        );
     }
 
     /// Content longer than one plain burst holds is refused before anything is sent.
