@@ -354,7 +354,7 @@ What is not known: whether `0` deletes `/etc/tdeenable` or keeps it with another
 `read_configuration` in `crates/mcharmony-protocol/src/configuration.rs` and the tool `mcharmony-read-config <directory>` read the configuration in these steps.
 
 1. The handshake and a read of `/sys/sysinfo`.
-2. A read of `/tde/enable`. When it fails, or the read was cancelled already, nothing is written.
+2. A read of `/tde/enable`. When it fails, or the read was canceled already, nothing is written.
 3. A write of `1` to `/tde/enable`.
 4. The file request for `index.json`, then one for every resource of type `application/json` it lists, in the order of their names. Images are not read, because this request cannot bring them, as "Images through the file request" shows. Neither is `preferences`, which `index.json` does not list.
 5. A new session: every report still waiting is dropped until none arrives for 500 ms, then the handshake, a read of `/tde/enable`, a write of `0`, and a read of `/tde/enable` that must give `0`.
@@ -909,7 +909,7 @@ The firmware takes the answers as follows.
 3. It compares `AccountId-` and `GlobalRemoteUri` in both `Context.json` files and stops when they differ, because the URIs of the sync carry the account id and the remote id.
 4. It sends `vnd.logitech.setup/vnd.logitech.sync` and stops when the answer is not `200`. A sync that is already running is left alone. McHarmony does not set the clock as the desktop app does.
 5. It answers the polls. A request gets the backup's resource under the name the firmware gives it, with status `200`, the URI, the backup's entity tag, the `body-type` `application/json` and the resource as parsed JSON. A backup holds no image bytes, so every image request gets `304` and the request's entity tag, and the remote keeps its own image. A request for any other resource the backup does not hold gets the same answer. Answers longer than 500 data packets are written in several bursts.
-6. When the restore is cancelled, or the remote asks with another verb than `get`, every further request gets `500`, which makes the remote abort.
+6. When the restore is canceled, or the remote asks with another verb than `get`, every further request gets `500`, which makes the remote abort.
 7. It ends when the remote sends `proxy://Finished`. When a write or a read fails during the sync, McHarmony starts a new session and answers every request with `500` until the remote sends `proxy://Abort` or stops asking.
 
 The sync itself writes nothing but hlapi requests, and it does not touch the developer flag.

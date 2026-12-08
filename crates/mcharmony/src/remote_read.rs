@@ -7,7 +7,7 @@
 //! The child takes the end of its standard input as a cancel. The window closes that input to
 //! cancel, and the system closes it when the window's process ends by any route: the close
 //! button, the Quit menu item, Cmd+Q or a signal. Ctrl-C, SIGTERM and SIGHUP sent to the child
-//! itself cancel it as well. A cancelled read stops before the next file and clears the flag before
+//! itself cancel it as well. A canceled read stops before the next file and clears the flag before
 //! the child exits. The child writes how the read ended to its standard output as one JSON value
 //! of [`ReadOutcome`], and its progress to standard error.
 //!
@@ -67,7 +67,7 @@ macro_rules! log {
 pub enum ReadOutcome {
     /// The remote sent these files, and the developer flag is cleared.
     Read(ConfigurationFiles),
-    /// The read was cancelled, and the developer flag is cleared.
+    /// The read was canceled, and the developer flag is cleared.
     Cancelled,
     /// The read failed, and the developer flag is cleared or was never set. Also the outcome when
     /// the child process ended without a report, for example after a panic.
@@ -180,7 +180,7 @@ fn run_child(mut command: Command, cancel: mpsc::Receiver<()>) -> ReadOutcome {
 /// Runs in the child process: reads the remote's configuration, writes how the read ended to
 /// standard output as JSON, and returns whether the report was written.
 ///
-/// The read is cancelled when standard input ends or the process receives Ctrl-C, SIGTERM or
+/// The read is canceled when standard input ends or the process receives Ctrl-C, SIGTERM or
 /// SIGHUP. Without a way to catch those signals it reads nothing and reports
 /// [`ReadOutcome::Failed`], because a signal could then end the read with the flag set. It reads
 /// only once it holds the lock [`read_lock_path`] names, and reports [`ReadOutcome::Failed`]
@@ -291,7 +291,7 @@ mod tests {
     /// standard output.
     const PANICKING_CHILD: &str = "exit 101";
 
-    /// A child that waits for the end of its standard input and then reports a cancelled read.
+    /// A child that waits for the end of its standard input and then reports a canceled read.
     const CANCELLED_CHILD: &str = r#"cat > /dev/null; printf '"Cancelled"'"#;
 
     /// Returns a command that runs `script` in [`SHELL`].

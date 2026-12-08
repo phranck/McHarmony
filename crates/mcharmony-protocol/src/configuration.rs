@@ -84,8 +84,8 @@ pub enum ConfigurationError {
     #[error(transparent)]
     Protocol(#[from] Error),
 
-    /// The read was cancelled. When the flag was set, it has been cleared and confirmed.
-    #[error("the read was cancelled")]
+    /// The read was canceled. When the flag was set, it has been cleared and confirmed.
+    #[error("the read was canceled")]
     Cancelled,
 
     /// `index.json` is not an object whose values are JSON texts.
@@ -744,7 +744,7 @@ pub(crate) mod tests {
         assert_eq!(flag_opens(&session), CLEARED_OPENS);
     }
 
-    /// A read cancelled before it starts writes nothing.
+    /// A read canceled before it starts writes nothing.
     #[test]
     fn writes_nothing_when_cancelled_before_the_start() {
         let mut session = flag_session(FakeRemote::default(), answer_with_file);

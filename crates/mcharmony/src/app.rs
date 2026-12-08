@@ -1135,7 +1135,7 @@ mod tests {
         assert!(closes(&mut app, Message::CloseRequested));
     }
 
-    /// A failed save is reported, a cancelled one changes nothing, and a successful one clears
+    /// A failed save is reported, a canceled one changes nothing, and a successful one clears
     /// the report.
     #[test]
     fn reports_a_backup_that_cannot_be_saved() {
