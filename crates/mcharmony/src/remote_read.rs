@@ -200,12 +200,13 @@ pub fn serve() -> ExitCode {
 /// Reads the remote's configuration with a cancel that standard input's end and the signals
 /// [`serve`] names set, and writes every error to standard error.
 fn read_until_cancelled() -> ReadOutcome {
-    let cancel = Arc::new(AtomicBool::new(false));
-    let on_signal = Arc::clone(&cancel);
-    if let Err(error) = ctrlc::set_handler(move || on_signal.store(true, Ordering::SeqCst)) {
-        log!("Ctrl-C, SIGTERM and SIGHUP cannot be caught, so the remote is not read: {error}");
-        return ReadOutcome::Failed;
-    }
+    let cancel = match mcharmony_cli::cancel_on_signals() {
+        Ok(cancel) => cancel,
+        Err(error) => {
+            log!("Ctrl-C, SIGTERM and SIGHUP cannot be caught, so the remote is not read: {error}");
+            return ReadOutcome::Failed;
+        }
+    };
     let on_end = Arc::clone(&cancel);
     thread::spawn(move || cancel_at_end_of(io::stdin(), &on_end));
     let _lock = match lock_reads(&read_lock_path(), READ_LOCK_WAIT) {

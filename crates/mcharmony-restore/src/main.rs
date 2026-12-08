@@ -18,16 +18,14 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
+use mcharmony_cli::{catch_signals, open_usb, show};
 use mcharmony_config::{ConfigurationFiles, decode_backup, encode_backup};
 use mcharmony_protocol::{
-    AbortResult, ConfigurationFile, HidApi, RestoreError, SaveError, check_backup,
-    restore_configuration, store_new_file,
+    AbortResult, ConfigurationFile, RestoreError, SaveError, check_backup, restore_configuration,
+    store_new_file,
 };
 
 /// How the tool is called, shown when the arguments do not fit.
@@ -99,12 +97,6 @@ fn parse_arguments(arguments: impl IntoIterator<Item = OsString>) -> Option<Requ
     })
 }
 
-/// Writes `line` to standard output and ignores a failed write, so that a closed pipe can never
-/// stop the program before it has cleared the flag or made the remote abort.
-fn show(line: &str) {
-    let _ = writeln!(io::stdout(), "{line}");
-}
-
 /// Reads the backup file at `path` as the files the protocol crate restores.
 ///
 /// # Errors
@@ -166,18 +158,13 @@ fn save_current(path: &Path, files: &[ConfigurationFile]) -> Result<(), SaveErro
 /// Restores `backup` onto the connected Touch after saving its current configuration at
 /// `current`, and reports how it ended.
 fn restore(backup: &[ConfigurationFile], current: &Path) -> ExitCode {
-    let cancel = Arc::new(AtomicBool::new(false));
-    let on_interrupt = Arc::clone(&cancel);
-    if let Err(error) = ctrlc::set_handler(move || on_interrupt.store(true, Ordering::SeqCst)) {
-        eprintln!("cannot catch Ctrl-C, SIGTERM and SIGHUP: {error}");
-        return ExitCode::FAILURE;
-    }
-    let api = match HidApi::new() {
+    let cancel = match catch_signals() {
+        Ok(cancel) => cancel,
+        Err(code) => return code,
+    };
+    let api = match open_usb() {
         Ok(api) => api,
-        Err(error) => {
-            eprintln!("cannot open USB HID: {error}");
-            return ExitCode::FAILURE;
-        }
+        Err(code) => return code,
     };
     let save = |files: &[ConfigurationFile]| save_current(current, files);
     match restore_configuration(&api, backup, save, &cancel, show) {

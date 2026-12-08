@@ -1,0 +1,14 @@
+[package]
+name = "mcharmony-cli"
+description = "What the McHarmony command line tools share: masked progress on standard output, the cancel on Ctrl-C, SIGTERM and SIGHUP, and the open of USB HID."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ctrlc.workspace = true
+hidapi.workspace = true
+
+[lints]
+workspace = true

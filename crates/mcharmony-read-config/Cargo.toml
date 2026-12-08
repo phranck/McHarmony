@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-ctrlc.workspace = true
+mcharmony-cli.workspace = true
 mcharmony-protocol.workspace = true
 
 [lints]

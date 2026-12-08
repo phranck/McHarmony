@@ -10,7 +10,8 @@ use std::env;
 use std::fs::OpenOptions;
 use std::process::ExitCode;
 
-use mcharmony_protocol::{HidApi, capture_reverse_sync};
+use mcharmony_cli::{open_usb, show};
+use mcharmony_protocol::capture_reverse_sync;
 
 /// How the tool is called, shown when the output file is missing.
 const USAGE: &str = "usage: mcharmony-capture <output-file>";
@@ -29,21 +30,18 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let api = match HidApi::new() {
+    let api = match open_usb() {
         Ok(api) => api,
-        Err(error) => {
-            eprintln!("cannot open USB HID: {error}");
-            return ExitCode::FAILURE;
-        }
+        Err(code) => return code,
     };
-    match capture_reverse_sync(&api, file, |line| println!("{line}")) {
+    match capture_reverse_sync(&api, file, show) {
         Ok(summary) => {
-            println!(
+            show(&format!(
                 "{:?} after {} exchanges, written to {}",
                 summary.outcome,
                 summary.exchanges,
                 path.display()
-            );
+            ));
             ExitCode::SUCCESS
         }
         Err(error) => {
