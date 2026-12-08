@@ -75,6 +75,15 @@ impl ConfigurationFiles {
         files.remove(name);
         Self { files }
     }
+
+    /// Returns a copy of the set with the file `name` holding `text`, added when the set does not
+    /// hold that file yet.
+    #[must_use]
+    pub fn with(&self, name: &str, text: impl Into<String>) -> Self {
+        let mut files = self.files.clone();
+        files.insert(name.to_owned(), text.into());
+        Self { files }
+    }
 }
 
 impl<Name: Into<String>, Text: Into<String>> FromIterator<(Name, Text)> for ConfigurationFiles {

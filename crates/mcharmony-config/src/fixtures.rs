@@ -87,14 +87,9 @@ pub fn files() -> ConfigurationFiles {
 #[must_use]
 pub fn files_with(name: &str, text: &str) -> ConfigurationFiles {
     let all = files();
-    all.names()
-        .map(|file| {
-            let replaced = if file == name {
-                text
-            } else {
-                all.get(file).unwrap_or_default()
-            };
-            (file, replaced)
-        })
-        .collect()
+    if all.get(name).is_some() {
+        all.with(name, text)
+    } else {
+        all
+    }
 }
