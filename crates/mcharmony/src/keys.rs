@@ -32,6 +32,7 @@ pub fn touch_key(button: &Button) -> Option<TouchKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mcharmony_config::ScreenPage;
     use mcharmony_protocol::fixtures::{TOUCH_GESTURE_NAMES, TOUCH_KEY_NAMES};
 
     /// Every key the measured Touch's configuration names has a place in the picture.
@@ -54,6 +55,8 @@ mod tests {
         let screen = Button::Screen {
             label: Some("VolumeUp".to_owned()),
             position: Some(0),
+            page: ScreenPage::Commands,
+            removed: false,
         };
         assert_eq!(touch_key(&screen), None);
     }

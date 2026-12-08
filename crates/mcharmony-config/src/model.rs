@@ -16,6 +16,9 @@ pub struct Configuration {
     pub devices: Vec<Device>,
     /// The activities, ordered by their `ActivityOrder`.
     pub activities: Vec<Activity>,
+    /// The language the remote shows its own texts in, `Language` in `Context.json`, such as
+    /// `de-DE`, or `None` when the configuration does not give it.
+    pub language: Option<String>,
 }
 
 impl Configuration {
@@ -72,6 +75,84 @@ pub struct Activity {
     /// What the keys and touch screen buttons do during the activity, from its
     /// `ActivityButtonMap`, in the order of `MapList.json`. Empty when the activity has no map.
     pub buttons: Vec<Assignment>,
+    /// What the activity is for, from its `Type`.
+    pub kind: ActivityKind,
+    /// The page of its screens the remote opens when the activity starts, from its
+    /// `StartScreen`.
+    pub start_screen: StartScreen,
+    /// The favorite channels, in the order the remote shows them, when the activity owns them,
+    /// and `None` when it does not. An activity owns them when it is `IsTuningDefault` and one of
+    /// its roles changes channels, and its favorites are empty when the configuration lists none.
+    pub favorites: Option<Vec<Favorite>>,
+}
+
+/// What an activity is for, Logitech's `Type` of an activity. The remote picks the activity's
+/// picture by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityKind {
+    /// Watching TV, `Type` 1.
+    WatchTv,
+    /// Watching a movie, `Type` 2.
+    WatchMovie,
+    /// Playing a game, `Type` 3.
+    PlayGame,
+    /// Listening to music, `Type` 4.
+    ListenToMusic,
+    /// Making a video call, `Type` 8.
+    VideoCall,
+    /// Watching an Apple TV, `Type` 9.
+    AppleTv,
+    /// Watching a Roku TV, `Type` 10.
+    RokuTv,
+    /// Watching TV on a computer, `Type` 11.
+    PcTv,
+    /// Watching a smart TV, `Type` 12.
+    SmartTv,
+    /// Watching a Fire TV, `Type` 13.
+    FireTv,
+    /// Listening to Sonos, `Type` 14.
+    Sonos,
+    /// Listening to HEOS, `Type` 16.
+    Heos,
+    /// Any other `Type`, or none.
+    Other,
+}
+
+/// The page an activity opens on, its `StartScreen`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartScreen {
+    /// The list of the activity's touch screen commands, `Commands`. The remote also opens on it
+    /// for every value it shows as a layer above it (`Trackpad`, `Gesturepad`), for `Nowplaying`
+    /// without speakers, and for a missing or unknown value.
+    Commands,
+    /// The favorite channels, `Favorites`. The remote opens on the commands instead when the
+    /// activity owns no favorites.
+    Favorites,
+    /// The number keys, `Numpad`. The remote opens on the commands instead when the activity has
+    /// no number keys.
+    Numpad,
+}
+
+/// One favorite channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Favorite {
+    /// The station's id in the lineup, by which the remote also names its logo.
+    pub station: String,
+    /// The number the remote dials for the channel, such as `1`, or `None` when the
+    /// configuration gives none.
+    pub number: Option<String>,
+}
+
+/// The page of an activity's or a device's screens a touch screen button belongs to, by its
+/// `FunctionGroupType`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenPage {
+    /// The command list, `FunctionGroupType` 0 or 36, and the page of a button without one.
+    Commands,
+    /// The number keys, `FunctionGroupType` 2.
+    Numpad,
+    /// A page McHarmony does not show, any other `FunctionGroupType`.
+    Other,
 }
 
 /// What one key, touch screen button or gesture does.
@@ -125,6 +206,11 @@ pub enum Button {
         /// Its place in the menu of the activity or device, counted from 0, its `IndexInMenu`, or
         /// `None` when the configuration does not give it.
         position: Option<u32>,
+        /// The page the button sits on.
+        page: ScreenPage,
+        /// Whether the button was removed from the screen, `ButtonState` 4. The remote keeps a
+        /// removed button in its map and does not show it.
+        removed: bool,
     },
     /// A gesture on the touch screen, named as in `ButtonKey`, such as `SwipeUp`.
     Gesture(String),

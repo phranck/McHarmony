@@ -22,6 +22,35 @@ pub const SETTINGS: &str = "Settings.json";
 /// Name of the file with the account and the remote a configuration belongs to.
 pub const CONTEXT: &str = "Context.json";
 
+/// Name of the file with the household's content profile, which lists the favorite stations of
+/// each device and lineup.
+pub const CONTENT_USER: &str = "ContentUser.json";
+
+/// Start of the name of the file with a device's channels, `CD_`, which its `ContentProfileKey`
+/// and [`JSON_SUFFIX`] follow.
+const DEVICE_CONTENT_PREFIX: &str = "CD_";
+
+/// Start of the name of the file with a channel lineup, `CS_`, which the lineup's id and
+/// [`JSON_SUFFIX`] follow.
+const LINEUP_PREFIX: &str = "CS_";
+
+/// End of the name of every JSON file of the configuration.
+const JSON_SUFFIX: &str = ".json";
+
+/// Returns the name of the file with the channels of the device whose `ContentProfileKey` is
+/// `key`, such as `CD_3000001.json`.
+#[must_use]
+pub fn device_content_file(key: u64) -> String {
+    format!("{DEVICE_CONTENT_PREFIX}{key}{JSON_SUFFIX}")
+}
+
+/// Returns the name of the file with the channel lineup `service`, such as
+/// `CS_0123456789abcdef01234567.json`.
+#[must_use]
+pub fn lineup_file(service: &str) -> String {
+    format!("{LINEUP_PREFIX}{service}{JSON_SUFFIX}")
+}
+
 /// Name of the file with the IR protocols the commands use.
 pub const PROTOCOL_LIST: &str = "ProtocolList.json";
 

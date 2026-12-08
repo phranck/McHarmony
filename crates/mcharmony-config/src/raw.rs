@@ -1,4 +1,5 @@
-//! The parts of `DeviceList.json`, `ActivityList.json` and `MapList.json` that McHarmony reads,
+//! The parts of `DeviceList.json`, `ActivityList.json`, `MapList.json`, `Context.json` and the
+//! files of the favorite channels that McHarmony reads,
 //! in the shape the Touch writes them. Every other field is ignored.
 //!
 //! `docs/protocol/HARMONY-TOUCH-PROTOCOL.md` describes the formats under "The configuration
@@ -10,6 +11,8 @@
 //! or a gesture, and the name of a command. Every other field is optional and reads as `None`
 //! when it is missing, `null` or of another type. An item of a list that cannot be identified is
 //! skipped, and the rest of the list is kept.
+
+use std::collections::BTreeMap;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
@@ -59,6 +62,9 @@ pub struct RawDevice {
     /// `DeviceOrder`, the place in the remote's list of devices.
     #[serde(rename = "DeviceOrder", default, deserialize_with = "lenient")]
     pub order: Option<i64>,
+    /// `ContentProfileKey`, by which `ContentUser.json` and the device's `CD_` file name it.
+    #[serde(rename = "ContentProfileKey", default, deserialize_with = "lenient")]
+    pub content_profile_key: Option<u64>,
 }
 
 /// One command of a device.
@@ -92,6 +98,15 @@ pub struct RawActivity {
     /// `Roles`, the device behind each part of the activity. Empty when the list is missing.
     #[serde(rename = "Roles", default, deserialize_with = "lenient_items")]
     pub roles: Vec<RawRole>,
+    /// `Type`, what the activity is for.
+    #[serde(rename = "Type", default, deserialize_with = "lenient")]
+    pub kind: Option<u32>,
+    /// `StartScreen`, the page the remote opens when the activity starts, such as `Favorites`.
+    #[serde(rename = "StartScreen", default, deserialize_with = "lenient")]
+    pub start_screen: Option<String>,
+    /// `IsTuningDefault`, whether the activity is the one that changes channels.
+    #[serde(rename = "IsTuningDefault", default, deserialize_with = "lenient")]
+    pub is_tuning_default: Option<bool>,
 }
 
 /// One role of an activity.
@@ -103,6 +118,9 @@ pub struct RawRole {
     /// `PowerOnOrder`, the place of the device when the activity switches devices on.
     #[serde(rename = "PowerOnOrder", default, deserialize_with = "lenient")]
     pub power_on_order: Option<i64>,
+    /// `__type`, the part the device plays, such as `ChannelChangingActivityRole`.
+    #[serde(rename = "__type", default, deserialize_with = "lenient")]
+    pub kind: Option<String>,
 }
 
 /// `MapList.json`.
@@ -185,6 +203,12 @@ pub enum RawButtonKind {
         /// `MenuItem`, the place in the menu.
         #[serde(rename = "MenuItem", default, deserialize_with = "lenient")]
         menu_item: Option<RawMenuItem>,
+        /// `FunctionGroupType`, the page the button belongs to.
+        #[serde(rename = "FunctionGroupType", default, deserialize_with = "lenient")]
+        function_group: Option<u32>,
+        /// `ButtonState`, whether the button is shown or removed.
+        #[serde(rename = "ButtonState", default, deserialize_with = "lenient")]
+        state: Option<u32>,
     },
     /// A gesture on the touch screen.
     GestureRemoteButton {
@@ -229,6 +253,83 @@ pub enum RawAction {
     Unknown,
 }
 
+/// `Context.json`.
+#[derive(Deserialize)]
+pub struct RawContext {
+    /// `Language`, such as `de-DE`.
+    #[serde(rename = "Language", default, deserialize_with = "lenient")]
+    pub language: Option<String>,
+}
+
+/// `ContentUser.json`.
+#[derive(Deserialize)]
+pub struct RawContentUser {
+    /// `preferences`: by a device's `ContentProfileKey` as text, by a lineup's id, the favorite
+    /// stations. Empty when the field is missing or of another shape.
+    #[serde(default, deserialize_with = "lenient_map")]
+    pub preferences: BTreeMap<String, BTreeMap<String, RawServicePreferences>>,
+}
+
+/// The favorites of one device in one lineup.
+#[derive(Deserialize)]
+pub struct RawServicePreferences {
+    /// `stations`, the favorite stations in the order the remote shows them.
+    #[serde(default, deserialize_with = "lenient_items")]
+    pub stations: Vec<RawStationReference>,
+}
+
+/// A station named by its id.
+#[derive(Deserialize)]
+pub struct RawStationReference {
+    /// `id`, the station's id in the lineup.
+    pub id: String,
+}
+
+/// A device's `CD_` file.
+#[derive(Deserialize)]
+pub struct RawDeviceContent {
+    /// `services`, the dial positions by lineup id. Empty when the field is missing or of another
+    /// shape.
+    #[serde(default, deserialize_with = "lenient_map")]
+    pub services: BTreeMap<String, RawDialPositions>,
+}
+
+/// The dial positions of one lineup on one device.
+#[derive(Deserialize)]
+pub struct RawDialPositions {
+    /// `dialPositions`, the channels the device dials.
+    #[serde(rename = "dialPositions", default, deserialize_with = "lenient_items")]
+    pub positions: Vec<RawDialPosition>,
+}
+
+/// The number a device dials for one station.
+#[derive(Deserialize)]
+pub struct RawDialPosition {
+    /// `station`, the station's id.
+    pub station: String,
+    /// `number`, the channel number as text.
+    #[serde(default, deserialize_with = "lenient")]
+    pub number: Option<String>,
+}
+
+/// A `CS_` file, a channel lineup.
+#[derive(Deserialize)]
+pub struct RawLineup {
+    /// `channels`, the channels of the lineup.
+    #[serde(default, deserialize_with = "lenient_items")]
+    pub channels: Vec<RawChannel>,
+}
+
+/// One channel of a lineup.
+#[derive(Deserialize)]
+pub struct RawChannel {
+    /// `station`, the station the channel carries.
+    pub station: RawStationReference,
+    /// `number`, the channel number as text.
+    #[serde(default, deserialize_with = "lenient")]
+    pub number: Option<String>,
+}
+
 /// The items of a JSON list that are of the shape `Item`, in their order. An item of another
 /// shape, such as one without its id, is skipped. The list itself must be a JSON list.
 pub struct KnownItems<Item>(pub Vec<Item>);
@@ -257,6 +358,24 @@ fn lenient<'de, D: Deserializer<'de>, Field: DeserializeOwned>(
 ) -> Result<Option<Field>, D::Error> {
     let value = Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+/// Reads a field that holds a JSON object as its entries whose values are of the shape `Entry`,
+/// skipping the others, and as an empty map when the field is `null` or no object.
+///
+/// # Errors
+///
+/// Returns the deserializer's error only when the input is no JSON at all.
+fn lenient_map<'de, D: Deserializer<'de>, Entry: DeserializeOwned>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Entry>, D::Error> {
+    let Value::Object(object) = Value::deserialize(deserializer)? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(object
+        .into_iter()
+        .filter_map(|(key, value)| serde_json::from_value(value).ok().map(|entry| (key, entry)))
+        .collect())
 }
 
 /// Reads a field that holds a list as its items of the shape `Item`, as [`KnownItems`] does, and

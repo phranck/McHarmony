@@ -1,7 +1,7 @@
 {"Activities":[
-{"Id-":1000002,"AccountId-":1234567,"Name":"Listen to Music","ActivityDisplayName":null,"Type":1,"ActivityGroup":1,"ActivityOrder":1,"IsDefault":false,"State":0,"StartScreen":"Commands","DateCreated":"\/Date(1400000000000+0000)\/","EnterActions":[],"LeaveActions":[],"Roles":[
+{"Id-":1000002,"AccountId-":1234567,"Name":"Listen to Music","ActivityDisplayName":null,"Type":4,"ActivityGroup":1,"ActivityOrder":1,"IsDefault":false,"IsTuningDefault":false,"State":0,"StartScreen":"Commands","DateCreated":"\/Date(1400000000000+0000)\/","EnterActions":[],"LeaveActions":[],"Roles":[
 {"__type":"VolumeActivityRole","Id-":2000011,"DeviceId-":3000002,"SelectedInput":null,"PowerOnOrder":1,"PowerOffOrder":1,"NextDevicePowerOnDelay":null}]},
-{"Id-":1000001,"AccountId-":1234567,"Name":"Watch TV","ActivityDisplayName":null,"Type":1,"ActivityGroup":1,"ActivityOrder":0,"IsDefault":false,"State":0,"StartScreen":"Favorites","DateCreated":"\/Date(1400000000000+0000)\/","EnterActions":[],"LeaveActions":[],"Roles":[
+{"Id-":1000001,"AccountId-":1234567,"Name":"Watch TV","ActivityDisplayName":null,"Type":1,"ActivityGroup":1,"ActivityOrder":0,"IsDefault":false,"IsTuningDefault":true,"State":0,"StartScreen":"Favorites","DateCreated":"\/Date(1400000000000+0000)\/","EnterActions":[],"LeaveActions":[],"Roles":[
 {"__type":"VolumeActivityRole","Id-":2000002,"DeviceId-":3000002,"SelectedInput":null,"PowerOnOrder":2,"PowerOffOrder":1,"NextDevicePowerOnDelay":null},
 {"__type":"DisplayActivityRole","Id-":2000001,"DeviceId-":3000001,"SelectedInput":{"Id-":4000001,"Name":"HDMI 1","ChannelNumber":null},"PowerOnOrder":1,"PowerOffOrder":2,"NextDevicePowerOnDelay":null},
 {"__type":"ChannelChangingActivityRole","Id-":2000003,"DeviceId-":3000001,"SelectedInput":null,"PowerOnOrder":1,"PowerOffOrder":2,"NextDevicePowerOnDelay":null}]}

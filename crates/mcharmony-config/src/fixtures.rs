@@ -9,8 +9,8 @@
 //! its configuration.
 
 use crate::files::{
-    ACTIVITY_LIST, CONTEXT, ConfigurationFiles, DEVICE_LIST, INDEX, MAP_LIST, PROTOCOL_LIST,
-    SETTINGS,
+    ACTIVITY_LIST, CONTENT_USER, CONTEXT, ConfigurationFiles, DEVICE_LIST, INDEX, MAP_LIST,
+    PROTOCOL_LIST, SETTINGS,
 };
 use crate::model::{ActivityId, DeviceId};
 
@@ -63,7 +63,8 @@ macro_rules! fixture {
 }
 
 /// Every file of the invented configuration, by name.
-const FILES: [(&str, &str); 9] = [
+const FILES: [(&str, &str); 10] = [
+    (CONTENT_USER, fixture!("ContentUser.json")),
     (INDEX, fixture!("index.json")),
     (DEVICE_LIST, fixture!("DeviceList.json")),
     (ACTIVITY_LIST, fixture!("ActivityList.json")),

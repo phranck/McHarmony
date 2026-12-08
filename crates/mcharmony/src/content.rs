@@ -396,7 +396,9 @@ fn button_sections<'a>(
                 label: name.clone(),
                 lines,
             }),
-            Button::Screen { label, position } => screen.push((
+            Button::Screen {
+                label, position, ..
+            } => screen.push((
                 (position.is_none(), *position),
                 DetailRow {
                     label: label.as_deref().unwrap_or(texts.image_button).to_owned(),

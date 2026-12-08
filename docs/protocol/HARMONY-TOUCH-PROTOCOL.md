@@ -844,7 +844,7 @@ The favorite channels of one device. The file name carries the `ContentProfileKe
 
 #### `ContentUser.json`
 
-The household's content profile. `preferences` maps a device id to a lineup id to the list of favorite `stations`. `location` holds the locale, the country and a postal code, which is personal data.
+The household's content profile. `preferences` maps a device's `ContentProfileKey`, which on the measured Touch equals the device's id, to a lineup id to the list of favorite `stations`. The firmware takes the favorites of a device from the first lineup listed under its key. `location` holds the locale, the country and a postal code, which is personal data.
 
 ```json
 {
