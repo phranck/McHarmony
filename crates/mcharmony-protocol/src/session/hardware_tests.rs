@@ -2,7 +2,8 @@
 //! `cargo test -p mcharmony-protocol -- --ignored --nocapture --test-threads=1` while a Touch is
 //! plugged in.
 //!
-//! They send only the handshake, file reads and the read-only file request of the hlapi channel.
+//! They send only the handshake, file reads, and the read-only file request and
+//! `getprovisioninfo` of the hlapi channel.
 //! Each prints every report that crossed the wire. Of a data packet only its two header bytes are
 //! printed, so the serial number in `/sys/sysinfo` and the configuration never appear in the
 //! output.
@@ -12,9 +13,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
 use crate::configuration::{INDEX_FILE, request_file};
+use crate::fixtures::TOUCH_PROVISION_INFO_REQUEST;
 use crate::frame::SERVICE;
 use crate::hid::HidTransport;
-use crate::hlapi::{ERROR_CODE_KEY, RESULT_KEY, form_of, parse_answer};
+use crate::hlapi::{ERROR_CODE_KEY, HLAPI_PATH, HLAPI_TIMEOUT, RESULT_KEY, form_of, parse_answer};
 use crate::store::store_new_file;
 use hidapi::HidApi;
 
@@ -42,6 +44,16 @@ const TRACED_PACKET_BYTES: usize = 2;
 /// The packet count the burst test announces, data packets and the extra one together. It is less
 /// than `/sys/sysinfo` needs, so the test shows whether the Touch follows the announcement.
 const SHORT_ANNOUNCEMENT: u8 = 2;
+
+/// The argument the block test appends to its read-only request, followed by padding, so that
+/// the request needs more data packets than one posted burst holds.
+const PADDING_ARGUMENT: &str = "&padding=";
+
+/// The byte the block test pads its request with.
+const PADDING_BYTE: u8 = b'x';
+
+/// The data packets of the block test's request: one full posted burst and a short second one.
+const BLOCK_TEST_PACKETS: usize = POSTED_BURST_MAX_PACKETS + 10;
 
 /// A transport that prints every report it sends and receives, without data payloads.
 struct TracingTransport {
@@ -137,6 +149,93 @@ fn requests_the_index_on_a_real_touch() {
         );
     }
     println!("{RESULT_KEY}: {}", form_of(value.get(RESULT_KEY)));
+}
+
+/// Writes the read-only request `getprovisioninfo`, padded with [`PADDING_ARGUMENT`] to
+/// [`BLOCK_TEST_PACKETS`] data packets, in two posted bursts as Logitech's `postresponse`
+/// template does, and records after which burst the Touch answers.
+///
+/// After the first burst it takes every report that arrives within [`DRAIN_QUIET`], after the
+/// last it waits up to [`HLAPI_TIMEOUT`] for the first and then takes the rest until the input
+/// falls quiet. The trace shows each report's header. The answer to the request is printed
+/// only as its status keys and the names of its result's keys, because its values hold the
+/// account's email address, user name and id.
+#[test]
+#[ignore = "needs a Harmony Touch on USB"]
+fn records_which_posted_burst_the_touch_answers() {
+    let mut request = TOUCH_PROVISION_INFO_REQUEST.to_owned() + PADDING_ARGUMENT;
+    let length = BLOCK_TEST_PACKETS * DATA_PACKET_PAYLOAD;
+    request.extend(std::iter::repeat_n(
+        char::from(PADDING_BYTE),
+        length - request.len(),
+    ));
+    let content = request.as_bytes();
+
+    let mut session = connect();
+    let size = u32::try_from(content.len()).expect("size");
+    let opened = session
+        .request_encoded(HLAPI_TIMEOUT, Command::Open, |sequence| {
+            encode_command_declaring(
+                Command::Open,
+                sequence,
+                OPEN_FOR_WRITE_DECLARED_PARAMETERS,
+                &[
+                    Parameter::Text(HLAPI_PATH),
+                    Parameter::Text(WRITE_MODE),
+                    Parameter::Word(size),
+                ],
+            )
+        })
+        .expect("open");
+    let handle = handle_of(&opened.numbers().expect("open answer")).expect("handle");
+
+    let bursts: Vec<&[u8]> = content
+        .chunks(POSTED_BURST_MAX_PACKETS * DATA_PACKET_PAYLOAD)
+        .collect();
+    let last = bursts.len() - 1;
+    let mut answers = Vec::new();
+    for (index, burst) in bursts.into_iter().enumerate() {
+        session
+            .write_burst(handle, burst, BurstEnd::DonePacket)
+            .expect("burst");
+        let mut wait = if index == last {
+            HLAPI_TIMEOUT
+        } else {
+            DRAIN_QUIET
+        };
+        let mut count = 0;
+        while session.transport.receive(wait).expect("receive").is_some() {
+            count += 1;
+            wait = DRAIN_QUIET;
+        }
+        println!(
+            "after burst {} of {} data packets: {count} reports",
+            index + 1,
+            burst.len().div_ceil(DATA_PACKET_PAYLOAD)
+        );
+        answers.push(count);
+    }
+    session
+        .request_within(HLAPI_TIMEOUT, Command::Close, &[Parameter::Byte(handle)])
+        .expect("close");
+
+    let answer = session
+        .read_file_within(HLAPI_PATH, HLAPI_TIMEOUT)
+        .expect("answer");
+    let value = parse_answer(&String::from_utf8_lossy(&answer)).expect("an hlapi answer");
+    for key in PRINTED_ANSWER_KEYS {
+        println!(
+            "{key}: {}",
+            value.get(key).unwrap_or(&serde_json::Value::Null)
+        );
+    }
+    let result_keys: Vec<&String> = value
+        .get(RESULT_KEY)
+        .and_then(serde_json::Value::as_object)
+        .map(|result| result.keys().collect())
+        .unwrap_or_default();
+    println!("{RESULT_KEY} keys: {result_keys:?}");
+    println!("reports after each burst: {answers:?}");
 }
 
 /// Announces fewer packets than `/sys/sysinfo` needs and checks that the Touch still names and
