@@ -9,6 +9,8 @@ repository.workspace = true
 [features]
 # Exposes the `fixtures` module, what the measured Touch reported, to the tests of other crates.
 fixtures = []
+# Builds the hardware tests that write to a real Touch. Each run needs the owner's OK.
+touch-write-tests = []
 
 [dependencies]
 hidapi.workspace = true

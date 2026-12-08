@@ -49,10 +49,16 @@ A Harmony Touch is somebody's daily remote, so the code and every test run on ha
 
 Tests never need a remote. The protocol crate tests against a fake remote in `crates/mcharmony-protocol/src/fake.rs`, and the app tests its update function without a screen. What the measured Touch reported lives once in `crates/mcharmony-protocol/src/fixtures.rs`, which the app's tests reach through the `fixtures` feature.
 
-The tests in `crates/mcharmony-protocol/src/session/hardware_tests.rs` talk to a real Touch and are ignored by default. They send only the handshake, file reads, and the read-only file request and `getprovisioninfo` of the hlapi channel, and run while a Touch is plugged in:
+The tests in `crates/mcharmony-protocol/src/session/hardware_tests.rs` talk to a real Touch and are ignored by default. They send only the handshake, file reads, and the read-only file request of the hlapi channel, and run while a Touch is plugged in:
 
 ```bash
 cargo test -p mcharmony-protocol --locked -- --ignored --nocapture --test-threads=1
+```
+
+The tests behind the cargo feature `touch-write-tests` write to the Touch, so they are built only with that feature and need the owner's OK for each run. The one there writes a padded `getprovisioninfo` request in two posted bursts:
+
+```bash
+cargo test -p mcharmony-protocol --locked --features touch-write-tests -- --ignored --nocapture --test-threads=1 posted_write
 ```
 
 ## Conventions
