@@ -8,6 +8,7 @@ use mcharmony_config::{
     Action, Activity, ActivityId, Assignment, Button, Configuration, Device, DeviceId, Press,
 };
 
+use crate::folding::{CollapsedSections, SectionKind};
 use crate::icons::Icon;
 use crate::keys::{self, TouchKey};
 use crate::picture::Picture;
@@ -73,6 +74,9 @@ pub struct Section<'a, Row> {
     pub title: &'a str,
     /// The section's rows, or the note that stands in for them.
     pub body: SectionBody<'a, Row>,
+    /// How a click on the section's title collapses or opens it, or `None` for a section that
+    /// cannot be collapsed, which every section of the sidebar is.
+    pub disclosure: Option<Disclosure>,
 }
 
 /// What a section shows below its title.
@@ -82,7 +86,27 @@ pub enum SectionBody<'a, Row> {
     Rows(Vec<Row>),
     /// A note that stands in for the rows of a section that has none.
     Note(&'a str),
+    /// Nothing, because the section is collapsed to its title.
+    Collapsed,
 }
+
+/// The caret at the end of a collapsible section's title, and the kind of section a click on the
+/// title collapses or opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Disclosure {
+    /// The kind of section, which [`Message::ToggleSection`](crate::app::Message::ToggleSection)
+    /// names.
+    pub kind: SectionKind,
+    /// The caret: [`OPEN_CARET`] while the section is open, [`COLLAPSED_CARET`] while it is
+    /// collapsed.
+    pub caret: Icon,
+}
+
+/// The caret of an open section, pointing down at the body below the title.
+const OPEN_CARET: Icon = Icon::CaretDown;
+
+/// The caret of a collapsed section, pointing right like a closed disclosure.
+const COLLAPSED_CARET: Icon = Icon::CaretRight;
 
 impl<'a, Row> Section<'a, Row> {
     /// A section that shows `rows`, or `empty_note` when there are none.
@@ -92,7 +116,12 @@ impl<'a, Row> Section<'a, Row> {
         } else {
             SectionBody::Rows(rows)
         };
-        Self { icon, title, body }
+        Self {
+            icon,
+            title,
+            body,
+            disclosure: None,
+        }
     }
 
     /// A section that shows `rows`, or `None` when there are none, for a section that is left
@@ -102,7 +131,31 @@ impl<'a, Row> Section<'a, Row> {
             icon,
             title,
             body: SectionBody::Rows(rows),
+            disclosure: None,
         })
+    }
+
+    /// The section as an open section of `kind`, which a click on its title collapses.
+    fn of_kind(self, kind: SectionKind) -> Self {
+        Self {
+            disclosure: Some(Disclosure {
+                kind,
+                caret: OPEN_CARET,
+            }),
+            ..self
+        }
+    }
+
+    /// Collapses the section to its title when it is of a kind `collapsed` holds: its body
+    /// becomes [`SectionBody::Collapsed`] and its caret [`COLLAPSED_CARET`]. A section that cannot
+    /// be collapsed stays as it is.
+    fn fold_by(&mut self, collapsed: &CollapsedSections) {
+        if let Some(disclosure) = &mut self.disclosure
+            && collapsed.is_collapsed(disclosure.kind)
+        {
+            disclosure.caret = COLLAPSED_CARET;
+            self.body = SectionBody::Collapsed;
+        }
     }
 }
 
@@ -209,20 +262,26 @@ pub fn first_selection(configuration: &Configuration) -> Option<Selection> {
         })
 }
 
-/// Builds the detail of `selection`, or `None` when `configuration` does not hold it.
+/// Builds the detail of `selection`, or `None` when `configuration` does not hold it, with each
+/// section collapsed when `collapsed` holds its kind.
 pub fn detail<'a>(
     texts: &'a Texts,
     configuration: &'a Configuration,
     selection: Selection,
+    collapsed: &CollapsedSections,
 ) -> Option<Detail<'a>> {
-    match selection {
+    let mut detail = match selection {
         Selection::Device(id) => configuration
             .device(id)
             .map(|device| device_detail(texts, configuration, device)),
         Selection::Activity(id) => configuration
             .activity(id)
             .map(|activity| activity_detail(texts, configuration, activity)),
+    }?;
+    for section in &mut detail.sections {
+        section.fold_by(collapsed);
     }
+    Some(detail)
 }
 
 /// Returns what the buttons of `selection` do, or an empty slice when `configuration` does not
@@ -273,14 +332,18 @@ fn device_detail<'a>(
         .map(|command| DetailRow::name(&command.name))
         .collect();
     let mut sections: Vec<_> = Section::unless_empty(Icon::Info, texts.device_title, facts)
+        .map(|section| section.of_kind(SectionKind::Device))
         .into_iter()
         .collect();
-    sections.push(Section::listing(
-        Icon::ListBullets,
-        texts.commands_title,
-        commands,
-        texts.no_commands,
-    ));
+    sections.push(
+        Section::listing(
+            Icon::ListBullets,
+            texts.commands_title,
+            commands,
+            texts.no_commands,
+        )
+        .of_kind(SectionKind::Commands),
+    );
     sections.extend(button_sections(texts, configuration, &device.buttons));
     Detail {
         title: named_device(texts, device),
@@ -294,16 +357,19 @@ fn activity_detail<'a>(
     configuration: &'a Configuration,
     activity: &'a Activity,
 ) -> Detail<'a> {
-    let mut sections = vec![Section::listing(
-        Icon::Devices,
-        texts.devices_title,
-        activity
-            .devices
-            .iter()
-            .map(|id| DetailRow::name(device_name(texts, configuration, *id)))
-            .collect(),
-        texts.no_activity_devices,
-    )];
+    let mut sections = vec![
+        Section::listing(
+            Icon::Devices,
+            texts.devices_title,
+            activity
+                .devices
+                .iter()
+                .map(|id| DetailRow::name(device_name(texts, configuration, *id)))
+                .collect(),
+            texts.no_activity_devices,
+        )
+        .of_kind(SectionKind::Devices),
+    ];
     sections.extend(button_sections(texts, configuration, &activity.buttons));
     Detail {
         title: named_activity(texts, activity),
@@ -345,16 +411,24 @@ fn button_sections<'a>(
     }
     screen.sort_by_key(|(position, _)| *position);
     [
-        (Icon::Keyboard, texts.keys_title, keys),
+        (SectionKind::Keys, Icon::Keyboard, texts.keys_title, keys),
         (
+            SectionKind::Screen,
             Icon::HandTap,
             texts.screen_title,
             screen.into_iter().map(|(_, row)| row).collect(),
         ),
-        (Icon::HandSwipeRight, texts.gestures_title, gestures),
+        (
+            SectionKind::Gestures,
+            Icon::HandSwipeRight,
+            texts.gestures_title,
+            gestures,
+        ),
     ]
     .into_iter()
-    .filter_map(|(icon, title, rows)| Section::unless_empty(icon, title, rows))
+    .filter_map(|(kind, icon, title, rows)| {
+        Section::unless_empty(icon, title, rows).map(|section| section.of_kind(kind))
+    })
     .collect()
 }
 

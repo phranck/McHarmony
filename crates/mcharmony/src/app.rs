@@ -10,6 +10,7 @@ use mcharmony_config::{Configuration, ConfigurationFiles};
 
 use crate::backup_file::{self, FileOutcome, OpenedBackup};
 use crate::content::{self, Content, Selection, Sidebar, Status};
+use crate::folding::{CollapsedSections, SectionKind};
 use crate::layout;
 use crate::picture::{Picture, Pictures};
 use crate::remote_read::{self, CancelHandle, ReadOutcome};
@@ -31,6 +32,8 @@ pub enum Message {
     ScaleFactor(f32),
     /// A row of the sidebar was clicked.
     Select(Selection),
+    /// The title of a detail section of this kind was clicked.
+    ToggleSection(SectionKind),
     /// The button that opens a backup was pressed.
     OpenBackup,
     /// The open panel closed, with the backup it read or why it read none.
@@ -105,6 +108,9 @@ pub struct App {
     loaded: Option<Loaded>,
     /// The selected device or activity, or `None` while there is nothing to select.
     selection: Option<Selection>,
+    /// The kinds of detail section that are collapsed. Starts with none and follows
+    /// [`Message::ToggleSection`].
+    collapsed: CollapsedSections,
     /// Why the last opening or saving of a backup or the last read of the remote failed, or `None`
     /// after a success and at start.
     problem: Option<&'static str>,
@@ -127,6 +133,7 @@ impl App {
             remote: RemoteState::default(),
             loaded: None,
             selection: None,
+            collapsed: CollapsedSections::default(),
             problem: None,
             read: ReadState::Idle,
             pictures: Pictures::new(),
@@ -150,6 +157,7 @@ impl App {
             Message::Remote(state) => return self.follow_remote(state),
             Message::ScaleFactor(scale_factor) => self.scale_factor = scale_factor,
             Message::Select(selection) => self.selection = Some(selection),
+            Message::ToggleSection(kind) => self.collapsed.toggle(kind),
             Message::OpenBackup => {
                 return Task::perform(backup_file::open(self.texts), Message::BackupOpened);
             }
@@ -336,8 +344,9 @@ impl App {
             None => (Sidebar::Note(texts.no_configuration), None, Vec::new()),
             Some(loaded) => (
                 content::sidebar(texts, &loaded.configuration, self.selection),
-                self.selection
-                    .and_then(|selection| content::detail(texts, &loaded.configuration, selection)),
+                self.selection.and_then(|selection| {
+                    content::detail(texts, &loaded.configuration, selection, &self.collapsed)
+                }),
                 self.selection
                     .map(|selection| content::marked_keys(&loaded.configuration, selection))
                     .unwrap_or_default(),
@@ -417,7 +426,7 @@ fn rescaled(event: &Event) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content::{Detail, DetailRow, Section, SectionBody, SidebarRow};
+    use crate::content::{Detail, DetailRow, Disclosure, Section, SectionBody, SidebarRow};
     use crate::icons::Icon;
     use crate::texts::{ENGLISH, GERMAN};
     use iced::theme::{Base, Mode};
@@ -462,6 +471,23 @@ mod tests {
         match &section.body {
             SectionBody::Rows(rows) => rows,
             SectionBody::Note(note) => panic!("the section shows the note {note:?}"),
+            SectionBody::Collapsed => panic!("the section is collapsed"),
+        }
+    }
+
+    /// The disclosure of an open detail section of `kind`, whose caret points down.
+    fn open(kind: SectionKind) -> Disclosure {
+        Disclosure {
+            kind,
+            caret: Icon::CaretDown,
+        }
+    }
+
+    /// The disclosure of a collapsed detail section of `kind`, whose caret points right.
+    fn collapsed(kind: SectionKind) -> Disclosure {
+        Disclosure {
+            kind,
+            caret: Icon::CaretRight,
         }
     }
 
@@ -563,6 +589,7 @@ mod tests {
                             is_selected: false,
                         },
                     ]),
+                    disclosure: None,
                 },
                 Section {
                     icon: Icon::Play,
@@ -579,6 +606,7 @@ mod tests {
                             is_selected: false,
                         },
                     ]),
+                    disclosure: None,
                 },
             ])
         );
@@ -608,6 +636,7 @@ mod tests {
                             row(ENGLISH.model_label, &["TV-100"]),
                             row(ENGLISH.kind_label, &["Television"]),
                         ]),
+                        disclosure: Some(open(SectionKind::Device)),
                     },
                     Section {
                         icon: Icon::ListBullets,
@@ -617,6 +646,7 @@ mod tests {
                                 .map(name_row)
                                 .into()
                         ),
+                        disclosure: Some(open(SectionKind::Commands)),
                     },
                     Section {
                         icon: Icon::Keyboard,
@@ -625,6 +655,7 @@ mod tests {
                             "ChannelUp",
                             &["Example TV · ChannelUp"]
                         )]),
+                        disclosure: Some(open(SectionKind::Keys)),
                     },
                 ],
             })
@@ -674,11 +705,13 @@ mod tests {
                         icon: Icon::Info,
                         title: ENGLISH.device_title,
                         body: SectionBody::Rows(vec![row(ENGLISH.model_label, &["TV-100"])]),
+                        disclosure: Some(open(SectionKind::Device)),
                     },
                     Section {
                         icon: Icon::ListBullets,
                         title: ENGLISH.commands_title,
                         body: SectionBody::Note(ENGLISH.no_commands),
+                        disclosure: Some(open(SectionKind::Commands)),
                     },
                     Section {
                         icon: Icon::HandTap,
@@ -687,6 +720,7 @@ mod tests {
                             ENGLISH.image_button,
                             &["Unnamed device · Guide"]
                         )]),
+                        disclosure: Some(open(SectionKind::Screen)),
                     },
                 ],
             })
@@ -749,6 +783,62 @@ mod tests {
                     "Doppelter Druck: Example TV · Guide"
                 ]
             )]
+        );
+    }
+
+    /// Returns the disclosure of each section of `app`'s detail, top to bottom.
+    fn disclosures(app: &App) -> Vec<Option<Disclosure>> {
+        let detail = app.content().detail.expect("a detail");
+        detail
+            .sections
+            .iter()
+            .map(|section| section.disclosure)
+            .collect()
+    }
+
+    /// A collapsed detail section shows no body and a caret pointing right, while an open one
+    /// keeps its rows and its caret pointing down.
+    #[test]
+    fn shows_a_collapsed_section_as_its_title_only() {
+        let mut app = with_backup(Language::English);
+        send(&mut app, Message::Select(Selection::Device(TV)));
+        send(&mut app, Message::ToggleSection(SectionKind::Commands));
+        let detail = app.content().detail.expect("a detail");
+        let commands = &detail.sections[1];
+        assert_eq!(commands.body, SectionBody::Collapsed);
+        assert_eq!(commands.disclosure, Some(collapsed(SectionKind::Commands)));
+        let keys = &detail.sections[2];
+        assert_eq!(rows(keys), [row("ChannelUp", &["Example TV · ChannelUp"])]);
+        assert_eq!(keys.disclosure, Some(open(SectionKind::Keys)));
+    }
+
+    /// A kind of section collapsed on one device stays collapsed on an activity and on the next
+    /// device, every other kind stays open, and a second click on its title opens it again.
+    #[test]
+    fn keeps_a_collapsed_kind_of_section_while_the_selection_changes() {
+        let mut app = with_backup(Language::English);
+        send(&mut app, Message::Select(Selection::Device(TV)));
+        send(&mut app, Message::ToggleSection(SectionKind::Commands));
+        send(&mut app, Message::ToggleSection(SectionKind::Keys));
+        send(&mut app, Message::Select(Selection::Activity(WATCH_TV)));
+        assert_eq!(
+            disclosures(&app),
+            [
+                Some(open(SectionKind::Devices)),
+                Some(collapsed(SectionKind::Keys)),
+                Some(open(SectionKind::Screen)),
+                Some(open(SectionKind::Gestures)),
+            ]
+        );
+        send(&mut app, Message::ToggleSection(SectionKind::Keys));
+        send(&mut app, Message::Select(Selection::Device(TV)));
+        assert_eq!(
+            disclosures(&app),
+            [
+                Some(open(SectionKind::Device)),
+                Some(collapsed(SectionKind::Commands)),
+                Some(open(SectionKind::Keys)),
+            ]
         );
     }
 
