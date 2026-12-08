@@ -22,7 +22,7 @@ use crate::icons::Icon;
 use crate::keys::TouchKey;
 use crate::picture::{FocusRings, Picture, Pictures};
 use crate::screen::Screen;
-use crate::screen_drawing::{Background, ScreenDrawing};
+use crate::screen_drawing::ScreenDrawing;
 use crate::texts::Texts;
 use crate::theme::{self, CONTROL_LABEL_COLOR, SECTION_TITLE_COLOR};
 
@@ -238,7 +238,6 @@ fn stage(
         let display: Element<'_, Message> = match &screen {
             Some(screen) => canvas(ScreenDrawing {
                 screen: screen.clone(),
-                background: Background::NightSky,
             })
             .width(placement.display.width)
             .height(placement.display.height)
