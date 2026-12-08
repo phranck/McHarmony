@@ -2,10 +2,10 @@
 //! the color of the Touch's green key from `model/touch/layout.py`.
 //!
 //! The render pipeline writes `buttons.json` with the canvas size, the scales and the display
-//! area of the renders, and the focus ring of every key with its width. This script turns them into
-//! Rust constants and embeds every scale of the base render, so the app and the renders cannot
-//! disagree about either. The model's layout holds
-//! the base color of every material, and the window takes its accent color from the green key's.
+//! area of the renders, and every key's configuration name and focus ring. This script turns them
+//! into Rust constants and embeds every scale of the base render, so the app and the renders
+//! cannot disagree about either. The model's layout holds the base color of every material, and
+//! the window takes its accent color from the green key's.
 
 use std::env;
 use std::fmt::Write as _;
@@ -163,12 +163,13 @@ fn constants(buttons: &Value, renders: &Path) -> String {
             decimal(&buttons["ringWidth"])
         ),
     );
-    let key_rings: Vec<String> = buttons["buttons"]
+    let keys: Vec<String> = buttons["buttons"]
         .as_array()
         .expect("buttons.json lists the buttons")
         .iter()
         .map(|key| {
             let id = key["id"].as_str().expect("a button has an id");
+            let name = key["name"].as_str().expect("a button has a name");
             let paths: Vec<String> = key["ring"]
                 .as_array()
                 .expect("a button has a ring")
@@ -176,18 +177,19 @@ fn constants(buttons: &Value, renders: &Path) -> String {
                 .map(ring_path)
                 .collect();
             format!(
-                "KeyRing {{ key: TouchKey({id:?}), paths: &[{}] }}",
+                "PictureKey {{ key: TouchKey({id:?}), name: {name:?}, ring: &[{}] }}",
                 paths.join(", ")
             )
         })
         .collect();
     constant(
-        "Every key of the Touch with the centerline of its focus ring at scale 1, in pixels from the \
-         render's top left corner, in the order of `buttons` in `buttons.json`.",
+        "Every key of the Touch with the name the remote's configuration gives it and the centerline \
+         of its focus ring at scale 1, in pixels from the render's top left corner, in the order of \
+         `buttons` in `buttons.json`.",
         format!(
-            "const TOUCH_KEY_RINGS: [KeyRing; {}] = [{}];",
-            key_rings.len(),
-            key_rings.join(", ")
+            "const TOUCH_KEYS: [PictureKey; {}] = [{}];",
+            keys.len(),
+            keys.join(", ")
         ),
     );
     constant(

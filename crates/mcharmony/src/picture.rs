@@ -16,9 +16,6 @@ use crate::keys::TouchKey;
 
 include!(concat!(env!("OUT_DIR"), "/touch_render.rs"));
 
-/// Number of keys in the Touch's picture, the entries of `buttons` in `buttons.json`.
-pub const TOUCH_KEY_COUNT: usize = TOUCH_KEY_RINGS.len();
-
 /// One cubic Bézier segment of a focus ring's centerline. It starts where the segment before it
 /// ends, or at the start of its path.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,13 +63,15 @@ impl RingPath {
     }
 }
 
-/// One key of the Touch's picture and its focus ring, an entry of [`TOUCH_KEY_RINGS`].
+/// One key of the Touch's picture, an entry of [`TOUCH_KEYS`].
 #[derive(Debug)]
-struct KeyRing {
+struct PictureKey {
     /// The key, by its `id` in `buttons.json`.
     key: TouchKey,
+    /// The `ButtonKey` the remote's configuration names the key by, `name` in `buttons.json`.
+    name: &'static str,
     /// The paths of the centerline of the key's focus ring, `ring` in `buttons.json`.
-    paths: &'static [RingPath],
+    ring: &'static [RingPath],
 }
 
 /// One path of the focus rings as the window strokes it, in logical pixels from the picture's
@@ -141,6 +140,18 @@ impl Picture {
         }
     }
 
+    /// Returns the key of the picture that the remote's configuration names `name`, or `None`
+    /// when the picture has no such key.
+    #[must_use]
+    pub fn key_named(self, name: &str) -> Option<TouchKey> {
+        match self {
+            Self::HarmonyTouch => TOUCH_KEYS
+                .iter()
+                .find(|entry| entry.name == name)
+                .map(|entry| entry.key),
+        }
+    }
+
     /// Returns the focus rings of `keys` when the picture is fitted into `slot`, in the order of
     /// `keys`. A key the picture does not have gets none. The rings grow with the picture, their
     /// stroke included.
@@ -153,8 +164,8 @@ impl Picture {
                     width: TOUCH_RING_WIDTH * zoom,
                     strokes: keys
                         .iter()
-                        .filter_map(|&key| TOUCH_KEY_RINGS.iter().find(|ring| ring.key == key))
-                        .flat_map(|ring| ring.paths)
+                        .filter_map(|&key| TOUCH_KEYS.iter().find(|entry| entry.key == key))
+                        .flat_map(|entry| entry.ring)
                         .map(|path| path.scaled(zoom))
                         .collect(),
                 }
@@ -332,16 +343,16 @@ mod tests {
     /// The key `volumeUp`, the upper half of a rocker, whose ring is open toward the lower half.
     const VOLUME_UP: TouchKey = TouchKey("volumeUp");
 
-    /// The start of the ring of [`OK`] at scale 1, `start` of its `ring` in `buttons.json`.
-    const OK_RING_START: Point = Point {
-        x: 104.05,
-        y: 384.75,
-    };
-
     /// A key's ring starts where `buttons.json` puts it at the render's own size, and it grows
     /// with the picture, its stroke included.
     #[test]
     fn scales_a_focus_ring_with_the_picture() {
+        let stored = TOUCH_KEYS
+            .iter()
+            .find(|entry| entry.key == OK)
+            .expect("the Touch has an ok key")
+            .ring[0]
+            .start;
         for zoom in ZOOMS {
             let slot = Size::new(WIDE_SLOT, render_height(1) * zoom);
             let rings = Picture::HarmonyTouch.focus_rings(&[OK], slot);
@@ -349,8 +360,8 @@ mod tests {
             let [stroke] = rings.strokes.as_slice() else {
                 panic!("OK has one ring path");
             };
-            assert!(close(stroke.start.x, OK_RING_START.x * zoom));
-            assert!(close(stroke.start.y, OK_RING_START.y * zoom));
+            assert!(close(stroke.start.x, stored.x * zoom));
+            assert!(close(stroke.start.y, stored.y * zoom));
         }
     }
 
@@ -384,16 +395,24 @@ mod tests {
     /// Every key has a ring, every path of it has segments, and a closed path ends at its start.
     #[test]
     fn gives_every_key_a_ring() {
-        for ring in &TOUCH_KEY_RINGS {
-            assert!(!ring.paths.is_empty(), "{:?}", ring.key);
-            for path in ring.paths {
+        for entry in &TOUCH_KEYS {
+            assert!(!entry.ring.is_empty(), "{:?}", entry.key);
+            for path in entry.ring {
                 let last = path.curves.last().expect("a path has segments");
                 if path.closed {
-                    assert!(close(last.end.x, path.start.x), "{:?}", ring.key);
-                    assert!(close(last.end.y, path.start.y), "{:?}", ring.key);
+                    assert!(close(last.end.x, path.start.x), "{:?}", entry.key);
+                    assert!(close(last.end.y, path.start.y), "{:?}", entry.key);
                 }
             }
         }
+    }
+
+    /// The configuration's name of a key finds that key, and a name the picture does not have
+    /// finds none.
+    #[test]
+    fn finds_a_key_by_its_configuration_name() {
+        assert_eq!(Picture::HarmonyTouch.key_named("Select"), Some(OK));
+        assert_eq!(Picture::HarmonyTouch.key_named("NumberEnter"), None);
     }
 
     /// Every embedded render is a PNG whose size is its scale times the scale 1 size.
