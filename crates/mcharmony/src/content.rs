@@ -12,6 +12,7 @@ use crate::folding::{CollapsedSections, SectionKind};
 use crate::icons::Icon;
 use crate::keys::{self, TouchKey};
 use crate::picture::Picture;
+use crate::screen::Screen;
 use crate::texts::Texts;
 
 /// What the sidebar or the detail can point at.
@@ -38,6 +39,9 @@ pub struct Content<'a> {
     /// The keys of the picture that get a focus ring: those the selected device or activity gives
     /// something to do, in the order of its map. Empty while nothing is selected.
     pub marked_keys: Vec<TouchKey>,
+    /// What the remote's screen in the picture shows for the selection, or `None` while there is
+    /// no configuration or no selection, which leaves the screen off.
+    pub screen: Option<Screen>,
     /// The state of the remote on the right of the header.
     pub status: Status<'a>,
     /// The sidebar's sections, or the note that stands in for them.

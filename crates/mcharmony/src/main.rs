@@ -3,6 +3,7 @@
 
 mod app;
 mod backup_file;
+mod clock;
 mod content;
 mod folding;
 mod fonts;
@@ -11,6 +12,8 @@ mod keys;
 mod layout;
 mod picture;
 mod remote_read;
+mod screen;
+mod screen_drawing;
 mod texts;
 mod theme;
 mod watcher;

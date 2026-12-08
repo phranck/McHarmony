@@ -9,11 +9,13 @@ use iced::{Element, Event, Subscription, Task, Theme, event, window};
 use mcharmony_config::{Configuration, ConfigurationFiles};
 
 use crate::backup_file::{self, FileOutcome, OpenedBackup};
+use crate::clock::{self, ClockTime};
 use crate::content::{self, Content, Selection, Sidebar, Status};
 use crate::folding::{CollapsedSections, SectionKind};
 use crate::layout;
 use crate::picture::{Picture, Pictures};
 use crate::remote_read::{self, CancelHandle, ReadOutcome};
+use crate::screen;
 use crate::texts::{Language, Texts};
 use crate::theme;
 use crate::watcher::{self, RemoteState};
@@ -46,6 +48,8 @@ pub enum Message {
     RemoteRead(ReadOutcome),
     /// The window was asked to close.
     CloseRequested,
+    /// The clock reached a new minute, or reports the time at start.
+    Clock(ClockTime),
 }
 
 /// Where a shown configuration came from.
@@ -121,6 +125,9 @@ pub struct App {
     /// Device pixels per logical pixel of the window's screen. Starts as
     /// [`INITIAL_SCALE_FACTOR`] and follows [`Message::ScaleFactor`].
     scale_factor: f32,
+    /// The time the clock on the remote's screen shows. `None` until the first
+    /// [`Message::Clock`], which the clock sends at start.
+    clock: Option<ClockTime>,
 }
 
 impl App {
@@ -138,6 +145,7 @@ impl App {
             read: ReadState::Idle,
             pictures: Pictures::new(),
             scale_factor: INITIAL_SCALE_FACTOR,
+            clock: None,
         }
     }
 
@@ -177,6 +185,7 @@ impl App {
             },
             Message::RemoteRead(outcome) => return self.finish_read(outcome),
             Message::CloseRequested => return self.close(),
+            Message::Clock(time) => self.clock = Some(time),
         }
         Task::none()
     }
@@ -340,6 +349,10 @@ impl App {
             (_, Some(_)) => Some(Picture::HarmonyTouch),
             (_, None) => None,
         };
+        let screen = self.loaded.as_ref().and_then(|loaded| {
+            self.selection
+                .map(|selection| screen::screen(&loaded.configuration, selection, self.clock))
+        });
         let (sidebar, detail, marked_keys) = match &self.loaded {
             None => (Sidebar::Note(texts.no_configuration), None, Vec::new()),
             Some(loaded) => (
@@ -364,6 +377,7 @@ impl App {
             problem: self.problem,
             picture,
             marked_keys,
+            screen,
             status,
             sidebar,
             detail,
@@ -397,15 +411,16 @@ impl App {
         )
     }
 
-    /// Listens to the watcher, to changes of the window's scale factor and to requests to close
-    /// the window for as long as it is open, whatever the state. It takes the state only because
-    /// iced hands it to every subscription function.
+    /// Listens to the watcher, to the clock, to changes of the window's scale factor and to
+    /// requests to close the window for as long as it is open, whatever the state. It takes the
+    /// state only because iced hands it to every subscription function.
     ///
     /// The window closes only through [`Message::CloseRequested`], because `main` turns off
     /// iced's own closing, so that a read can clear the developer flag first.
     pub fn subscription(_state: &Self) -> Subscription<Message> {
         Subscription::batch([
             Subscription::run(watcher::states).map(Message::Remote),
+            Subscription::run(clock::ticks).map(Message::Clock),
             event::listen_with(|event, _status, _window| rescaled(&event)),
             window::close_requests().map(|_window| Message::CloseRequested),
         ])
@@ -426,6 +441,7 @@ fn rescaled(event: &Event) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::ClockTime;
     use crate::content::{Detail, DetailRow, Disclosure, Section, SectionBody, SidebarRow};
     use crate::icons::Icon;
     use crate::texts::{ENGLISH, GERMAN};
@@ -1155,6 +1171,36 @@ mod tests {
         assert!((app.scale_factor - INITIAL_SCALE_FACTOR).abs() < f32::EPSILON);
         send(&mut app, Message::ScaleFactor(2.0));
         assert!((app.scale_factor - 2.0).abs() < f32::EPSILON);
+    }
+
+    /// The remote's screen stays off without a configuration, follows the selection once there
+    /// is one, and shows the time of the last tick of the clock.
+    #[test]
+    fn shows_the_remote_screen_of_the_selection_with_the_clock() {
+        let mut app = App::new(Language::German);
+        assert_eq!(app.content().screen, None);
+        send(
+            &mut app,
+            Message::BackupOpened(FileOutcome::Done(OpenedBackup {
+                name: backup_file_name(BACKUP_STEM),
+                files: fixtures::files(),
+            })),
+        );
+        let home = app.content().screen.expect("a screen");
+        assert_eq!((home.title.as_str(), home.clock), ("ACTIVITIES", None));
+        send(
+            &mut app,
+            Message::Clock(ClockTime {
+                hour: 21,
+                minute: 8,
+            }),
+        );
+        send(&mut app, Message::Select(Selection::Activity(WATCH_TV)));
+        let favorites = app.content().screen.expect("a screen");
+        assert_eq!(
+            (favorites.title.as_str(), favorites.clock.as_deref()),
+            ("FAVORITES", Some("21:08"))
+        );
     }
 
     /// The window is dark in every state, because McHarmony has no light theme.

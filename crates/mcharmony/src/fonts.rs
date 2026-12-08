@@ -27,6 +27,13 @@ pub const CONTROL_LABEL: Font = Font {
     ..BODY
 };
 
+/// Barlow in its light weight, for the texts on the remote's screen, which the remote sets in a
+/// light weight of its own font.
+pub const SCREEN: Font = Font {
+    weight: font::Weight::Light,
+    ..BODY
+};
+
 /// Expands to the path of the Barlow file `$file`, relative to this source file. The folder is
 /// written here once, and every `include_bytes!` of a Barlow file goes through it.
 macro_rules! barlow_file {
@@ -44,9 +51,12 @@ const SEMIBOLD_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-SemiBold.ttf"))
 /// The file of Barlow Bold, the weight of [`TITLE`].
 const BOLD_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-Bold.ttf"));
 
+/// The file of Barlow Light, the weight of [`SCREEN`].
+const LIGHT_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-Light.ttf"));
+
 /// The font files the window loads at start. A weight the window asks for without its file here
 /// is drawn by a fallback font.
-pub const FILES: [&[u8]; 3] = [REGULAR_FILE, SEMIBOLD_FILE, BOLD_FILE];
+pub const FILES: [&[u8]; 4] = [REGULAR_FILE, SEMIBOLD_FILE, BOLD_FILE, LIGHT_FILE];
 
 /// How far the middle of [`BODY`]'s capital letters sits below the middle of its line, as a share
 /// of the font size.

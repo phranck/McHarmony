@@ -9,6 +9,9 @@ license = "MIT"
 repository = "https://github.com/phranck/McHarmony"
 
 [workspace.dependencies]
+# Reads the computer's local time for the clock on the remote's screen. Only the `clock`
+# feature, which reads the system's time zone, is switched on.
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 # The command line tools and the app's child process that reads the remote turn Ctrl-C, and
 # through `termination` also SIGTERM and SIGHUP, into a cancel, so that the developer flag is
 # cleared before the process ends.
@@ -18,8 +21,9 @@ ctrlc = { version = "3.5.4", features = ["termination"] }
 # no hidraw node. The libusb backend opens the USB device itself. On macOS `hidapi` always uses
 # IOHIDManager and reads none of its Linux features.
 hidapi = { version = "2.6.7", default-features = false, features = ["linux-static-libusb"] }
-# The `svg` feature draws the icons in `crates/mcharmony/assets/icons`.
-iced = { version = "0.14.0", features = ["canvas", "image-without-codecs", "svg"] }
+# The `svg` feature draws the icons in `crates/mcharmony/assets/icons`, and `advanced` lets the
+# canvas of the remote's screen draw them too.
+iced = { version = "0.14.0", features = ["advanced", "canvas", "image-without-codecs", "svg"] }
 # iced decodes images through this crate. Only the PNG decoder is switched on, because the
 # renders the window shows are PNG files.
 image = { version = "0.25.10", default-features = false, features = ["png"] }

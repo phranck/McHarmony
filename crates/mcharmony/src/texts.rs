@@ -148,7 +148,16 @@ pub struct Texts {
     pub label_separator: &'static str,
     /// Stands between a device's name and the command a button sends to it.
     pub command_separator: &'static str,
+    /// Title of the remote's home screen, which lists the activities, in the remote's words.
+    pub screen_home_title: &'static str,
+    /// Title of the remote's page of favorite channels, in the remote's words.
+    pub screen_favorites_title: &'static str,
+    /// Title of the remote's page of number keys, in the remote's words.
+    pub screen_numpad_title: &'static str,
 }
+
+/// Title of the remote's page of number keys, the same in every language.
+const NUMPAD_TITLE: &str = "123";
 
 /// The English texts.
 pub const ENGLISH: Texts = Texts {
@@ -192,6 +201,9 @@ pub const ENGLISH: Texts = Texts {
     image_button: "Button with an image",
     label_separator: ": ",
     command_separator: " · ",
+    screen_home_title: "Activities",
+    screen_favorites_title: "Favorites",
+    screen_numpad_title: NUMPAD_TITLE,
 };
 
 /// The German texts.
@@ -236,6 +248,9 @@ pub const GERMAN: Texts = Texts {
     image_button: "Button mit Bild",
     label_separator: ": ",
     command_separator: " · ",
+    screen_home_title: "Aktionen",
+    screen_favorites_title: "Favoriten",
+    screen_numpad_title: NUMPAD_TITLE,
 };
 
 #[cfg(test)]
