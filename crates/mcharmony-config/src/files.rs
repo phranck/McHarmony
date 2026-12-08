@@ -16,6 +16,15 @@ pub const ACTIVITY_LIST: &str = "ActivityList.json";
 /// Name of the file that says what every key and every touch screen button does.
 pub const MAP_LIST: &str = "MapList.json";
 
+/// Name of the file with the remote's own settings.
+pub const SETTINGS: &str = "Settings.json";
+
+/// Name of the file with the account and the remote a configuration belongs to.
+pub const CONTEXT: &str = "Context.json";
+
+/// Name of the file with the IR protocols the commands use.
+pub const PROTOCOL_LIST: &str = "ProtocolList.json";
+
 /// Name of the file with the Touch's account settings, among them the Logitech access token. A
 /// backup leaves it out, because McHarmony needs none of it and a backup would otherwise give
 /// access to the account.

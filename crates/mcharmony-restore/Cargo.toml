@@ -1,0 +1,15 @@
+[package]
+name = "mcharmony-restore"
+description = "Restores a McHarmony backup file onto a connected Logitech Harmony Touch, after saving its current configuration."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mcharmony-cli.workspace = true
+mcharmony-config.workspace = true
+mcharmony-protocol.workspace = true
+
+[lints]
+workspace = true

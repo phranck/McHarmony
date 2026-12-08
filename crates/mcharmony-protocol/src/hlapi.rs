@@ -17,7 +17,7 @@ pub(crate) const HLAPI_PATH: &str = "/sys/hlapi";
 /// How long to wait for each answer to a command frame during an hlapi exchange. Logitech's
 /// templates for `/sys/hlapi` allow between 25 and 120 seconds for one step, and the remote may
 /// work on a request before it answers.
-const HLAPI_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const HLAPI_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What the remote's answer starts with, before the JSON object.
 pub(crate) const RESPONSE_PREFIX: &str = "Response,";

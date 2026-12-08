@@ -7,7 +7,7 @@
 //! The child takes the end of its standard input as a cancel. The window closes that input to
 //! cancel, and the system closes it when the window's process ends by any route: the close
 //! button, the Quit menu item, Cmd+Q or a signal. Ctrl-C, SIGTERM and SIGHUP sent to the child
-//! itself cancel it as well. A cancelled read stops before the next file and clears the flag before
+//! itself cancel it as well. A canceled read stops before the next file and clears the flag before
 //! the child exits. The child writes how the read ended to its standard output as one JSON value
 //! of [`ReadOutcome`], and its progress to standard error.
 //!
@@ -67,7 +67,7 @@ macro_rules! log {
 pub enum ReadOutcome {
     /// The remote sent these files, and the developer flag is cleared.
     Read(ConfigurationFiles),
-    /// The read was cancelled, and the developer flag is cleared.
+    /// The read was canceled, and the developer flag is cleared.
     Cancelled,
     /// The read failed, and the developer flag is cleared or was never set. Also the outcome when
     /// the child process ended without a report, for example after a panic.
@@ -82,12 +82,7 @@ impl ReadOutcome {
     #[must_use]
     pub fn of(result: Result<Vec<ConfigurationFile>, ConfigurationError>) -> Self {
         match result {
-            Ok(files) => Self::Read(
-                files
-                    .into_iter()
-                    .map(|file| (file.name, file.content))
-                    .collect(),
-            ),
+            Ok(files) => Self::Read(ConfigurationFile::into_set(files)),
             Err(ConfigurationError::Cancelled) => Self::Cancelled,
             Err(ConfigurationError::ClearFailed(_) | ConfigurationError::FlagStillSet { .. }) => {
                 Self::FlagMaybeSet
@@ -180,7 +175,7 @@ fn run_child(mut command: Command, cancel: mpsc::Receiver<()>) -> ReadOutcome {
 /// Runs in the child process: reads the remote's configuration, writes how the read ended to
 /// standard output as JSON, and returns whether the report was written.
 ///
-/// The read is cancelled when standard input ends or the process receives Ctrl-C, SIGTERM or
+/// The read is canceled when standard input ends or the process receives Ctrl-C, SIGTERM or
 /// SIGHUP. Without a way to catch those signals it reads nothing and reports
 /// [`ReadOutcome::Failed`], because a signal could then end the read with the flag set. It reads
 /// only once it holds the lock [`read_lock_path`] names, and reports [`ReadOutcome::Failed`]
@@ -200,12 +195,13 @@ pub fn serve() -> ExitCode {
 /// Reads the remote's configuration with a cancel that standard input's end and the signals
 /// [`serve`] names set, and writes every error to standard error.
 fn read_until_cancelled() -> ReadOutcome {
-    let cancel = Arc::new(AtomicBool::new(false));
-    let on_signal = Arc::clone(&cancel);
-    if let Err(error) = ctrlc::set_handler(move || on_signal.store(true, Ordering::SeqCst)) {
-        log!("Ctrl-C, SIGTERM and SIGHUP cannot be caught, so the remote is not read: {error}");
-        return ReadOutcome::Failed;
-    }
+    let cancel = match mcharmony_cli::cancel_on_signals() {
+        Ok(cancel) => cancel,
+        Err(error) => {
+            log!("Ctrl-C, SIGTERM and SIGHUP cannot be caught, so the remote is not read: {error}");
+            return ReadOutcome::Failed;
+        }
+    };
     let on_end = Arc::clone(&cancel);
     thread::spawn(move || cancel_at_end_of(io::stdin(), &on_end));
     let _lock = match lock_reads(&read_lock_path(), READ_LOCK_WAIT) {
@@ -291,7 +287,7 @@ mod tests {
     /// standard output.
     const PANICKING_CHILD: &str = "exit 101";
 
-    /// A child that waits for the end of its standard input and then reports a cancelled read.
+    /// A child that waits for the end of its standard input and then reports a canceled read.
     const CANCELLED_CHILD: &str = r#"cat > /dev/null; printf '"Cancelled"'"#;
 
     /// Returns a command that runs `script` in [`SHELL`].

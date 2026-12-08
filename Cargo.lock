@@ -1762,9 +1762,9 @@ dependencies = [
 name = "mcharmony"
 version = "0.1.0"
 dependencies = [
- "ctrlc",
  "iced",
  "image",
+ "mcharmony-cli",
  "mcharmony-config",
  "mcharmony-protocol",
  "rfd",
@@ -1773,6 +1773,14 @@ dependencies = [
  "sys-locale",
  "thiserror 2.0.21",
  "ttf-parser",
+]
+
+[[package]]
+name = "mcharmony-cli"
+version = "0.1.0"
+dependencies = [
+ "ctrlc",
+ "hidapi",
 ]
 
 [[package]]
@@ -1789,6 +1797,8 @@ name = "mcharmony-protocol"
 version = "0.1.0"
 dependencies = [
  "hidapi",
+ "mcharmony-cli",
+ "mcharmony-config",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -1797,7 +1807,16 @@ dependencies = [
 name = "mcharmony-read-config"
 version = "0.1.0"
 dependencies = [
- "ctrlc",
+ "mcharmony-cli",
+ "mcharmony-protocol",
+]
+
+[[package]]
+name = "mcharmony-restore"
+version = "0.1.0"
+dependencies = [
+ "mcharmony-cli",
+ "mcharmony-config",
  "mcharmony-protocol",
 ]
 

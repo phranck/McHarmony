@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::configuration::JSON_TYPE;
 use crate::error::Error;
 use crate::hlapi::{SUCCESS_CODE, check_success, exchange, parse_answer};
 use crate::session::{BurstEnd, Session};
@@ -22,19 +23,36 @@ use crate::transport::Transport;
 /// it.
 const REVERSE_SYNC_REQUEST: &str = "vnd.logitech.setup/vnd.logitech.syncRemoteChanges";
 
+/// The request that starts a full sync, in which the remote asks the host for its whole
+/// configuration. Logitech's desktop app sends it in its `syncRemote` operation.
+pub(crate) const FULL_SYNC_REQUEST: &str = "vnd.logitech.setup/vnd.logitech.sync";
+
+/// The status that tells the remote a resource has not changed, so that it keeps the copy it
+/// holds. The firmware copies its stored resource for it.
+const NOT_MODIFIED_CODE: &str = "304";
+
+/// The status of an answer that makes the remote abort the sync. The firmware takes every code
+/// from `400` to `599` on a request for a configuration resource as a failure and aborts.
+const ABORT_CODE: &str = "500";
+
+/// The key of the resource in an answer to a request of the remote.
+const RESOURCE_KEY: &str = "resource";
+
 /// The request that fetches the next requests of the remote, followed by the session id.
-const PROXY_READ_PREFIX: &str = "vnd.logitech.proxy/vnd.logitech.request?read&sessionId=";
+pub(crate) const PROXY_READ_PREFIX: &str =
+    "vnd.logitech.proxy/vnd.logitech.request?read&sessionId=";
 
 /// The request that hands the answers back to the remote, followed by the session id,
 /// [`RESPONSES_ARGUMENT`] and the URL-encoded answers.
-const PROXY_WRITE_PREFIX: &str = "vnd.logitech.proxy/vnd.logitech.response?write&sessionId=";
+pub(crate) const PROXY_WRITE_PREFIX: &str =
+    "vnd.logitech.proxy/vnd.logitech.response?write&sessionId=";
 
 /// The argument of a [`PROXY_WRITE_PREFIX`] request that carries the URL-encoded answers.
 const RESPONSES_ARGUMENT: &str = "&responses=";
 
 /// The request that announces the length of the URL-encoded answers before they are written,
 /// followed by that length in bytes.
-const CONTENT_LENGTH_PREFIX: &str = "Content-Length: ";
+pub(crate) const CONTENT_LENGTH_PREFIX: &str = "Content-Length: ";
 
 /// The URI of the request with which the remote ends the sync.
 const FINISHED_URI: &str = "proxy://Finished";
@@ -51,7 +69,7 @@ const MAX_EMPTY_POLLS: usize = 20;
 /// How many polls with requests the loop answers before it stops on its own. Logitech's desktop
 /// app sets no such limit. It keeps a remote that never sends [`FINISHED_URI`] from holding the
 /// loop forever, and lies far above the rounds a sync of about 20 seconds can take.
-const MAX_ROUNDS: usize = 500;
+pub(crate) const MAX_ROUNDS: usize = 500;
 
 /// The key of the request list in the JSON text a poll answer carries under [`RESULT_KEY`].
 const REQUESTS_KEY: &str = "requests";
@@ -65,17 +83,18 @@ const URI_KEY: &str = "uri";
 /// The key of the answers list in what the host writes back.
 const RESPONSES_KEY: &str = "responses";
 
+/// The key of a request's verb, such as `get`, `put` or `POST`.
+const VERB_KEY: &str = "verb";
+
 /// The key of the status code in an answer to a request of the remote.
-const STATUS_CODE_KEY: &str = "statusCode";
+pub(crate) const STATUS_CODE_KEY: &str = "statusCode";
 
 /// The key of the content type in an answer to a request of the remote.
 const BODY_TYPE_KEY: &str = "body-type";
 
-/// The content type Logitech's desktop app names in its answers to requests for JSON content.
-const JSON_BODY_TYPE: &str = "application/json";
-
-/// The key of the entity tag in an answer to a request of the remote.
-const ETAG_KEY: &str = "etag";
+/// The key of the entity tag in an answer to a request of the remote, and of a resource in
+/// `index.json`.
+pub(crate) const ETAG_KEY: &str = "etag";
 
 /// Bytes that `encodeURIComponent` leaves as they are, besides ASCII letters and digits.
 const UNRESERVED_MARKS: &[u8] = b"-_.!~*'()";
@@ -138,12 +157,8 @@ impl Default for ProxySettings {
 
 /// Starts a reverse sync and answers the remote's requests until it ends the sync.
 ///
-/// Sends [`REVERSE_SYNC_REQUEST`], then polls with [`PROXY_READ_PREFIX`] and a fresh session id.
-/// A poll with requests gets the answers `handler` gives, announced with
-/// [`CONTENT_LENGTH_PREFIX`] and written with [`PROXY_WRITE_PREFIX`] under the poll's session
-/// id. Polls go out as plain bursts, and the announcement and the answers with a done packet,
-/// as Logitech's desktop app does. `settings` sets the wait after an empty poll and how many
-/// empty polls in a row end the loop. After [`MAX_ROUNDS`] polls with requests the loop stops.
+/// Sends [`REVERSE_SYNC_REQUEST`], whatever status its answer carries, then answers the polls
+/// as [`answer_polls`] does.
 ///
 /// # Errors
 ///
@@ -156,7 +171,45 @@ pub(crate) fn reverse_sync<T: Transport>(
     settings: ProxySettings,
 ) -> Result<Outcome, Error> {
     send(session, handler, REVERSE_SYNC_REQUEST, BurstEnd::Plain)?;
+    answer_polls(session, handler, settings)
+}
 
+/// Starts a full sync, in which the remote asks the host for its whole configuration. The
+/// caller answers its requests with [`answer_polls`].
+///
+/// Sends [`FULL_SYNC_REQUEST`], which the firmware answers with [`SUCCESS_CODE`] once it has
+/// started the sync and with `202` while one is already running. Logitech's desktop app also
+/// sets the remote's clock before this request. McHarmony does not send it, and whether the sync
+/// depends on the clock is not known.
+///
+/// # Errors
+///
+/// Returns [`Error::HlapiStatus`] when the remote does not start the sync, and the errors of
+/// [`exchange`] and [`parse_answer`].
+pub(crate) fn start_full_sync<T: Transport>(
+    session: &mut Session<T>,
+    handler: &mut impl ProxyHandler,
+) -> Result<(), Error> {
+    post(session, handler, FULL_SYNC_REQUEST, BurstEnd::Plain).map(|_| ())
+}
+
+/// Answers the remote's requests of a running sync until it ends the sync.
+///
+/// Polls with [`PROXY_READ_PREFIX`] and a fresh session id. A poll with requests gets the
+/// answers `handler` gives, announced with [`CONTENT_LENGTH_PREFIX`] and written with
+/// [`PROXY_WRITE_PREFIX`] under the poll's session id. Polls go out as plain bursts, and the
+/// announcement and the answers with a done packet, as Logitech's desktop app does. `settings`
+/// sets the wait after an empty poll and how many empty polls in a row end the loop. After
+/// [`MAX_ROUNDS`] polls with requests the loop stops.
+///
+/// # Errors
+///
+/// As [`reverse_sync`].
+pub(crate) fn answer_polls<T: Transport>(
+    session: &mut Session<T>,
+    handler: &mut impl ProxyHandler,
+    settings: ProxySettings,
+) -> Result<Outcome, Error> {
     let mut rounds = 0;
     let mut empty_polls = 0;
     while rounds < MAX_ROUNDS {
@@ -211,7 +264,7 @@ pub(crate) fn reverse_sync<T: Transport>(
 ///
 /// `proxy://Finished` and `proxy://Abort` get the status [`SUCCESS_CODE`] and the URI, as the
 /// desktop app's `serviceResponseFinished` writes them. Every other request gets the status
-/// [`SUCCESS_CODE`], the URI, [`JSON_BODY_TYPE`] and a fresh entity tag, which is what the
+/// [`SUCCESS_CODE`], the URI, [`JSON_TYPE`] and a fresh entity tag, which is what the
 /// desktop app's `parseResponse` writes when a cloud call brought no resource. The desktop app
 /// writes no other status code.
 pub(crate) fn answer_without_resource(request: &Value) -> Value {
@@ -222,10 +275,63 @@ pub(crate) fn answer_without_resource(request: &Value) -> Value {
         json!({
             STATUS_CODE_KEY: SUCCESS_CODE,
             URI_KEY: uri,
-            BODY_TYPE_KEY: JSON_BODY_TYPE,
-            ETAG_KEY: new_session_id(),
+            BODY_TYPE_KEY: JSON_TYPE,
+            ETAG_KEY: new_entity_tag(),
         })
     }
+}
+
+/// Returns the answer that hands the remote the JSON `resource` for `request`, with the status
+/// [`SUCCESS_CODE`], the request's URI, [`JSON_TYPE`] and `etag`, in the form of the desktop
+/// app's `parseResponse`, which sends a JSON resource as the parsed object.
+pub(crate) fn answer_with_resource(request: &Value, etag: &str, resource: &Value) -> Value {
+    json!({
+        STATUS_CODE_KEY: SUCCESS_CODE,
+        URI_KEY: uri_of(request),
+        BODY_TYPE_KEY: JSON_TYPE,
+        ETAG_KEY: etag,
+        RESOURCE_KEY: resource,
+    })
+}
+
+/// Returns the answer that tells the remote the resource of `request` has not changed, with
+/// [`NOT_MODIFIED_CODE`], the URI and the entity tag the request carried, or a fresh one when it
+/// carried none, because the firmware's content handler needs one.
+pub(crate) fn answer_unchanged(request: &Value) -> Value {
+    let etag = request
+        .get(ETAG_KEY)
+        .and_then(Value::as_str)
+        .map_or_else(new_entity_tag, str::to_owned);
+    json!({ STATUS_CODE_KEY: NOT_MODIFIED_CODE, URI_KEY: uri_of(request), ETAG_KEY: etag })
+}
+
+/// Returns the answer that makes the remote abort the sync: [`ABORT_CODE`] and the URI of
+/// `request`.
+pub(crate) fn answer_aborting(request: &Value) -> Value {
+    json!({ STATUS_CODE_KEY: ABORT_CODE, URI_KEY: uri_of(request) })
+}
+
+/// Returns whether `request` is the one with which the remote ends or aborts the sync.
+pub(crate) fn ends_the_sync(request: &Value) -> bool {
+    ending_of(uri_of(request)).is_some()
+}
+
+/// Returns the status code of an answer to a request of the remote, or an empty text when it
+/// has none.
+pub(crate) fn status_of(answer: &Value) -> &str {
+    answer
+        .get(STATUS_CODE_KEY)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+/// Returns the verb of `request`, such as `get`, `put` or `POST`, or an empty text when it has
+/// none.
+pub(crate) fn verb_of(request: &Value) -> &str {
+    request
+        .get(VERB_KEY)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
 }
 
 /// Returns the URI of a request or an answer object, or an empty text when it has none.
@@ -314,10 +420,21 @@ fn url_encode(text: &str) -> String {
     encoded
 }
 
-/// Returns a fresh session id in the 8-4-4-4-12 hex form of Logitech's `newGuid`. The digits
-/// come from the random keys of the standard library's `RandomState`, which is unpredictable
-/// enough for an id that only has to differ from the last one.
-fn new_session_id() -> String {
+/// Returns a fresh session id for a poll, in the form [`new_guid`] makes.
+pub(crate) fn new_session_id() -> String {
+    new_guid()
+}
+
+/// Returns a fresh entity tag for an answer whose resource has none of its own, in the form
+/// [`new_guid`] makes.
+pub(crate) fn new_entity_tag() -> String {
+    new_guid()
+}
+
+/// Returns a fresh id in the 8-4-4-4-12 hex form of Logitech's `newGuid`. The digits come from
+/// the random keys of the standard library's `RandomState`, which is unpredictable enough for an
+/// id that only has to differ from the last one.
+fn new_guid() -> String {
     let digit_count: usize = SESSION_ID_GROUPS.iter().sum();
     let mut digits = String::with_capacity(digit_count);
     while digits.len() < digit_count {
@@ -350,12 +467,8 @@ pub(crate) mod tests {
         TOUCH_CONTENT_LENGTH_ANSWER, TOUCH_FINISHED_POLL_ANSWER, TOUCH_RESPONSE_WRITE_ANSWER,
         TOUCH_REVERSE_SYNC_ANSWER,
     };
-    use crate::frame::Command;
+    use crate::frame::{BURST_COUNT_WIDTH_OFFSET, BYTE_WIDTH, Command, SHORT_WIDTH};
     use crate::hlapi::HLAPI_PATH;
-
-    /// Byte offset, in a write burst announcement, of the length byte of the packet count: `01`
-    /// for a plain burst, `02` for a burst that ends with a done packet.
-    const BURST_COUNT_WIDTH_OFFSET: usize = 6;
 
     /// The `mime` of a poll answer as the Touch writes it, with `/` written `\/`.
     const POLL_MIME: &str = r"vnd.logitech.proxy\/vnd.logitech.request?read";
@@ -405,9 +518,20 @@ pub(crate) mod tests {
     /// as the measured Touch did, and each poll with the next of `polls`, or with no requests
     /// once they are used up.
     pub(crate) fn scripted_remote(polls: Vec<String>) -> FakeRemote {
+        scripted_remote_with(polls, |_| None)
+    }
+
+    /// A remote like [`scripted_remote`] that first asks `answer` for the answer to each hlapi
+    /// request, and answers as [`scripted_remote`] does where `answer` returns `None`.
+    pub(crate) fn scripted_remote_with(
+        polls: Vec<String>,
+        mut answer: impl FnMut(&str) -> Option<String> + 'static,
+    ) -> FakeRemote {
         let polls = Rc::new(RefCell::new(VecDeque::from(polls)));
         FakeRemote::default().with_hlapi(move |request| {
-            if request == REVERSE_SYNC_REQUEST {
+            if let Some(answer) = answer(request) {
+                answer
+            } else if request == REVERSE_SYNC_REQUEST {
                 TOUCH_REVERSE_SYNC_ANSWER.to_owned()
             } else if request.starts_with(PROXY_READ_PREFIX) {
                 polls
@@ -422,10 +546,11 @@ pub(crate) mod tests {
         })
     }
 
-    /// Returns the length byte of the packet count of every write burst announcement in `sent`.
-    fn burst_count_widths(sent: &[Vec<u8>]) -> Vec<u8> {
-        sent.iter()
-            .filter(|frame| frame[0] == 0xFF && frame[1] == Command::WriteBurst.byte())
+    /// Returns the length byte of the packet count of every write burst announcement `remote`
+    /// received.
+    fn burst_count_widths(remote: &FakeRemote) -> Vec<u8> {
+        remote
+            .frames_of(Command::WriteBurst)
             .map(|frame| frame[BURST_COUNT_WIDTH_OFFSET])
             .collect()
     }
@@ -445,12 +570,11 @@ pub(crate) mod tests {
     #[test]
     fn makes_session_ids_in_the_guid_form() {
         let id = new_session_id();
-        let groups: Vec<usize> = id.split('-').map(str::len).collect();
-        assert_eq!(groups, [8, 4, 4, 4, 12]);
-        assert!(
-            id.chars()
-                .all(|character| character == '-' || character.is_ascii_hexdigit())
-        );
+        let groups: Vec<usize> = id.split(SESSION_ID_SEPARATOR).map(str::len).collect();
+        assert_eq!(groups, SESSION_ID_GROUPS);
+        assert!(id.chars().all(
+            |character| character == SESSION_ID_SEPARATOR || character.is_ascii_hexdigit()
+        ));
         assert_ne!(id, new_session_id());
     }
 
@@ -535,9 +659,10 @@ pub(crate) mod tests {
             .map(|(path, _)| path.as_str())
             .collect();
         assert_eq!(written, [HLAPI_PATH; 7]);
+        let (plain, posted) = (BYTE_WIDTH, SHORT_WIDTH);
         assert_eq!(
-            burst_count_widths(&session.transport().sent),
-            [1, 1, 2, 2, 1, 2, 2]
+            burst_count_widths(session.transport()),
+            [plain, plain, posted, posted, plain, posted, posted]
         );
     }
 
@@ -601,7 +726,7 @@ pub(crate) mod tests {
         let answer = answer_without_resource(&json!({"uri": uri, "verb": "get"}));
         assert_eq!(answer["statusCode"], "200");
         assert_eq!(answer["uri"], uri);
-        assert_eq!(answer["body-type"], "application/json");
+        assert_eq!(answer["body-type"], JSON_TYPE);
         assert!(answer["etag"].is_string());
         assert!(answer.get("resource").is_none());
 

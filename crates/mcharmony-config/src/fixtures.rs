@@ -8,7 +8,10 @@
 //! one image, [`LOGO`], which has no file here, because the remote does not send images with
 //! its configuration.
 
-use crate::files::{ACTIVITY_LIST, ConfigurationFiles, DEVICE_LIST, INDEX, MAP_LIST};
+use crate::files::{
+    ACTIVITY_LIST, CONTEXT, ConfigurationFiles, DEVICE_LIST, INDEX, MAP_LIST, PROTOCOL_LIST,
+    SETTINGS,
+};
 use crate::model::{ActivityId, DeviceId};
 
 /// Id of the device [`TV_NAME`].
@@ -45,20 +48,11 @@ pub const LOGO_TYPE: &str = "image/png";
 /// The etag [`INDEX`] gives [`LOGO`].
 pub const LOGO_ETAG: &str = "9c0d1e2f-0000-1111-2222-333344445555";
 
-/// Name of the file with the remote's own settings.
-const SETTINGS: &str = "Settings.json";
-
-/// Name of the file with the account and the place the remote belongs to, here with invented
-/// values in place of personal data.
-pub const CONTEXT: &str = "Context.json";
-
-/// Name of the file with the IR protocols the commands use.
-pub const PROTOCOL_LIST: &str = "ProtocolList.json";
-
 /// Name of the file with an invented channel lineup, `CS_` and the lineup's id.
 pub const LINEUP: &str = "CS_0123456789abcdef01234567.json";
 
-/// Name of the file with the favorite channels of [`TV`], `CD_` and the device's id.
+/// Name of the file with the favorite channels of [`TV`], `CD_` and the `ContentProfileKey` of
+/// [`TV`], which equals its id.
 pub const FAVORITES: &str = "CD_3000001.json";
 
 /// Expands to the text of the fixture file `$name`, from the folder that holds every fixture.

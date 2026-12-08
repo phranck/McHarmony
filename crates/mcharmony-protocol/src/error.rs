@@ -80,8 +80,10 @@ pub enum Error {
         code: String,
     },
 
-    /// Content to write does not fit into the one write burst a request may take.
-    #[error("{length} bytes do not fit into one write burst")]
+    /// Content to write is longer than the write can carry: a plain write fits into one burst,
+    /// the count of a burst into its parameter, and the size of a file into the open's four
+    /// bytes.
+    #[error("{length} bytes are longer than the write can carry")]
     RequestTooLong {
         /// The number of bytes that were to be written.
         length: usize,

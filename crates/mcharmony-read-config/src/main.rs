@@ -15,13 +15,11 @@
 //! new session, as the read's own clear does, and prints the flag's value before.
 
 use std::env;
-use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use mcharmony_protocol::{HidApi, read_configuration, reset_developer_flag, store_new_file};
+use mcharmony_cli::{catch_signals, open_usb, show};
+use mcharmony_protocol::{read_configuration, reset_developer_flag, store_new_file};
 
 /// How the tool is called, shown when the arguments do not fit.
 const USAGE: &str = "usage: mcharmony-read-config <directory> | --clear-flag";
@@ -41,24 +39,6 @@ fn main() -> ExitCode {
         return clear_flag();
     }
     read_into(Path::new(&argument))
-}
-
-/// Writes `line` to standard output and ignores a failed write, so that a closed pipe can never
-/// stop the program before it has cleared the flag.
-fn show(line: &str) {
-    let _ = writeln!(io::stdout(), "{line}");
-}
-
-/// Opens USB HID, or reports why it cannot.
-///
-/// # Errors
-///
-/// Returns [`ExitCode::FAILURE`] after printing the error when `hidapi` cannot start.
-fn open_usb() -> Result<HidApi, ExitCode> {
-    HidApi::new().map_err(|error| {
-        eprintln!("cannot open USB HID: {error}");
-        ExitCode::FAILURE
-    })
 }
 
 /// Clears the developer flag in a new session and prints its value before.
@@ -85,12 +65,10 @@ fn read_into(directory: &Path) -> ExitCode {
         eprintln!("{} is not a directory", directory.display());
         return ExitCode::FAILURE;
     }
-    let cancel = Arc::new(AtomicBool::new(false));
-    let on_interrupt = Arc::clone(&cancel);
-    if let Err(error) = ctrlc::set_handler(move || on_interrupt.store(true, Ordering::SeqCst)) {
-        eprintln!("cannot catch Ctrl-C, SIGTERM and SIGHUP: {error}");
-        return ExitCode::FAILURE;
-    }
+    let cancel = match catch_signals() {
+        Ok(cancel) => cancel,
+        Err(code) => return code,
+    };
     let api = match open_usb() {
         Ok(api) => api,
         Err(code) => return code,

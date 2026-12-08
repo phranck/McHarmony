@@ -61,13 +61,19 @@ pub(crate) const SEQUENCE_OFFSET: usize = 2;
 pub(crate) const PARAMETER_COUNT_OFFSET: usize = 3;
 
 /// Length of a frame header: service, command, sequence and parameter count.
-const HEADER_LENGTH: usize = PARAMETER_COUNT_OFFSET + 1;
+pub(crate) const HEADER_LENGTH: usize = PARAMETER_COUNT_OFFSET + 1;
+
+/// Byte offset, in a burst announcement, of the width byte of the packet count: the header, then
+/// the handle's width byte and value. The width is `01` for a count of one byte and
+/// [`SHORT_WIDTH`] for a count of two. Only the fake remote and the tests read it.
+#[cfg(test)]
+pub(crate) const BURST_COUNT_WIDTH_OFFSET: usize = HEADER_LENGTH + 2;
 
 /// Length byte of a [`Parameter::Byte`], the number of value bytes that follow it.
-const BYTE_WIDTH: u8 = 1;
+pub(crate) const BYTE_WIDTH: u8 = 1;
 
 /// Length byte of a [`Parameter::Short`], the number of value bytes that follow it.
-const SHORT_WIDTH: u8 = 2;
+pub(crate) const SHORT_WIDTH: u8 = 2;
 
 /// Length byte of a [`Parameter::Word`], the number of value bytes that follow it.
 const WORD_WIDTH: u8 = 4;
@@ -415,8 +421,9 @@ impl Answer {
 
     /// Checks that `report` answers `command`, whatever sequence number it carries.
     ///
-    /// The answer to a [`Command::WriteBurst`] is read this way, because which sequence number
-    /// the Touch puts into it has not been measured.
+    /// The answer to a [`Command::WriteBurst`] is read this way, because the Touch put `FE` in
+    /// place of a sequence number into its answer to a posted burst, and its answer to a plain
+    /// burst was not recorded.
     ///
     /// # Errors
     ///

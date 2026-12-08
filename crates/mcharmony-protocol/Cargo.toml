@@ -9,17 +9,22 @@ repository.workspace = true
 [features]
 # Exposes the `fixtures` module, what the measured Touch reported, to the tests of other crates.
 fixtures = []
+# Builds the hardware tests that write to a real Touch. Each run needs the owner's OK.
+touch-write-tests = []
+# Builds the binary `mcharmony-capture`, so that the library alone does not pull in the tools'
+# crate and its signal handling.
+capture-tool = ["dep:mcharmony-cli"]
 
 [dependencies]
 hidapi.workspace = true
+mcharmony-config.workspace = true
+mcharmony-cli = { workspace = true, optional = true }
 serde_json.workspace = true
 thiserror.workspace = true
 
-# The Linux kernel binds no HID driver to Logitech's Harmony ids 046D:C110 to C14F, so the Touch
-# gets no hidraw node. The libusb backend opens the USB device itself. On macOS `hidapi` always
-# uses IOHIDManager and reads none of its Linux features.
-[target.'cfg(target_os = "linux")'.dependencies]
-hidapi = { workspace = true, features = ["linux-static-libusb"] }
+[[bin]]
+name = "mcharmony-capture"
+required-features = ["capture-tool"]
 
 [lints]
 workspace = true

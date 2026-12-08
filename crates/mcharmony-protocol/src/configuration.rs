@@ -17,12 +17,14 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use mcharmony_config::{ConfigurationFiles, INDEX};
 use serde_json::Value;
 
 use crate::capture::mask;
 use crate::error::Error;
 use crate::hid::HidTransport;
 use crate::hlapi::{self, RESULT_KEY, check_success, form_of, parse_answer, without_padding};
+use crate::proxy::ETAG_KEY;
 use crate::session::{ANSWER_TIMEOUT, BurstEnd, Session};
 use crate::transport::Transport;
 use crate::{HidApi, open_touch};
@@ -41,9 +43,6 @@ const FILE_PARAMETER: &str = "file";
 /// them in `/data/resources`.
 pub(crate) const RESOURCES_PATH: &str = "resources";
 
-/// The file that lists every resource of the configuration.
-pub(crate) const INDEX_FILE: &str = "index.json";
-
 /// The developer flag. While it holds [`FLAG_SET`], the firmware answers file requests.
 pub(crate) const FLAG_PATH: &str = "/tde/enable";
 
@@ -58,12 +57,12 @@ const FLAG_CLEARED: &str = "0";
 /// The key of a resource's type in an entry of `index.json`.
 const TYPE_KEY: &str = "type";
 
-/// The type of a JSON resource in `index.json`. The other resources are images, which a read
-/// leaves out.
-const JSON_TYPE: &str = "application/json";
+/// The type of a JSON resource in `index.json`, and the content type of a sync's answer that
+/// carries one. The other resources are images, which a read leaves out.
+pub(crate) const JSON_TYPE: &str = "application/json";
 
 /// What the file name of a JSON resource adds to the resource's name in `index.json`.
-const JSON_EXTENSION: &str = ".json";
+pub(crate) const JSON_EXTENSION: &str = ".json";
 
 /// One configuration file as the remote sent it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +74,27 @@ pub struct ConfigurationFile {
     pub content: String,
 }
 
+impl ConfigurationFile {
+    /// Collects `files` into the set the configuration crate parses and saves in a backup.
+    pub fn into_set(files: impl IntoIterator<Item = Self>) -> ConfigurationFiles {
+        files
+            .into_iter()
+            .map(|file| (file.name, file.content))
+            .collect()
+    }
+
+    /// Returns every file of `set`, in the order of their names.
+    #[must_use]
+    pub fn all_in(set: &ConfigurationFiles) -> Vec<Self> {
+        set.names()
+            .map(|name| Self {
+                name: name.to_owned(),
+                content: set.get(name).unwrap_or_default().to_owned(),
+            })
+            .collect()
+    }
+}
+
 /// What went wrong while reading the configuration.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigurationError {
@@ -83,8 +103,8 @@ pub enum ConfigurationError {
     #[error(transparent)]
     Protocol(#[from] Error),
 
-    /// The read was cancelled. When the flag was set, it has been cleared and confirmed.
-    #[error("the read was cancelled")]
+    /// The read was canceled. When the flag was set, it has been cleared and confirmed.
+    #[error("the read was canceled")]
     Cancelled,
 
     /// `index.json` is not an object whose values are JSON texts.
@@ -169,7 +189,7 @@ pub fn reset_developer_flag(
 /// # Panics
 ///
 /// As [`read_configuration`].
-fn read_with_flag<T: Transport>(
+pub(crate) fn read_with_flag<T: Transport>(
     session: &mut Session<T>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(&str),
@@ -220,12 +240,9 @@ fn read_files<T: Transport>(
     cancel: &AtomicBool,
     progress: &mut impl FnMut(&str),
 ) -> Result<Vec<ConfigurationFile>, ConfigurationError> {
-    let index = read_file(session, cancel, INDEX_FILE)?;
+    let index = read_file(session, cancel, INDEX)?;
     let names = json_resources(&index.content)?;
-    progress(&format!(
-        "{INDEX_FILE} lists {} JSON resources",
-        names.len()
-    ));
+    progress(&format!("{INDEX} lists {} JSON resources", names.len()));
     let mut files = vec![index];
     for name in names {
         let file = read_file(session, cancel, &name)?;
@@ -271,7 +288,7 @@ fn read_file<T: Transport>(
 ///
 /// Returns [`ConfigurationError::Cancelled`] when `cancel` is set, which happens when the person
 /// stops the tool, and nothing otherwise.
-fn stop_when_cancelled(cancel: &AtomicBool) -> Result<(), ConfigurationError> {
+pub(crate) fn stop_when_cancelled(cancel: &AtomicBool) -> Result<(), ConfigurationError> {
     if cancel.load(Ordering::SeqCst) {
         Err(ConfigurationError::Cancelled)
     } else {
@@ -347,23 +364,51 @@ fn clear<T: Transport>(
 ///
 /// # Errors
 ///
+/// As [`index_entries`].
+fn json_resources(index: &str) -> Result<Vec<String>, ConfigurationError> {
+    Ok(index_entries(index)?
+        .into_iter()
+        .filter(|entry| entry.kind == JSON_TYPE)
+        .map(|entry| format!("{}{JSON_EXTENSION}", entry.name))
+        .collect())
+}
+
+/// One resource `index.json` lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IndexEntry {
+    /// The resource's name, the key of its entry.
+    pub(crate) name: String,
+    /// The resource's type, such as [`JSON_TYPE`], or an empty text when the entry names none.
+    pub(crate) kind: String,
+    /// The resource's entity tag, or `None` when the entry holds none.
+    pub(crate) etag: Option<String>,
+}
+
+/// Returns the resources `index` lists, in the order of their names.
+///
+/// # Errors
+///
 /// Returns [`ConfigurationError::InvalidIndex`] when `index` is not a JSON object whose values
 /// are JSON texts.
-fn json_resources(index: &str) -> Result<Vec<String>, ConfigurationError> {
+pub(crate) fn index_entries(index: &str) -> Result<Vec<IndexEntry>, ConfigurationError> {
     let Ok(Value::Object(entries)) = serde_json::from_str(index) else {
         return Err(ConfigurationError::InvalidIndex);
     };
-    let mut names = Vec::new();
-    for (name, entry) in &entries {
-        let entry: Value = entry
-            .as_str()
-            .and_then(|text| serde_json::from_str(text).ok())
-            .ok_or(ConfigurationError::InvalidIndex)?;
-        if entry.get(TYPE_KEY).and_then(Value::as_str) == Some(JSON_TYPE) {
-            names.push(format!("{name}{JSON_EXTENSION}"));
-        }
-    }
-    Ok(names)
+    entries
+        .iter()
+        .map(|(name, entry)| {
+            let entry: Value = entry
+                .as_str()
+                .and_then(|text| serde_json::from_str(text).ok())
+                .ok_or(ConfigurationError::InvalidIndex)?;
+            let text = |key| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+            Ok(IndexEntry {
+                name: name.clone(),
+                kind: text(TYPE_KEY).unwrap_or_default(),
+                etag: text(ETAG_KEY),
+            })
+        })
+        .collect()
 }
 
 /// Checks that the flag `value` read back is [`FLAG_CLEARED`].
@@ -407,26 +452,25 @@ pub(crate) fn request_file<T: Transport>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use serde_json::json;
+
+    use mcharmony_config::{ACTIVITY_LIST, SETTINGS};
 
     use super::*;
     use crate::capture::MASK;
     use crate::fake::FakeRemote;
     use crate::fixtures::{TOUCH_INDEX, TOUCH_INDEX_JSON_FILES, TOUCH_PRODUCTION_MODE_ANSWER};
-    use crate::frame::{
-        self, COMMAND_OFFSET, Command, READ_MODE, RefusalCode, SERVICE, WRITE_MODE,
-        decode_parameters,
-    };
+    use crate::frame::{self, Command, READ_MODE, RefusalCode, WRITE_MODE, decode_parameters};
     use crate::hlapi::{ERROR_CODE_KEY, HLAPI_PATH, RESPONSE_PREFIX, SUCCESS_CODE};
 
     /// What the test's `progress` panics with in [`clears_the_flag_when_the_read_panics`].
     const PANIC_MESSAGE: &str = "progress panicked";
 
     /// Returns a successful hlapi answer that carries `result` in [`RESULT_KEY`].
-    fn success_answer(result: &Value) -> String {
+    pub(crate) fn success_answer(result: &Value) -> String {
         format!(
             "{RESPONSE_PREFIX}{}",
             json!({ ERROR_CODE_KEY: SUCCESS_CODE, RESULT_KEY: result })
@@ -448,12 +492,12 @@ mod tests {
 
     /// An invented `index.json` in the form the protocol document shows: three JSON resources,
     /// one of them named by an invented device id, and one image, whose entries are JSON texts.
-    const INDEX: &str = r#"{"Settings":"{\"type\":\"application\\\/json\",\"etag\":\"7a8b\"}","0123456789abcdef01234567":"{\"type\":\"image\\\/png\",\"etag\":\"5e6f\"}","CD_1234567":"{\"type\":\"application\\\/json\",\"etag\":\"9c0d\"}","ActivityList":"{\"etag\":\"1a2b\",\"type\":\"application\\\/json\"}"}"#;
+    const INDEX_TEXT: &str = r#"{"Settings":"{\"type\":\"application\\\/json\",\"etag\":\"7a8b\"}","0123456789abcdef01234567":"{\"type\":\"image\\\/png\",\"etag\":\"5e6f\"}","CD_1234567":"{\"type\":\"application\\\/json\",\"etag\":\"9c0d\"}","ActivityList":"{\"etag\":\"1a2b\",\"type\":\"application\\\/json\"}"}"#;
 
     /// An invented `ActivityList.json`.
-    const ACTIVITY_LIST: &str = r#"{"Activities":[]}"#;
+    const ACTIVITY_LIST_TEXT: &str = r#"{"Activities":[]}"#;
 
-    /// The file name of the resource of [`INDEX`] that holds the invented device id.
+    /// The file name of the resource of [`INDEX_TEXT`] that holds the invented device id.
     const DEVICE_FILE: &str = "CD_1234567.json";
 
     /// The invented device id in [`DEVICE_FILE`], which no progress line may show.
@@ -463,17 +507,17 @@ mod tests {
     const DEVICE: &str = r#"{"Device":{}}"#;
 
     /// An invented `Settings.json`.
-    const SETTINGS: &str = r#"{"Language":"en"}"#;
+    const SETTINGS_TEXT: &str = r#"{"Language":"en"}"#;
 
     /// The status code the Touch answers a file request with while the flag is not set.
     const PRODUCTION_MODE_CODE: &str = "594";
 
     /// The files the fake remote holds, by name, in the order a read requests them.
     const FILES: [(&str, &str); 4] = [
-        (INDEX_FILE, INDEX),
-        ("ActivityList.json", ACTIVITY_LIST),
+        (INDEX, INDEX_TEXT),
+        (ACTIVITY_LIST, ACTIVITY_LIST_TEXT),
         (DEVICE_FILE, DEVICE),
-        ("Settings.json", SETTINGS),
+        (SETTINGS, SETTINGS_TEXT),
     ];
 
     /// Returns the answer of a remote that holds [`FILES`] to the file `request`, with the file
@@ -503,11 +547,7 @@ mod tests {
     fn flag_opens(session: &Session<FakeRemote>) -> Vec<String> {
         session
             .transport()
-            .sent
-            .iter()
-            .filter(|sent| {
-                sent.first() == Some(&SERVICE) && sent[COMMAND_OFFSET] == Command::Open.byte()
-            })
+            .frames_of(Command::Open)
             .filter_map(|open| match decode_parameters(open).unwrap().as_slice() {
                 [frame::Value::Text(path), frame::Value::Text(mode), ..] if path == FLAG_PATH => {
                     Some(mode.clone())
@@ -578,7 +618,7 @@ mod tests {
     /// Freebeam's request had on the Touch.
     #[test]
     fn requests_the_index_with_the_bytes_the_touch_answered() {
-        let request = file_request(RESOURCES_PATH, INDEX_FILE);
+        let request = file_request(RESOURCES_PATH, INDEX);
         assert_eq!(request.len(), LOGGED_REQUEST_LENGTH);
         assert!(request.starts_with(LOGGED_FIRST_PACKET));
         assert_eq!(&request[PACKET_PAYLOAD..], LOGGED_SECOND_PACKET);
@@ -590,8 +630,8 @@ mod tests {
         let remote = FakeRemote::default()
             .with_hlapi(|request| format!("Response,{{\"seen\":\"{request}\"}}"));
         let mut session = Session::connect(remote).unwrap();
-        let answer = request_file(&mut session, INDEX_FILE).unwrap();
-        let request = file_request(RESOURCES_PATH, INDEX_FILE);
+        let answer = request_file(&mut session, INDEX).unwrap();
+        let request = file_request(RESOURCES_PATH, INDEX);
         assert_eq!(answer, format!("Response,{{\"seen\":\"{request}\"}}"));
         assert_eq!(
             session.transport().written,
@@ -616,10 +656,10 @@ mod tests {
             written(&session),
             [
                 entry(FLAG_PATH, FLAG_SET),
-                entry(HLAPI_PATH, INDEX_FILE),
-                entry(HLAPI_PATH, "ActivityList.json"),
+                entry(HLAPI_PATH, INDEX),
+                entry(HLAPI_PATH, ACTIVITY_LIST),
                 entry(HLAPI_PATH, DEVICE_FILE),
-                entry(HLAPI_PATH, "Settings.json"),
+                entry(HLAPI_PATH, SETTINGS),
                 entry(FLAG_PATH, FLAG_CLEARED),
             ]
         );
@@ -639,7 +679,7 @@ mod tests {
         };
         let mut session = flag_session(FakeRemote::default(), move |request| {
             let name = file_name(request);
-            let content = if name == INDEX_FILE {
+            let content = if name == INDEX {
                 TOUCH_INDEX.to_owned()
             } else {
                 json!({ "File": name }).to_string()
@@ -648,7 +688,7 @@ mod tests {
         });
         let files = read_with_flag(&mut session, &AtomicBool::new(false), |_| {}).unwrap();
         let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
-        assert_eq!(names[0], INDEX_FILE);
+        assert_eq!(names[0], INDEX);
         assert_eq!(names[1..], TOUCH_INDEX_JSON_FILES);
         assert_eq!(files[0].content, TOUCH_INDEX);
         assert_eq!(flag_opens(&session), CLEARED_OPENS);
@@ -659,7 +699,7 @@ mod tests {
     #[test]
     fn clears_the_flag_when_a_file_request_fails() {
         let mut session = flag_session(FakeRemote::default(), |request| {
-            if request.ends_with("Settings.json") {
+            if request.ends_with(SETTINGS) {
                 TOUCH_PRODUCTION_MODE_ANSWER.to_owned()
             } else {
                 answer_with_file(request)
@@ -708,14 +748,14 @@ mod tests {
             written(&session),
             [
                 entry(FLAG_PATH, FLAG_SET),
-                entry(HLAPI_PATH, INDEX_FILE),
+                entry(HLAPI_PATH, INDEX),
                 entry(FLAG_PATH, FLAG_CLEARED),
             ]
         );
         assert_eq!(flag_opens(&session), CLEARED_OPENS);
     }
 
-    /// A read cancelled before it starts writes nothing.
+    /// A read canceled before it starts writes nothing.
     #[test]
     fn writes_nothing_when_cancelled_before_the_start() {
         let mut session = flag_session(FakeRemote::default(), answer_with_file);
@@ -886,6 +926,22 @@ mod tests {
         ));
     }
 
+    /// A read's files become a set and come back from it unchanged, in the order of their names.
+    #[test]
+    fn turns_files_into_a_set_and_back() {
+        let files: Vec<ConfigurationFile> = FILES
+            .map(|(name, content)| ConfigurationFile {
+                name: name.to_owned(),
+                content: content.to_owned(),
+            })
+            .into();
+        let set = ConfigurationFile::into_set(files.clone());
+        assert_eq!(set.get(DEVICE_FILE), Some(DEVICE));
+        let mut sorted = files;
+        sorted.sort_by(|one, other| one.name.cmp(&other.name));
+        assert_eq!(ConfigurationFile::all_in(&set), sorted);
+    }
+
     /// The progress lines mask names that hold an id.
     #[test]
     fn masks_file_names_in_the_progress() {
@@ -895,7 +951,7 @@ mod tests {
             lines.push(line.to_owned());
         })
         .unwrap();
-        assert!(lines.iter().any(|line| line.contains("ActivityList.json")));
+        assert!(lines.iter().any(|line| line.contains(ACTIVITY_LIST)));
         assert!(
             lines
                 .iter()

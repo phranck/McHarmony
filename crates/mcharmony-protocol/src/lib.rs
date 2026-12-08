@@ -8,8 +8,11 @@
 //! [`capture_reverse_sync`] also runs a reverse sync, and writes nothing to the remote but hlapi
 //! requests. [`read_configuration`] reads the configuration files. It writes nothing but hlapi
 //! requests and the developer flag `/tde/enable`, which it sets for the read and clears
-//! afterwards. [`reset_developer_flag`] only clears that flag. [`store_new_file`] stores what
-//! a tool read in a new file.
+//! afterwards. [`reset_developer_flag`] only clears that flag. [`restore_configuration`] reads
+//! the configuration as [`read_configuration`] does, hands it to its caller to save, and then
+//! restores a backup through a full sync, which writes nothing but hlapi requests.
+//! [`check_backup`] checks a backup without talking to a remote.
+//! [`store_new_file`] stores what a tool read in a new file.
 //!
 //! The `fixtures` feature adds the `fixtures` module, what the measured Touch reported, for the
 //! tests of other crates.
@@ -25,13 +28,14 @@ mod frame;
 mod hid;
 mod hlapi;
 mod proxy;
+mod restore;
 mod sequence;
 mod session;
 mod store;
 mod sysinfo;
 mod transport;
 
-pub use capture::{CaptureError, CaptureSummary, capture_reverse_sync};
+pub use capture::{CaptureError, CaptureSummary, capture_reverse_sync, mask};
 pub use configuration::{
     ConfigurationError, ConfigurationFile, read_configuration, reset_developer_flag,
 };
@@ -39,6 +43,7 @@ pub use error::{Error, TransportError};
 pub use frame::{Command, RefusalCode};
 pub use hidapi::HidApi;
 pub use proxy::Outcome;
+pub use restore::{AbortResult, RestoreError, SaveError, check_backup, restore_configuration};
 pub use store::store_new_file;
 pub use sysinfo::{Model, SysInfo};
 

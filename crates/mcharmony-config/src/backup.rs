@@ -99,8 +99,8 @@ mod tests {
         assert_eq!(opened, files);
         for name in [
             DEVICE_LIST,
-            fixtures::CONTEXT,
-            fixtures::PROTOCOL_LIST,
+            crate::CONTEXT,
+            crate::PROTOCOL_LIST,
             fixtures::LINEUP,
             fixtures::FAVORITES,
         ] {
