@@ -157,6 +157,9 @@ pub struct Texts {
     pub rename_hint: &'static str,
     /// Label in front of a key's name in the title of the editor of its presses.
     pub key_label: &'static str,
+    /// Stands between [`Texts::key_label`] and the key's name in the title of the editor of its
+    /// presses.
+    pub key_title_separator: &'static str,
     /// Label of the choice for what a press of a key does.
     pub short_press_label: &'static str,
     /// The choice that makes a press of a key do nothing.
@@ -209,6 +212,7 @@ pub const ENGLISH: Texts = Texts {
     edit_failed: "The change could not be made.",
     rename_hint: "Return keeps the new name, Esc discards it.",
     key_label: "Key",
+    key_title_separator: " ",
     short_press_label: "Press",
     nothing_assigned: "Nothing",
 };
@@ -259,6 +263,7 @@ pub const GERMAN: Texts = Texts {
     edit_failed: "Die Änderung konnte nicht vorgenommen werden.",
     rename_hint: "Return übernimmt den neuen Namen, Esc verwirft ihn.",
     key_label: "Taste",
+    key_title_separator: " ",
     short_press_label: "Druck",
     nothing_assigned: "Nichts",
 };

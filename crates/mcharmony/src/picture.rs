@@ -10,6 +10,7 @@
 
 use iced::widget::image::Handle;
 use iced::{Point, Rectangle, Size};
+use mcharmony_config::KeyName;
 use mcharmony_protocol::Model;
 
 use crate::keys::TouchKey;
@@ -185,11 +186,12 @@ impl Picture {
     }
 
     /// Returns the name the remote's configuration gives `key`, its `ButtonKey`, or `None` when
-    /// the picture has no such key.
+    /// the picture has no such key. The configuration crate reads its key names from the same
+    /// `buttons.json`, so every key of the picture has one.
     #[must_use]
-    pub fn key_name(self, key: TouchKey) -> Option<&'static str> {
+    pub fn key_name(self, key: TouchKey) -> Option<KeyName> {
         match self {
-            Self::HarmonyTouch => touch_entry(key).map(|entry| entry.name),
+            Self::HarmonyTouch => touch_entry(key).and_then(|entry| KeyName::of(entry.name)),
         }
     }
 
@@ -539,10 +541,13 @@ mod tests {
     /// [`Picture::key_named`], and a key the picture does not have gives none.
     #[test]
     fn names_a_key_as_the_configuration_does() {
-        assert_eq!(Picture::HarmonyTouch.key_name(OK), Some("Select"));
+        assert_eq!(Picture::HarmonyTouch.key_name(OK), KeyName::of("Select"));
         for entry in &TOUCH_KEYS {
             let name = Picture::HarmonyTouch.key_name(entry.key).expect("a name");
-            assert_eq!(Picture::HarmonyTouch.key_named(name), Some(entry.key));
+            assert_eq!(
+                Picture::HarmonyTouch.key_named(name.as_str()),
+                Some(entry.key)
+            );
         }
         assert_eq!(Picture::HarmonyTouch.key_name(TouchKey("keypad")), None);
     }

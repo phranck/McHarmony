@@ -49,6 +49,7 @@ impl Configuration {
                     order,
                 } = entry.device;
                 let id = DeviceId(id);
+                let map = maps.devices.remove(&id);
                 let device = Device {
                     id,
                     name,
@@ -60,7 +61,8 @@ impl Configuration {
                         .into_iter()
                         .map(|command| Command { name: command.name })
                         .collect(),
-                    buttons: maps.devices.remove(&id).unwrap_or_default(),
+                    has_button_map: map.is_some(),
+                    buttons: map.unwrap_or_default(),
                 };
                 (order, device)
             })
@@ -153,11 +155,13 @@ fn activity_of(activity: RawActivity, maps: &mut ButtonMaps) -> Activity {
             devices.push(device);
         }
     }
+    let map = maps.activities.remove(&id);
     Activity {
         id,
         name: activity.name,
         devices,
-        buttons: maps.activities.remove(&id).unwrap_or_default(),
+        has_button_map: map.is_some(),
+        buttons: map.unwrap_or_default(),
     }
 }
 
@@ -301,6 +305,39 @@ mod tests {
         );
         assert_eq!(buttons[5].button, Button::Gesture("SwipeUp".to_owned()));
         assert_eq!(buttons[5].double_press, Some(send(TV, "Guide")));
+    }
+
+    /// Activities and devices say whether `MapList.json` holds a map of theirs, an empty map
+    /// included, because only a map that exists can be edited.
+    #[test]
+    fn tells_which_activities_and_devices_have_a_button_map() {
+        let configuration = parsed();
+        let has_map = |id| {
+            configuration
+                .activity(id)
+                .is_some_and(|activity| activity.has_button_map)
+        };
+        assert!(has_map(WATCH_TV));
+        assert!(configuration.device(TV).is_some_and(|tv| tv.has_button_map));
+        assert!(
+            configuration
+                .device(RECEIVER)
+                .is_some_and(|receiver| !receiver.has_button_map)
+        );
+        let empty = parsed_with(
+            MAP_LIST,
+            r#"{"ButtonMaps":[{"__type":"ActivityButtonMap","ActivityId-":1000002,"Buttons":[]}]}"#,
+        );
+        assert!(
+            empty
+                .activity(LISTEN_TO_MUSIC)
+                .is_some_and(|activity| activity.has_button_map && activity.buttons.is_empty())
+        );
+        assert!(
+            empty
+                .activity(WATCH_TV)
+                .is_some_and(|activity| !activity.has_button_map)
+        );
     }
 
     /// A device's own map gives its button assignments, and a device without one has none.

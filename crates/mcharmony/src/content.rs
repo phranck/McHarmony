@@ -10,6 +10,7 @@ use mcharmony_config::{
     Action, Activity, ActivityId, Assignment, Button, Configuration, Device, DeviceId, Press,
 };
 
+use crate::editing::{EditedKey, SentCommand};
 use crate::folding::{CollapsedSections, SectionKind};
 use crate::icons::Icon;
 use crate::keys::{self, TouchKey};
@@ -70,8 +71,8 @@ pub struct NameDraft<'a> {
 /// The editor of what the presses of one key of the selection do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyEditor<'a> {
-    /// The key, which gets the ring of the edited key.
-    pub key: TouchKey,
+    /// The key, which gets the ring of the edited key, with the name the configuration gives it.
+    pub key: EditedKey,
     /// The editor's title, the key's name after [`Texts::key_label`].
     pub title: String,
     /// One choice for each kind of press, in the order press, long press, double press.
@@ -87,8 +88,13 @@ pub struct PressChoice<'a> {
     pub label: &'a str,
     /// What the press does now.
     pub current: Choice,
+    /// Whether the press can be chosen. A long and a double press can be chosen only once the
+    /// key has a press, because the remote makes a lone long press the key's press.
+    pub enabled: bool,
     /// What the press can do instead: nothing first, then every command of the devices the
     /// selection's button map may send to, device by device in the order of the selection.
+    /// Nothing is left out for the press while a long or a double press needs it, and the list is
+    /// empty while the press cannot be chosen.
     pub options: Vec<Choice>,
 }
 
@@ -97,7 +103,7 @@ pub struct PressChoice<'a> {
 pub struct Choice {
     /// The device and the name of the command the press sends, or `None` when it sends none,
     /// which is the choice of nothing and a press that runs a function of the remote.
-    pub command: Option<(DeviceId, String)>,
+    pub command: Option<SentCommand>,
     /// What the choice is called, as the detail column describes an action.
     pub label: String,
 }
@@ -371,64 +377,72 @@ pub fn marked_keys(configuration: &Configuration, selection: Selection) -> Vec<T
         .collect()
 }
 
-/// Every kind of press, in the order the editor of a key lists them.
-const PRESSES: [Press; 3] = [Press::Short, Press::Long, Press::Double];
-
-/// Stands between a label and a key's name in the title of the editor of a key.
-const KEY_TITLE_SEPARATOR: &str = " ";
-
-/// Builds the editor of the presses of `key` in the button map of `selection`, or `None` when
-/// the picture has no such key or `configuration` does not hold the selection.
+/// Builds the editor of the presses of the key `edited` in the button map of `selection`, or
+/// `None` when `configuration` does not hold the selection.
 pub fn key_editor<'a>(
     texts: &'a Texts,
     configuration: &Configuration,
     selection: Selection,
-    key: TouchKey,
+    edited: EditedKey,
 ) -> Option<KeyEditor<'a>> {
-    let name = Picture::HarmonyTouch.key_name(key)?;
     let devices = match selection {
         Selection::Device(id) => vec![configuration.device(id)?.id],
         Selection::Activity(id) => configuration.activity(id)?.devices.clone(),
     };
-    let options: Vec<_> = std::iter::once(nothing(texts))
-        .chain(
-            devices
-                .iter()
-                .filter_map(|id| configuration.device(*id))
-                .flat_map(|device| {
-                    device.commands.iter().map(|command| {
-                        choice(
-                            texts,
-                            configuration,
-                            &Action::Command {
-                                device: device.id,
-                                command: command.name.clone(),
-                            },
-                        )
-                    })
-                }),
-        )
+    let commands: Vec<_> = devices
+        .iter()
+        .filter_map(|id| configuration.device(*id))
+        .flat_map(|device| {
+            device.commands.iter().map(|command| {
+                choice(
+                    texts,
+                    configuration,
+                    &Action::Command {
+                        device: device.id,
+                        command: command.name.clone(),
+                    },
+                )
+            })
+        })
         .collect();
+    let name = edited.name.as_str();
     let assignment = assignments(configuration, selection)
         .iter()
         .find(|assignment| matches!(&assignment.button, Button::Key(button) if button == name));
-    let presses = PRESSES
+    let action = |press| assignment.and_then(|assignment| assignment.action(press));
+    let has_press = action(Press::Short).is_some();
+    let needs_press = [Press::Long, Press::Double]
         .into_iter()
-        .map(|press| PressChoice {
-            press,
-            label: press_label(texts, press),
-            current: assignment
-                .and_then(|assignment| assignment.presses().find(|(kind, _)| *kind == press))
-                .map_or_else(
+        .any(|press| action(press).is_some());
+    let presses = Press::ALL
+        .into_iter()
+        .map(|press| {
+            let enabled = press == Press::Short || has_press;
+            let can_do_nothing = press != Press::Short || !needs_press;
+            let options = if enabled {
+                can_do_nothing
+                    .then(|| nothing(texts))
+                    .into_iter()
+                    .chain(commands.iter().cloned())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            PressChoice {
+                press,
+                label: press_label(texts, press),
+                current: action(press).map_or_else(
                     || nothing(texts),
-                    |(_, action)| choice(texts, configuration, action),
+                    |action| choice(texts, configuration, action),
                 ),
-            options: options.clone(),
+                enabled,
+                options,
+            }
         })
         .collect();
     Some(KeyEditor {
-        key,
-        title: format!("{}{KEY_TITLE_SEPARATOR}{name}", texts.key_label),
+        key: edited,
+        title: format!("{}{}{name}", texts.key_label, texts.key_title_separator),
         presses,
     })
 }

@@ -51,6 +51,9 @@ pub struct Device {
     /// What the keys and touch screen buttons do while the device is shown on its own, from its
     /// `DeviceButtonMap`, in the order of `MapList.json`. Empty when the device has no map.
     pub buttons: Vec<Assignment>,
+    /// Whether `MapList.json` holds a `DeviceButtonMap` of the device, an empty one included.
+    /// Only a map that exists can be edited.
+    pub has_button_map: bool,
 }
 
 /// One command of a device.
@@ -72,6 +75,9 @@ pub struct Activity {
     /// What the keys and touch screen buttons do during the activity, from its
     /// `ActivityButtonMap`, in the order of `MapList.json`. Empty when the activity has no map.
     pub buttons: Vec<Assignment>,
+    /// Whether `MapList.json` holds an `ActivityButtonMap` of the activity, an empty one
+    /// included. Only a map that exists can be edited.
+    pub has_button_map: bool,
 }
 
 /// What one key, touch screen button or gesture does.
@@ -91,13 +97,19 @@ impl Assignment {
     /// Returns what each kind of press of the button does, in the order press, long press,
     /// double press, leaving out every press that does nothing.
     pub fn presses(&self) -> impl Iterator<Item = (Press, &Action)> {
-        [
-            (Press::Short, &self.press),
-            (Press::Long, &self.long_press),
-            (Press::Double, &self.double_press),
-        ]
-        .into_iter()
-        .filter_map(|(press, action)| action.as_ref().map(|action| (press, action)))
+        Press::ALL
+            .into_iter()
+            .filter_map(|press| self.action(press).map(|action| (press, action)))
+    }
+
+    /// Returns what `press` of the button does, or `None` when it does nothing.
+    #[must_use]
+    pub fn action(&self, press: Press) -> Option<&Action> {
+        match press {
+            Press::Short => self.press.as_ref(),
+            Press::Long => self.long_press.as_ref(),
+            Press::Double => self.double_press.as_ref(),
+        }
     }
 }
 
@@ -110,6 +122,11 @@ pub enum Press {
     Long,
     /// A double press, [`Assignment::double_press`].
     Double,
+}
+
+impl Press {
+    /// Every kind of press, in the order of a button's fields: press, long press, double press.
+    pub const ALL: [Self; 3] = [Self::Short, Self::Long, Self::Double];
 }
 
 /// Something on the Touch that can be pressed.
@@ -174,6 +191,8 @@ mod tests {
                 (Press::Double, &command("Pause"))
             ]
         );
+        assert_eq!(assignment.action(Press::Double), Some(&command("Pause")));
+        assert_eq!(assignment.action(Press::Long), None);
         let idle = Assignment {
             press: None,
             double_press: None,

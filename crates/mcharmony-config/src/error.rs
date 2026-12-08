@@ -1,6 +1,7 @@
 //! The errors of parsing a configuration, of reading a backup and of editing the configuration.
 
 use crate::edit::MapOwner;
+use crate::key::KeyName;
 use crate::model::{ActivityId, DeviceId};
 
 /// Why a configuration or a backup could not be read, or an edit could not be applied.
@@ -40,6 +41,14 @@ pub enum Error {
         command: String,
     },
     /// An edit changes a button map the configuration does not hold.
-    #[error("the configuration has no button map of {0:?}")]
+    #[error("the configuration has no button map of {0}")]
     NoButtonMap(MapOwner),
+    /// An edit gives a key a long or a double press while the key has no press, which the
+    /// remote's loader would turn into the key's press.
+    #[error("the key {0} needs a press before it can have a long or a double press")]
+    PressMissing(KeyName),
+    /// An edit removes the press of a key whose long or double press does something, which would
+    /// leave that press without the press beside it.
+    #[error("the press of the key {0} stays while its long or double press does something")]
+    PressNeeded(KeyName),
 }

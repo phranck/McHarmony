@@ -4,13 +4,16 @@
 mod app;
 mod backup_file;
 mod content;
+mod editing;
 mod folding;
 mod fonts;
 mod icons;
+mod key_editor;
 mod keys;
 mod layout;
 mod picture;
 mod remote_read;
+mod stage;
 mod texts;
 mod theme;
 mod watcher;

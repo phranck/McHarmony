@@ -10,7 +10,8 @@ use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use mcharmony_config::{Configuration, ConfigurationFiles, Edit, MapOwner, Press};
 
 use crate::backup_file::{self, FileOutcome, OpenedBackup};
-use crate::content::{self, Choice, Content, NameDraft, Selection, Sidebar, Status};
+use crate::content::{self, Content, Selection, Sidebar, Status};
+use crate::editing::{self, Editing, SentCommand};
 use crate::folding::{CollapsedSections, SectionKind};
 use crate::keys::TouchKey;
 use crate::layout;
@@ -58,20 +59,8 @@ pub enum Message {
     CancelEditing,
     /// A key of the picture was clicked.
     KeyClicked(TouchKey),
-    /// This press of the key in the editor was given this choice.
-    Assign(Press, Choice),
-}
-
-/// What the window edits.
-#[derive(Debug, Default, PartialEq, Eq)]
-enum Editing {
-    /// Nothing. The state at start, after every selection and after every loaded configuration.
-    #[default]
-    Nothing,
-    /// The name of the selection, with the text typed so far.
-    Name(String),
-    /// What the presses of this key of the selection do.
-    Key(TouchKey),
+    /// This press of the key in the editor was chosen to send this command, or nothing.
+    Assign(Press, Option<SentCommand>),
 }
 
 /// Where a shown configuration came from.
@@ -218,19 +207,25 @@ impl App {
             Message::RemoteRead(outcome) => return self.finish_read(outcome),
             Message::CloseRequested => return self.close(),
             Message::StartRename => return self.start_rename(),
-            Message::NameChanged(text) => {
-                if let Editing::Name(draft) = &mut self.editing {
-                    *draft = text;
+            Message::NameChanged(text) => self.editing.change_name(text),
+            Message::KeepName => {
+                if let Some(edit) = self
+                    .selection
+                    .and_then(|selection| self.editing.keep_name(selection))
+                {
+                    self.apply(&edit);
                 }
             }
-            Message::KeepName => self.keep_name(),
             Message::CancelEditing => self.editing = Editing::Nothing,
-            Message::KeyClicked(key) => {
-                if self.editable_map().is_some() {
-                    self.editing = Editing::Key(key);
+            Message::KeyClicked(key) => self.open_key(key),
+            Message::Assign(press, command) => {
+                if let Some(edit) = self
+                    .editable_map()
+                    .and_then(|map| self.editing.assignment(map, press, command))
+                {
+                    self.apply(&edit);
                 }
             }
-            Message::Assign(press, choice) => self.assign(press, choice),
         }
         Task::none()
     }
@@ -238,11 +233,20 @@ impl App {
     /// Turns the detail's title into the field of a new name, holding the selection's name, and
     /// returns the task that focuses the field with its text selected.
     fn start_rename(&mut self) -> Task<Message> {
-        let Some(name) = self.selection_name() else {
+        let Some(name) = self.selection_name().map(str::to_owned) else {
             return Task::none();
         };
-        self.editing = Editing::Name(name.to_owned());
+        self.editing.start_rename(name);
         operation::focus(layout::NAME_FIELD).chain(operation::select_all(layout::NAME_FIELD))
+    }
+
+    /// Opens the editor of the presses of `key` of the shown picture, when the selection has a
+    /// button map and the picture names the key.
+    fn open_key(&mut self, key: TouchKey) {
+        let name = self.picture().and_then(|picture| picture.key_name(key));
+        if let (Some(name), Some(_)) = (name, self.editable_map()) {
+            self.editing.open_key(key, name);
+        }
     }
 
     /// Returns the name the configuration gives the selection, empty when it gives none, or `None`
@@ -256,58 +260,20 @@ impl App {
         Some(name.as_deref().unwrap_or_default())
     }
 
-    /// Gives the selection the typed name and closes the field, unless the name is nothing but
-    /// white space, which leaves the field open.
-    fn keep_name(&mut self) {
-        let (Editing::Name(draft), Some(selection)) = (&self.editing, self.selection) else {
-            return;
-        };
-        if !can_keep(draft) {
-            return;
-        }
-        let name = draft.clone();
-        let edit = match selection {
-            Selection::Device(device) => Edit::RenameDevice { device, name },
-            Selection::Activity(activity) => Edit::RenameActivity { activity, name },
-        };
-        self.apply(&edit);
-        self.editing = Editing::Nothing;
-    }
-
-    /// Makes `press` of the edited key do what `choice` says: send its command, or nothing.
-    fn assign(&mut self, press: Press, choice: Choice) {
-        let (Editing::Key(key), Some(map)) = (&self.editing, self.editable_map()) else {
-            return;
-        };
-        let Some(name) = Picture::HarmonyTouch.key_name(*key) else {
-            return;
-        };
-        let key = name.to_owned();
-        let edit = match choice.command {
-            Some((device, command)) => Edit::Assign {
-                map,
-                key,
-                press,
-                device,
-                command,
-            },
-            None => Edit::Unassign { map, key, press },
-        };
-        self.apply(&edit);
-    }
-
     /// Returns the button map of the selection when the configuration holds it, which a click
     /// on a key edits, or `None`.
     fn editable_map(&self) -> Option<MapOwner> {
-        let map = match self.selection? {
-            Selection::Device(id) => MapOwner::Device(id),
-            Selection::Activity(id) => MapOwner::Activity(id),
-        };
-        self.loaded
-            .as_ref()?
-            .files
-            .has_button_map(map)
-            .then_some(map)
+        editing::editable_map(&self.loaded.as_ref()?.configuration, self.selection?)
+    }
+
+    /// Returns the picture in the middle of the window: the connected remote's, else the Touch's
+    /// while a configuration is shown, else none.
+    fn picture(&self) -> Option<Picture> {
+        match (&self.remote, &self.loaded) {
+            (RemoteState::Identified(info), _) => Some(Picture::of(info.model)),
+            (_, Some(_)) => Some(Picture::HarmonyTouch),
+            (_, None) => None,
+        }
     }
 
     /// Applies `edit` to the shown files, parses them again and marks them as not saved. An edit
@@ -491,14 +457,10 @@ impl App {
                 (texts.firmware_label, &info.firmware),
             ]),
         };
-        let picture = match (&self.remote, &self.loaded) {
-            (RemoteState::Identified(info), _) => Some(Picture::of(info.model)),
-            (_, Some(_)) => Some(Picture::HarmonyTouch),
-            (_, None) => None,
-        };
-        let key_editor = match (&self.editing, &self.loaded, self.selection) {
-            (Editing::Key(key), Some(loaded), Some(selection)) => {
-                content::key_editor(texts, &loaded.configuration, selection, *key)
+        let picture = self.picture();
+        let key_editor = match (self.editing.edited_key(), &self.loaded, self.selection) {
+            (Some(edited), Some(loaded), Some(selection)) => {
+                content::key_editor(texts, &loaded.configuration, selection, edited)
             }
             _ => None,
         };
@@ -530,13 +492,7 @@ impl App {
             sidebar,
             detail,
             unsaved: self.loaded.as_ref().is_some_and(|loaded| loaded.unsaved),
-            name_draft: match &self.editing {
-                Editing::Name(draft) => Some(NameDraft {
-                    text: draft,
-                    can_keep: can_keep(draft),
-                }),
-                Editing::Nothing | Editing::Key(_) => None,
-            },
+            name_draft: self.editing.name_draft(),
             editable_keys: self.editable_map().is_some(),
             key_editor,
         }
@@ -600,11 +556,6 @@ fn window_message(event: &Event) -> Option<Message> {
     }
 }
 
-/// Returns whether `draft` can become a name, which it can when it holds more than white space.
-fn can_keep(draft: &str) -> bool {
-    !draft.trim().is_empty()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,6 +563,7 @@ mod tests {
         Choice, Detail, DetailRow, Disclosure, KeyEditor, NameDraft, PressChoice, Section,
         SectionBody, SidebarRow,
     };
+    use crate::editing::EditedKey;
     use crate::icons::Icon;
     use crate::keys::TouchKey;
     use crate::texts::{ENGLISH, GERMAN};
@@ -622,7 +574,7 @@ mod tests {
         WATCH_TV, WATCH_TV_NAME,
     };
     use mcharmony_config::{BACKUP_FILE_EXTENSION, DEVICE_LIST, MAP_LIST};
-    use mcharmony_config::{DeviceId, Press};
+    use mcharmony_config::{DeviceId, KeyName, Press};
     use mcharmony_protocol::fixtures::{TOUCH_FIRMWARE, touch};
 
     /// Name of the backup file the tests open, before its extension.
@@ -1444,6 +1396,11 @@ mod tests {
         }
     }
 
+    /// The message that makes `press` of the edited key send `command` of `device`.
+    fn assign(press: Press, device: DeviceId, command: &str) -> Message {
+        Message::Assign(press, Some((device, command.to_owned())))
+    }
+
     /// The choice that makes a press send `command` of `device`, called `device_name`.
     fn command(device: DeviceId, device_name: &str, command: &str) -> Choice {
         Choice {
@@ -1466,33 +1423,71 @@ mod tests {
         assert!(app.content().editable_keys);
         send(&mut app, Message::KeyClicked(GUIDE));
         let editor = key_editor(&app);
-        assert_eq!(editor.key, GUIDE);
+        assert_eq!(
+            editor.key,
+            EditedKey {
+                key: GUIDE,
+                name: KeyName::of("Guide").expect("a key of the Touch")
+            }
+        );
         assert_eq!(editor.title, "Key Guide");
-        let options: Vec<_> = [nothing()]
+        let options: Vec<_> = [nothing()].into_iter().chain(watch_tv_commands()).collect();
+        assert_eq!(
+            editor.presses,
+            [
+                PressChoice {
+                    press: Press::Short,
+                    label: ENGLISH.short_press_label,
+                    current: nothing(),
+                    enabled: true,
+                    options,
+                },
+                PressChoice {
+                    press: Press::Long,
+                    label: ENGLISH.long_press_label,
+                    current: nothing(),
+                    enabled: false,
+                    options: Vec::new(),
+                },
+                PressChoice {
+                    press: Press::Double,
+                    label: ENGLISH.double_press_label,
+                    current: nothing(),
+                    enabled: false,
+                    options: Vec::new(),
+                },
+            ]
+        );
+    }
+
+    /// Every command of the devices of Watch TV, the TV's first, as the editor of a key offers
+    /// them.
+    fn watch_tv_commands() -> Vec<Choice> {
+        ["PowerOn", "PowerOff", "InputHdmi1", "Guide", "ChannelUp"]
+            .map(|name| command(TV, TV_NAME, name))
             .into_iter()
-            .chain(
-                ["PowerOn", "PowerOff", "InputHdmi1", "Guide", "ChannelUp"]
-                    .map(|name| command(TV, TV_NAME, name)),
-            )
             .chain(
                 ["PowerToggle", "VolumeUp", "VolumeDown", "Mute"]
                     .map(|name| command(RECEIVER, RECEIVER_NAME, name)),
             )
+            .collect()
+    }
+
+    /// Once the key has a press, its long and double press can be chosen, and its press no longer
+    /// offers nothing while the long press does something.
+    #[test]
+    fn offers_a_long_and_a_double_press_beside_a_press() {
+        let mut app = selecting(Selection::Activity(WATCH_TV));
+        send(&mut app, Message::KeyClicked(GUIDE));
+        send(&mut app, assign(Press::Short, TV, "Guide"));
+        let enabled: Vec<_> = key_editor(&app)
+            .presses
+            .iter()
+            .map(|choice| choice.enabled)
             .collect();
-        assert_eq!(
-            editor.presses,
-            [
-                (Press::Short, ENGLISH.short_press_label),
-                (Press::Long, ENGLISH.long_press_label),
-                (Press::Double, ENGLISH.double_press_label),
-            ]
-            .map(|(press, label)| PressChoice {
-                press,
-                label,
-                current: nothing(),
-                options: options.clone(),
-            })
-        );
+        assert_eq!(enabled, [true, true, true]);
+        send(&mut app, assign(Press::Long, TV, "ChannelUp"));
+        assert_eq!(key_editor(&app).presses[0].options, watch_tv_commands());
     }
 
     /// The editor shows what the presses of an assigned key do now, and a device's key offers
@@ -1516,7 +1511,12 @@ mod tests {
         );
         let mut app = selecting(Selection::Device(TV));
         send(&mut app, Message::KeyClicked(GUIDE));
-        assert_eq!(key_editor(&app).presses[0].options.len(), 6);
+        let tv_commands = fixtures::files();
+        let tv_commands = Configuration::parse(&tv_commands)
+            .expect("the fixtures parse")
+            .device(TV)
+            .map_or(0, |tv| tv.commands.len());
+        assert_eq!(key_editor(&app).presses[0].options.len(), 1 + tv_commands);
     }
 
     /// Choosing a command for a press assigns it in the files a backup saves: the key gets its
@@ -1525,10 +1525,7 @@ mod tests {
     fn assigns_a_command_to_a_press() {
         let mut app = selecting(Selection::Activity(WATCH_TV));
         send(&mut app, Message::KeyClicked(GUIDE));
-        send(
-            &mut app,
-            Message::Assign(Press::Short, command(TV, TV_NAME, "Guide")),
-        );
+        send(&mut app, assign(Press::Short, TV, "Guide"));
         assert_eq!(marked_keys(&app), ["volumeUp", "mute", "guide"]);
         assert_eq!(
             key_editor(&app).presses[0].current,
@@ -1546,11 +1543,27 @@ mod tests {
     fn removes_what_a_press_does() {
         let mut app = selecting(Selection::Activity(WATCH_TV));
         send(&mut app, Message::KeyClicked(MUTE));
-        send(&mut app, Message::Assign(Press::Long, nothing()));
+        send(&mut app, Message::Assign(Press::Long, None));
         assert_eq!(key_editor(&app).presses[1].current, nothing());
-        send(&mut app, Message::Assign(Press::Short, nothing()));
+        send(&mut app, Message::Assign(Press::Short, None));
         assert_eq!(marked_keys(&app), ["volumeUp"]);
         assert!(app.content().unsaved);
+    }
+
+    /// An edit the configuration refuses, such as removing the press of a key beside its long
+    /// press, leaves the configuration as it is and reports [`Texts::edit_failed`].
+    #[test]
+    fn reports_an_edit_that_cannot_be_made() {
+        let mut app = selecting(Selection::Activity(WATCH_TV));
+        send(&mut app, Message::KeyClicked(MUTE));
+        send(&mut app, Message::Assign(Press::Short, None));
+        let content = app.content();
+        assert_eq!(content.problem, Some(ENGLISH.edit_failed));
+        assert!(!content.unsaved);
+        assert_eq!(
+            key_editor(&app).presses[0].current,
+            command(RECEIVER, RECEIVER_NAME, "Mute")
+        );
     }
 
     /// The keys of a device without a button map cannot be clicked, so a click opens nothing.
