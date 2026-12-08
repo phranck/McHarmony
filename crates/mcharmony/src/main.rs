@@ -4,6 +4,7 @@
 mod app;
 mod backup_file;
 mod content;
+mod folding;
 mod fonts;
 mod icons;
 mod keys;

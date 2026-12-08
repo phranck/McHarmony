@@ -33,6 +33,10 @@ pub enum Icon {
     HandTap,
     /// `hand-swipe-right`: a hand swiping, for the gestures.
     HandSwipeRight,
+    /// `caret-down`: a triangle pointing down, for a section that is open.
+    CaretDown,
+    /// `caret-right`: a triangle pointing right, for a section that is collapsed.
+    CaretRight,
 }
 
 impl Icon {
@@ -50,6 +54,8 @@ impl Icon {
             Self::HandSwipeRight => {
                 include_bytes!(duotone_file!("hand-swipe-right"))
             }
+            Self::CaretDown => include_bytes!(duotone_file!("caret-down")),
+            Self::CaretRight => include_bytes!(duotone_file!("caret-right")),
         }
     }
 

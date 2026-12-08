@@ -8,7 +8,8 @@
 use iced::border::{self, Border};
 use iced::widget::canvas::{Frame, Geometry, LineJoin, Path, Stroke};
 use iced::widget::{
-    Space, button, canvas, column, container, image, responsive, row, scrollable, stack, svg, text,
+    Space, button, canvas, column, container, image, mouse_area, responsive, row, scrollable,
+    stack, svg, text,
 };
 use iced::{Color, Element, Fill, Font, Padding, Rectangle, Renderer, Theme, mouse};
 
@@ -16,6 +17,7 @@ use crate::app::Message;
 use crate::content::{
     Content, Detail, DetailRow, Section, SectionBody, Sidebar, SidebarRow, Status,
 };
+use crate::folding::Fold;
 use crate::fonts;
 use crate::icons::Icon;
 use crate::keys::TouchKey;
@@ -351,17 +353,22 @@ fn detail_row<'a>(row: DetailRow) -> Element<'a, Message> {
 /// section's title band on top, and below it the body on [`theme::section_body_background`], with
 /// square corners at the top and the rounded corners of a control at the bottom. The body holds
 /// the section's rows laid out by `rows`, or its note, dimmed and moved in to where the title's
-/// icon starts. It has [`SPACING`] above its content and the same below it.
+/// icon starts. It has [`SPACING`] above its content and the same below it. A collapsed section
+/// is its title band alone.
 fn section_card<'a, Row>(
     section: Section<'a, Row>,
     rows: fn(Vec<Row>) -> Element<'a, Message>,
 ) -> Element<'a, Message> {
+    let title = section_title(section.icon, section.title, section.fold);
+    if let Fold::Collapsed(_) = section.fold {
+        return title;
+    }
     let body = match section.body {
         SectionBody::Rows(list) => rows(list),
         SectionBody::Note(note) => inset(dimmed(note)),
     };
     column![
-        section_title(section.icon, section.title),
+        title,
         container(body)
             .padding(Padding {
                 top: SPACING,
@@ -383,24 +390,51 @@ fn section_card<'a, Row>(
 /// with the rounded corners of a control at the top and square corners at the bottom, where the
 /// card's body joins it. Its icon starts where the text of a row starts, its text follows after
 /// [`ICON_GAP`], and both sit centered on the band's middle.
-fn section_title(icon: Icon, title: &str) -> Element<'_, Message> {
+///
+/// A band whose `fold` lets it collapse ends in a caret in the same color, [`Icon::CaretDown`]
+/// while the section is open and [`Icon::CaretRight`] while it is collapsed, and a click anywhere
+/// on it sends [`Message::ToggleSection`]. A collapsed section's band has the rounded corners of a
+/// control at the bottom as well, because no body joins it.
+fn section_title(icon: Icon, title: &str, fold: Fold) -> Element<'_, Message> {
     let color = *SECTION_TITLE_COLOR;
-    container(
-        row![
-            icon_beside_text(icon, color),
-            text(title).size(TEXT_SIZE).font(fonts::TITLE).color(color),
-        ]
-        .spacing(ICON_GAP)
-        .align_y(iced::Center),
-    )
-    .padding(label_padding(ROW_VERTICAL_PADDING))
-    .width(Fill)
-    .style(|theme: &Theme| {
-        container::Style::default()
-            .background(theme::section_title_background(theme))
-            .border(border::rounded(border::top(CONTROL_RADIUS)))
-    })
-    .into()
+    let (caret, corners, toggle) = match fold {
+        Fold::Fixed => (None, border::top(CONTROL_RADIUS), None),
+        Fold::Open(kind) => (
+            Some(Icon::CaretDown),
+            border::top(CONTROL_RADIUS),
+            Some(kind),
+        ),
+        Fold::Collapsed(kind) => (
+            Some(Icon::CaretRight),
+            border::radius(CONTROL_RADIUS),
+            Some(kind),
+        ),
+    };
+    let mut band = row![
+        icon_beside_text(icon, color),
+        text(title).size(TEXT_SIZE).font(fonts::TITLE).color(color),
+    ]
+    .spacing(ICON_GAP)
+    .align_y(iced::Center);
+    if let Some(caret) = caret {
+        band = band
+            .push(Space::new().width(Fill))
+            .push(icon_beside_text(caret, color));
+    }
+    let band = container(band)
+        .padding(label_padding(ROW_VERTICAL_PADDING))
+        .width(Fill)
+        .style(move |theme: &Theme| {
+            container::Style::default()
+                .background(theme::section_title_background(theme))
+                .border(border::rounded(corners))
+        });
+    match toggle {
+        Some(kind) => mouse_area(band)
+            .on_press(Message::ToggleSection(kind))
+            .into(),
+        None => band.into(),
+    }
 }
 
 /// An icon in front of ordinary text in a row that centers its items vertically: [`ICON_SIZE`]
