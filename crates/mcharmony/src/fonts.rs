@@ -34,6 +34,15 @@ pub const SCREEN: Font = Font {
     ..BODY
 };
 
+/// Barlow in its medium weight, for the texts on the remote's screen that the remote sets in the
+/// medium weight 500 of its own font: a favorite's small dial number, and a numpad key's digit and
+/// letters (`FONT_500_6PT`, `FONT_700_14PT` and `FONT_700_5PT` in `juniper/style.lua` of firmware
+/// 4.15.330, which all ask for weight 500).
+pub const SCREEN_MEDIUM: Font = Font {
+    weight: font::Weight::Medium,
+    ..BODY
+};
+
 /// Expands to the path of the Barlow file `$file`, relative to this source file. The folder is
 /// written here once, and every `include_bytes!` of a Barlow file goes through it.
 macro_rules! barlow_file {
@@ -54,9 +63,18 @@ const BOLD_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-Bold.ttf"));
 /// The file of Barlow Light, the weight of [`SCREEN`].
 const LIGHT_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-Light.ttf"));
 
+/// The file of Barlow Medium, the weight of [`SCREEN_MEDIUM`].
+const MEDIUM_FILE: &[u8] = include_bytes!(barlow_file!("Barlow-Medium.ttf"));
+
 /// The font files the window loads at start. A weight the window asks for without its file here
 /// is drawn by a fallback font.
-pub const FILES: [&[u8]; 4] = [REGULAR_FILE, SEMIBOLD_FILE, BOLD_FILE, LIGHT_FILE];
+pub const FILES: [&[u8]; 5] = [
+    REGULAR_FILE,
+    SEMIBOLD_FILE,
+    BOLD_FILE,
+    LIGHT_FILE,
+    MEDIUM_FILE,
+];
 
 /// How far the middle of [`BODY`]'s capital letters sits below the middle of its line, as a share
 /// of the font size.

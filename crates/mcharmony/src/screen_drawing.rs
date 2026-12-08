@@ -164,11 +164,15 @@ const COMMANDS_TOP_GAP: f32 = 6.0;
 /// Height of a command's row, without its divider.
 const COMMAND_ROW_HEIGHT: f32 = 65.0;
 
-/// Left edge of a command's label.
+/// Left edge of a command's label: the command window's left padding of 3
+/// (`juniper/activitycommands.lua:491`) plus the label's own left padding of 10 in
+/// `newMenuItem` (`juniper/style.lua:2716`).
 const COMMAND_LABEL_LEFT: f32 = 13.0;
 
-/// Font size of a command's label.
-const COMMAND_LABEL_SIZE: f32 = 14.0;
+/// Font size of a command's label, `FONT_300_9PT` of `juniper/style.lua:93`. `newMenuItem`
+/// (`juniper/style.lua:2802-2806`) takes a font only from its argument `font`, so the
+/// `fontType` that `newCommandButton` passes is never read.
+const COMMAND_LABEL_SIZE: f32 = 16.0;
 
 /// Space between the screen's sides and a command's divider.
 const COMMAND_LINE_INSET: f32 = 3.0;
@@ -548,7 +552,7 @@ fn favorites(painter: &mut Painter<'_>, numbers: &[String]) {
             number,
             (center, top + FAVORITE_NUMBER_MIDDLE),
             FAVORITE_NUMBER_SIZE,
-            fonts::BODY,
+            fonts::SCREEN_MEDIUM,
             Color::WHITE,
             Alignment::Center,
         );
@@ -568,7 +572,7 @@ fn numpad(painter: &mut Painter<'_>, keys: &[NumpadKey]) {
             key.label,
             (center, top + NUMPAD_DIGIT_MIDDLE),
             NUMPAD_DIGIT_SIZE,
-            fonts::BODY,
+            fonts::SCREEN_MEDIUM,
             Color::WHITE,
             Alignment::Center,
         );
@@ -577,7 +581,7 @@ fn numpad(painter: &mut Painter<'_>, keys: &[NumpadKey]) {
                 letters,
                 (center, top + NUMPAD_LETTERS_MIDDLE),
                 NUMPAD_LETTERS_SIZE,
-                fonts::BODY,
+                fonts::SCREEN_MEDIUM,
                 Color::WHITE,
                 Alignment::Center,
             );
