@@ -4,25 +4,38 @@
 //! right, and below it three columns: the sidebar with the devices and activities, the picture of
 //! the remote in the middle, and the detail of the selection on the right. The areas are set
 //! apart by their background and the space between them, without lines.
+//!
+//! While a key's presses are edited, their editor lies over the columns to the right of the
+//! remote's picture, at a height that follows the key's.
 
 use iced::border::{self, Border};
 use iced::widget::canvas::{Frame, Geometry, LineJoin, Path, Stroke};
 use iced::widget::{
-    Space, button, canvas, column, container, image, mouse_area, responsive, row, scrollable,
-    stack, svg, text,
+    Space, button, canvas, column, container, image, mouse_area, pick_list, responsive, row,
+    scrollable, stack, svg, text, text_input,
 };
-use iced::{Color, Element, Fill, Font, Padding, Rectangle, Renderer, Theme, mouse};
+use iced::{
+    Color, Element, Fill, FillPortion, Font, Padding, Point, Rectangle, Renderer, Shadow, Size,
+    Theme, Vector, mouse,
+};
 
 use crate::app::Message;
 use crate::content::{
-    Content, Detail, DetailRow, Disclosure, Section, SectionBody, Sidebar, SidebarRow, Status,
+    Content, Detail, DetailRow, KeyEditor, NameDraft, PressChoice, Section, SectionBody, Sidebar,
+    SidebarRow, Status,
 };
 use crate::fonts;
 use crate::icons::Icon;
 use crate::keys::TouchKey;
 use crate::picture::{FocusRings, Picture, Pictures};
 use crate::texts::Texts;
-use crate::theme::{self, CONTROL_LABEL_COLOR, SECTION_TITLE_COLOR};
+use crate::theme::{
+    self, CONTROL_LABEL_COLOR, EDITED_KEY_COLOR, POPOVER_SHADOW_COLOR, SECTION_TITLE_COLOR,
+};
+
+/// The id of the field in which the selection gets a new name, which the app focuses when the
+/// field opens.
+pub const NAME_FIELD: &str = "name";
 
 /// The style function of a button, such as iced's `button::text` or [`selected`].
 type ButtonStyle = fn(&Theme, button::Status) -> button::Style;
@@ -70,6 +83,39 @@ const ICON_GAP: f32 = 8.0;
 /// selected row leaves room around it.
 const ROW_VERTICAL_PADDING: f32 = 6.0;
 
+/// Space in logical pixels around the icon of a button that shows only an icon.
+const ICON_BUTTON_PADDING: f32 = 6.0;
+
+/// Width in logical pixels of the border of a text field and of a choice list.
+const FIELD_BORDER_WIDTH: f32 = 1.0;
+
+/// Space in logical pixels between the text of the name field and its border.
+const NAME_FIELD_PADDING: [f32; 2] = [4.0, 10.0];
+
+/// Space in logical pixels between the name field and the hint below it.
+const HINT_GAP: f32 = 4.0;
+
+/// Width in logical pixels of the editor of a key.
+const KEY_EDITOR_WIDTH: f32 = 300.0;
+
+/// Space in logical pixels between the remote's picture and the editor of a key beside it.
+const KEY_EDITOR_GAP: f32 = 12.0;
+
+/// Space in logical pixels between the label of a press and its choice list.
+const CHOICE_LABEL_GAP: f32 = 4.0;
+
+/// Space in logical pixels between a choice list's text and its border.
+const CHOICE_PADDING: [f32; 2] = [6.0, 10.0];
+
+/// How far the shadow under the editor of a key falls below it, in logical pixels.
+const POPOVER_SHADOW_OFFSET: f32 = 6.0;
+
+/// How far the shadow under the editor of a key blurs, in logical pixels.
+const POPOVER_SHADOW_BLUR: f32 = 22.0;
+
+/// How much wider than an assigned key's ring the ring of the edited key is drawn.
+const EDITED_RING_WIDTH_FACTOR: f32 = 1.6;
+
 /// Lays out the whole window: the top bar above the three columns.
 pub fn window<'a>(
     content: Content<'a>,
@@ -86,33 +132,52 @@ pub fn window<'a>(
         status,
         sidebar: sidebar_content,
         detail: detail_content,
+        unsaved,
+        name_draft,
+        editable_keys,
+        key_editor,
     } = content;
+    let edited_key = key_editor.as_ref().map(|editor| editor.key);
     let columns = row![
         container(sidebar(sidebar_content))
             .width(SIDEBAR_WIDTH)
             .height(Fill),
-        container(stage(picture, marked_keys, pictures, scale_factor))
-            .width(Fill)
-            .height(Fill)
-            .padding(PADDING),
-        container(detail(detail_content))
+        container(stage(
+            picture,
+            Keys {
+                marked: marked_keys,
+                edited: edited_key,
+                editable: editable_keys,
+            },
+            pictures,
+            scale_factor
+        ))
+        .width(Fill)
+        .height(Fill)
+        .padding(PADDING),
+        container(detail(detail_content, name_draft, texts))
             .width(DETAIL_WIDTH)
             .height(Fill),
     ];
+    let columns: Element<'a, Message> = match (picture, key_editor) {
+        (Some(picture), Some(editor)) => stack![columns, key_editor_beside(picture, editor)].into(),
+        _ => columns.into(),
+    };
     column![
-        header(texts, can_save, backup_name, problem, status),
+        header(texts, can_save, backup_name, unsaved, problem, status),
         columns
     ]
     .into()
 }
 
 /// The header, on a background darker than the window's: on the left the buttons that open and
-/// save a backup, the name of the opened backup and why the last opening or saving failed, on
-/// the right the remote's state.
+/// save a backup, the name of the opened backup, [`Texts::unsaved`] while `unsaved` is `true`,
+/// and why the last opening or saving failed, on the right the remote's state.
 fn header<'a>(
     texts: &'a Texts,
     can_save: bool,
     backup_name: Option<&'a str>,
+    unsaved: bool,
     problem: Option<&'a str>,
     status: Status<'a>,
 ) -> Element<'a, Message> {
@@ -143,6 +208,11 @@ fn header<'a>(
                 text(name).size(TEXT_SIZE),
             ]
             .spacing(SPACING),
+        ));
+    }
+    if unsaved {
+        bar = bar.push(capitals_centered(
+            text(texts.unsaved).size(TEXT_SIZE).style(text::warning),
         ));
     }
     if let Some(problem) = problem {
@@ -216,13 +286,25 @@ fn remote_status(status: Status<'_>) -> Element<'_, Message> {
     }
 }
 
+/// The keys of the picture that the stage draws or lets be clicked.
+struct Keys {
+    /// The keys that get a focus ring in [`theme::ACCENT`].
+    marked: Vec<TouchKey>,
+    /// The key whose presses the editor shows, which gets a wider ring in [`EDITED_KEY_COLOR`],
+    /// or `None`.
+    edited: Option<TouchKey>,
+    /// Whether a click on a key sends [`Message::KeyClicked`].
+    editable: bool,
+}
+
 /// The middle column: the remote's picture, filling the column's height and scaling with the
-/// window, with the screen drawn behind its display area and the focus ring of each of
-/// `marked_keys` drawn around its key, at the same scale as the picture. Empty while there is no
+/// window, with the screen drawn behind its display area, the focus ring of each marked key drawn
+/// around it and the ring of the edited key over them, at the same scale as the picture. While
+/// the keys are editable, a click on one sends [`Message::KeyClicked`]. Empty while there is no
 /// picture.
 fn stage(
     picture: Option<Picture>,
-    marked_keys: Vec<TouchKey>,
+    keys: Keys,
     pictures: &Pictures,
     scale_factor: f32,
 ) -> Element<'_, Message> {
@@ -245,11 +327,24 @@ fn stage(
         let remote = image(pictures.handle(picture, slot, scale_factor))
             .width(placement.size.width)
             .height(placement.size.height);
-        let rings = canvas(picture.focus_rings(&marked_keys, slot))
+        let rings = canvas(picture.focus_rings(&keys.marked, slot))
             .width(placement.size.width)
             .height(placement.size.height);
+        let edited = canvas(EditedRing(
+            picture.focus_rings(keys.edited.as_slice(), slot),
+        ))
+        .width(placement.size.width)
+        .height(placement.size.height);
+        let mut layers = stack![screen, remote, rings, edited];
+        if keys.editable {
+            layers = layers.push(
+                canvas(KeyPicker { picture, slot })
+                    .width(placement.size.width)
+                    .height(placement.size.height),
+            );
+        }
         container(
-            stack![screen, remote, rings]
+            layers
                 .width(placement.size.width)
                 .height(placement.size.height),
         )
@@ -272,25 +367,237 @@ impl canvas::Program<Message> for FocusRings {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let stroke = Stroke::default()
-            .with_color(theme::ACCENT)
-            .with_width(self.width)
-            .with_line_join(LineJoin::Round);
-        for ring in &self.strokes {
-            let path = Path::new(|builder| {
-                builder.move_to(ring.start);
-                for curve in &ring.curves {
-                    builder.bezier_curve_to(curve.control_a, curve.control_b, curve.end);
-                }
-                if ring.closed {
-                    builder.close();
-                }
-            });
-            frame.stroke(&path, stroke);
-        }
-        vec![frame.into_geometry()]
+        stroke_rings(self, renderer, bounds, theme::ACCENT, self.width)
     }
+}
+
+/// The ring of the key whose presses the editor shows.
+struct EditedRing(FocusRings);
+
+/// Strokes the ring in [`EDITED_KEY_COLOR`], [`EDITED_RING_WIDTH_FACTOR`] times as wide as an
+/// assigned key's ring, over the picture, whose top left corner is the canvas's.
+impl canvas::Program<Message> for EditedRing {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        stroke_rings(
+            &self.0,
+            renderer,
+            bounds,
+            EDITED_KEY_COLOR,
+            self.0.width * EDITED_RING_WIDTH_FACTOR,
+        )
+    }
+}
+
+/// Strokes the paths of `rings` in `color` and `width` on a canvas of `bounds`. Round joins keep
+/// the corner where two segments meet as smooth as the segments.
+fn stroke_rings(
+    rings: &FocusRings,
+    renderer: &Renderer,
+    bounds: Rectangle,
+    color: Color,
+    width: f32,
+) -> Vec<Geometry> {
+    let mut frame = Frame::new(renderer, bounds.size());
+    let stroke = Stroke::default()
+        .with_color(color)
+        .with_width(width)
+        .with_line_join(LineJoin::Round);
+    for ring in &rings.strokes {
+        let path = Path::new(|builder| {
+            builder.move_to(ring.start);
+            for curve in &ring.curves {
+                builder.bezier_curve_to(curve.control_a, curve.control_b, curve.end);
+            }
+            if ring.closed {
+                builder.close();
+            }
+        });
+        frame.stroke(&path, stroke);
+    }
+    vec![frame.into_geometry()]
+}
+
+/// An invisible layer over the picture fitted into `slot` that turns a click on a key into
+/// [`Message::KeyClicked`] and shows a pointing hand over every key.
+struct KeyPicker {
+    /// The picture under the layer.
+    picture: Picture,
+    /// The slot the picture is fitted into.
+    slot: Size,
+}
+
+impl KeyPicker {
+    /// Returns the key under the cursor, or `None` when the cursor is over no key or outside
+    /// `bounds`, the layer's.
+    fn key_under(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<TouchKey> {
+        let point = cursor.position_in(bounds)?;
+        self.picture.key_at(point, self.slot)
+    }
+}
+
+/// Sends [`Message::KeyClicked`] when the left button goes down over a key and draws nothing.
+impl canvas::Program<Message> for KeyPicker {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        event: &canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event else {
+            return None;
+        };
+        let key = self.key_under(bounds, cursor)?;
+        Some(canvas::Action::publish(Message::KeyClicked(key)).and_capture())
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        _renderer: &Renderer,
+        _theme: &Theme,
+        _bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        Vec::new()
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if self.key_under(bounds, cursor).is_some() {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+/// The editor of a key over the columns: to the right of the remote's picture, which the stage
+/// fits into its padded column, and as near to the height of the key's middle as the column's
+/// height allows. The space above and below the editor share the free height in the ratio of the
+/// key's distance from the top and from the bottom of the column.
+fn key_editor_beside(picture: Picture, editor: KeyEditor<'_>) -> Element<'_, Message> {
+    responsive(move |columns| {
+        let slot = Size::new(
+            columns.width - SIDEBAR_WIDTH - DETAIL_WIDTH - 2.0 * PADDING,
+            columns.height - 2.0 * PADDING,
+        );
+        let placement = picture.placement(slot);
+        let picture_origin = Point::new(
+            SIDEBAR_WIDTH + PADDING + (slot.width - placement.size.width) / 2.0,
+            (slot.height - placement.size.height) / 2.0,
+        );
+        let key_middle = picture
+            .key_area(editor.key, slot)
+            .map_or(slot.height / 2.0, |area| {
+                picture_origin.y + area.y + area.height / 2.0
+            })
+            .clamp(0.0, slot.height);
+        let card = key_editor_card(editor.clone());
+        container(
+            column![
+                Space::new().height(FillPortion(portion(key_middle))),
+                card,
+                Space::new().height(FillPortion(portion(slot.height - key_middle))),
+            ]
+            .height(Fill),
+        )
+        .padding(Padding {
+            top: PADDING,
+            bottom: PADDING,
+            left: picture_origin.x + placement.size.width + KEY_EDITOR_GAP,
+            right: 0.0,
+        })
+        .into()
+    })
+    .into()
+}
+
+/// Returns `length` in logical pixels as a share of [`FillPortion`], at least 1, so that a key at
+/// the very top or bottom still leaves the space on that side a share.
+fn portion(length: f32) -> u16 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the length is a window height, between 0 and far below u16::MAX"
+    )]
+    let share = length.round() as u16;
+    share.max(1)
+}
+
+/// The card of the editor of a key: a title band with the keyboard icon, the editor's title and
+/// a cross that closes it, and below it the choice of every press.
+fn key_editor_card(editor: KeyEditor<'_>) -> Element<'_, Message> {
+    let close = icon_button(Icon::Close, button::text, Some(Message::CancelEditing));
+    let body = column(editor.presses.into_iter().map(press_choice))
+        .spacing(SPACING)
+        .padding(Padding::from([0.0, CONTROL_HORIZONTAL_PADDING]));
+    container(column![
+        section_title(Icon::Keyboard, editor.title, Some(close), None, true),
+        container(body)
+            .padding(Padding {
+                top: SPACING,
+                bottom: PADDING,
+                ..Padding::ZERO
+            })
+            .width(Fill),
+    ])
+    .width(KEY_EDITOR_WIDTH)
+    .style(|theme: &Theme| {
+        container::Style::default()
+            .background(theme::section_body_background(theme))
+            .border(border::rounded(CONTROL_RADIUS))
+            .shadow(Shadow {
+                color: POPOVER_SHADOW_COLOR,
+                offset: Vector::new(0.0, POPOVER_SHADOW_OFFSET),
+                blur_radius: POPOVER_SHADOW_BLUR,
+            })
+    })
+    .into()
+}
+
+/// The choice of one press: its label, dimmed, above a list of what the press can do, which
+/// shows what it does now and sends [`Message::Assign`] with the chosen entry.
+fn press_choice(choice: PressChoice<'_>) -> Element<'_, Message> {
+    let press = choice.press;
+    column![
+        dimmed(choice.label),
+        pick_list(choice.options, Some(choice.current), move |chosen| {
+            Message::Assign(press, chosen)
+        })
+        .text_size(TEXT_SIZE)
+        .padding(Padding::from(CHOICE_PADDING))
+        .width(Fill)
+        .style(|theme: &Theme, status| {
+            let base = pick_list::default(theme, status);
+            pick_list::Style {
+                background: theme::header_background(theme).into(),
+                border: Border {
+                    radius: border::radius(CONTROL_RADIUS),
+                    width: FIELD_BORDER_WIDTH,
+                    ..base.border
+                },
+                ..base
+            }
+        }),
+    ]
+    .spacing(CHOICE_LABEL_GAP)
+    .into()
 }
 
 /// Places `content` in a stack so that its top left corner sits at the top left corner of
@@ -305,8 +612,12 @@ fn at<'a>(content: impl Into<Element<'a, Message>>, area: Rectangle) -> Element<
         .into()
 }
 
-/// The detail column: the name of the selection and its sections, or nothing.
-fn detail(detail: Option<Detail<'_>>) -> Element<'_, Message> {
+/// The detail column: the title of the selection and its sections, or nothing.
+fn detail<'a>(
+    detail: Option<Detail<'a>>,
+    name_draft: Option<NameDraft<'a>>,
+    texts: &'a Texts,
+) -> Element<'a, Message> {
     let Some(detail) = detail else {
         return Space::new().into();
     };
@@ -314,20 +625,83 @@ fn detail(detail: Option<Detail<'_>>) -> Element<'_, Message> {
         .sections
         .into_iter()
         .map(|section| section_card(section, detail_rows));
+    let title = match name_draft {
+        Some(draft) => name_field(draft, texts),
+        None => row![
+            text(detail.title)
+                .size(DETAIL_TITLE_SIZE)
+                .font(fonts::TITLE),
+            icon_button(Icon::Pencil, button::text, Some(Message::StartRename)),
+        ]
+        .spacing(SPACING)
+        .align_y(iced::Center)
+        .into(),
+    };
     scrollable(
-        container(
-            column![inset(
-                text(detail.title)
-                    .size(DETAIL_TITLE_SIZE)
-                    .font(fonts::TITLE)
-            )]
-            .extend(sections)
-            .spacing(PADDING),
-        )
-        .padding(PADDING)
-        .width(Fill),
+        container(column![inset(title)].extend(sections).spacing(PADDING))
+            .padding(PADDING)
+            .width(Fill),
     )
     .height(Fill)
+    .into()
+}
+
+/// The field of a new name in place of the detail's title, in the title's font: the typed text
+/// in a field with an accent border, which sends [`Message::NameChanged`] on every change and
+/// [`Message::KeepName`] on Return, a check mark that keeps the name while it can be kept, a
+/// cross that discards it, and the hint below.
+fn name_field<'a>(draft: NameDraft<'a>, texts: &'a Texts) -> Element<'a, Message> {
+    let field = text_input("", draft.text)
+        .id(NAME_FIELD)
+        .on_input(Message::NameChanged)
+        .on_submit(Message::KeepName)
+        .size(DETAIL_TITLE_SIZE)
+        .font(fonts::TITLE)
+        .padding(Padding::from(NAME_FIELD_PADDING))
+        .width(Fill)
+        .style(|theme: &Theme, status| text_input::Style {
+            background: theme::header_background(theme).into(),
+            border: Border {
+                radius: border::radius(CONTROL_RADIUS),
+                width: FIELD_BORDER_WIDTH,
+                color: theme::ACCENT,
+            },
+            ..text_input::default(theme, status)
+        });
+    column![
+        row![
+            field,
+            icon_button(
+                Icon::Check,
+                selected,
+                draft.can_keep.then_some(Message::KeepName)
+            ),
+            icon_button(Icon::Close, header_button, Some(Message::CancelEditing)),
+        ]
+        .spacing(SPACING)
+        .align_y(iced::Center),
+        dimmed(texts.rename_hint),
+    ]
+    .spacing(HINT_GAP)
+    .into()
+}
+
+/// A button that shows only `icon`, [`ICON_SIZE`] square in [`CONTROL_LABEL_COLOR`], drawn in
+/// `style` with the rounded corners of every control. It sends `message` when clicked, and is
+/// disabled while `message` is `None`.
+fn icon_button<'a>(
+    icon: Icon,
+    style: ButtonStyle,
+    message: Option<Message>,
+) -> Element<'a, Message> {
+    button(svg(icon.handle()).width(ICON_SIZE).height(ICON_SIZE).style(
+        |_theme: &Theme, _status| svg::Style {
+            color: Some(CONTROL_LABEL_COLOR),
+        },
+    ))
+    .padding(ICON_BUTTON_PADDING)
+    .style(rounded(style))
+    .on_press_maybe(message)
     .into()
 }
 
@@ -358,15 +732,22 @@ fn section_card<'a, Row>(
     section: Section<'a, Row>,
     rows: fn(Vec<Row>) -> Element<'a, Message>,
 ) -> Element<'a, Message> {
+    let color = *SECTION_TITLE_COLOR;
+    let caret = section
+        .disclosure
+        .map(|disclosure| icon_beside_text(disclosure.caret, color));
+    let toggle = section
+        .disclosure
+        .map(|disclosure| Message::ToggleSection(disclosure.kind));
     let body = match section.body {
         SectionBody::Rows(list) => rows(list),
         SectionBody::Note(note) => inset(dimmed(note)),
         SectionBody::Collapsed => {
-            return section_title(section.icon, section.title, section.disclosure, false);
+            return section_title(section.icon, section.title, caret, toggle, false);
         }
     };
     column![
-        section_title(section.icon, section.title, section.disclosure, true),
+        section_title(section.icon, section.title, caret, toggle, true),
         container(body)
             .padding(Padding {
                 top: SPACING,
@@ -389,15 +770,16 @@ fn section_card<'a, Row>(
 /// starts, its text follows after [`ICON_GAP`], and both sit centered on the band's middle.
 ///
 /// While `has_body` is `true` the band has square corners at the bottom, where the card's body
-/// joins it, and otherwise the rounded corners of a control there as well. A band with a
-/// `disclosure` ends in its caret in the same color, and a click anywhere on it sends
-/// [`Message::ToggleSection`] with the disclosure's kind.
-fn section_title(
+/// joins it, and otherwise the rounded corners of a control there as well. The band ends in
+/// `end` when there is one, such as the caret of a collapsible section, and a click anywhere on
+/// it sends `on_press` when there is one.
+fn section_title<'a>(
     icon: Icon,
-    title: &str,
-    disclosure: Option<Disclosure>,
+    title: impl text::IntoFragment<'a>,
+    end: Option<Element<'a, Message>>,
+    on_press: Option<Message>,
     has_body: bool,
-) -> Element<'_, Message> {
+) -> Element<'a, Message> {
     let color = *SECTION_TITLE_COLOR;
     let corners = if has_body {
         border::top(CONTROL_RADIUS)
@@ -410,10 +792,8 @@ fn section_title(
     ]
     .spacing(ICON_GAP)
     .align_y(iced::Center);
-    if let Some(disclosure) = disclosure {
-        band = band
-            .push(Space::new().width(Fill))
-            .push(icon_beside_text(disclosure.caret, color));
+    if let Some(end) = end {
+        band = band.push(Space::new().width(Fill)).push(end);
     }
     let band = container(band)
         .padding(label_padding(ROW_VERTICAL_PADDING))
@@ -423,10 +803,8 @@ fn section_title(
                 .background(theme::section_title_background(theme))
                 .border(border::rounded(corners))
         });
-    match disclosure {
-        Some(disclosure) => mouse_area(band)
-            .on_press(Message::ToggleSection(disclosure.kind))
-            .into(),
+    match on_press {
+        Some(message) => mouse_area(band).on_press(message).into(),
         None => band.into(),
     }
 }

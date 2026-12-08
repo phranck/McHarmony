@@ -5,12 +5,14 @@
 
 use std::mem;
 
-use iced::{Element, Event, Subscription, Task, Theme, event, window};
-use mcharmony_config::{Configuration, ConfigurationFiles};
+use iced::widget::operation;
+use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
+use mcharmony_config::{Configuration, ConfigurationFiles, Edit, MapOwner, Press};
 
 use crate::backup_file::{self, FileOutcome, OpenedBackup};
-use crate::content::{self, Content, Selection, Sidebar, Status};
+use crate::content::{self, Choice, Content, NameDraft, Selection, Sidebar, Status};
 use crate::folding::{CollapsedSections, SectionKind};
+use crate::keys::TouchKey;
 use crate::layout;
 use crate::picture::{Picture, Pictures};
 use crate::remote_read::{self, CancelHandle, ReadOutcome};
@@ -46,6 +48,30 @@ pub enum Message {
     RemoteRead(ReadOutcome),
     /// The window was asked to close.
     CloseRequested,
+    /// The pencil beside the detail's title was clicked, to give the selection a new name.
+    StartRename,
+    /// The text in the field of the new name changed to this.
+    NameChanged(String),
+    /// Return was pressed in the field of the new name, or its check mark clicked.
+    KeepName,
+    /// Esc was pressed, or the cross of the name field or of the editor of a key clicked.
+    CancelEditing,
+    /// A key of the picture was clicked.
+    KeyClicked(TouchKey),
+    /// This press of the key in the editor was given this choice.
+    Assign(Press, Choice),
+}
+
+/// What the window edits.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Editing {
+    /// Nothing. The state at start, after every selection and after every loaded configuration.
+    #[default]
+    Nothing,
+    /// The name of the selection, with the text typed so far.
+    Name(String),
+    /// What the presses of this key of the selection do.
+    Key(TouchKey),
 }
 
 /// Where a shown configuration came from.
@@ -95,6 +121,9 @@ struct Loaded {
     configuration: Configuration,
     /// Where the files came from.
     source: Source,
+    /// Whether the files hold changes that no saved backup holds. `false` when the files are
+    /// loaded, `true` after every edit, and `false` again after a backup has been saved.
+    unsaved: bool,
 }
 
 /// The state of the window.
@@ -121,6 +150,8 @@ pub struct App {
     /// Device pixels per logical pixel of the window's screen. Starts as
     /// [`INITIAL_SCALE_FACTOR`] and follows [`Message::ScaleFactor`].
     scale_factor: f32,
+    /// What the window edits. Starts as [`Editing::Nothing`].
+    editing: Editing,
 }
 
 impl App {
@@ -138,6 +169,7 @@ impl App {
             read: ReadState::Idle,
             pictures: Pictures::new(),
             scale_factor: INITIAL_SCALE_FACTOR,
+            editing: Editing::Nothing,
         }
     }
 
@@ -156,7 +188,10 @@ impl App {
         match message {
             Message::Remote(state) => return self.follow_remote(state),
             Message::ScaleFactor(scale_factor) => self.scale_factor = scale_factor,
-            Message::Select(selection) => self.selection = Some(selection),
+            Message::Select(selection) => {
+                self.selection = Some(selection);
+                self.editing = Editing::Nothing;
+            }
             Message::ToggleSection(kind) => self.collapsed.toggle(kind),
             Message::OpenBackup => {
                 return Task::perform(backup_file::open(self.texts), Message::BackupOpened);
@@ -172,13 +207,132 @@ impl App {
             }
             Message::BackupSaved(outcome) => match outcome {
                 FileOutcome::Cancelled => {}
-                FileOutcome::Done(()) => self.problem = None,
+                FileOutcome::Done(()) => {
+                    self.problem = None;
+                    if let Some(loaded) = &mut self.loaded {
+                        loaded.unsaved = false;
+                    }
+                }
                 FileOutcome::Failed => self.problem = Some(self.texts.backup_save_failed),
             },
             Message::RemoteRead(outcome) => return self.finish_read(outcome),
             Message::CloseRequested => return self.close(),
+            Message::StartRename => return self.start_rename(),
+            Message::NameChanged(text) => {
+                if let Editing::Name(draft) = &mut self.editing {
+                    *draft = text;
+                }
+            }
+            Message::KeepName => self.keep_name(),
+            Message::CancelEditing => self.editing = Editing::Nothing,
+            Message::KeyClicked(key) => {
+                if self.editable_map().is_some() {
+                    self.editing = Editing::Key(key);
+                }
+            }
+            Message::Assign(press, choice) => self.assign(press, choice),
         }
         Task::none()
+    }
+
+    /// Turns the detail's title into the field of a new name, holding the selection's name, and
+    /// returns the task that focuses the field with its text selected.
+    fn start_rename(&mut self) -> Task<Message> {
+        let Some(name) = self.selection_name() else {
+            return Task::none();
+        };
+        self.editing = Editing::Name(name.to_owned());
+        operation::focus(layout::NAME_FIELD).chain(operation::select_all(layout::NAME_FIELD))
+    }
+
+    /// Returns the name the configuration gives the selection, empty when it gives none, or `None`
+    /// when nothing is selected or the configuration does not hold the selection.
+    fn selection_name(&self) -> Option<&str> {
+        let configuration = &self.loaded.as_ref()?.configuration;
+        let name = match self.selection? {
+            Selection::Device(id) => &configuration.device(id)?.name,
+            Selection::Activity(id) => &configuration.activity(id)?.name,
+        };
+        Some(name.as_deref().unwrap_or_default())
+    }
+
+    /// Gives the selection the typed name and closes the field, unless the name is nothing but
+    /// white space, which leaves the field open.
+    fn keep_name(&mut self) {
+        let (Editing::Name(draft), Some(selection)) = (&self.editing, self.selection) else {
+            return;
+        };
+        if !can_keep(draft) {
+            return;
+        }
+        let name = draft.clone();
+        let edit = match selection {
+            Selection::Device(device) => Edit::RenameDevice { device, name },
+            Selection::Activity(activity) => Edit::RenameActivity { activity, name },
+        };
+        self.apply(&edit);
+        self.editing = Editing::Nothing;
+    }
+
+    /// Makes `press` of the edited key do what `choice` says: send its command, or nothing.
+    fn assign(&mut self, press: Press, choice: Choice) {
+        let (Editing::Key(key), Some(map)) = (&self.editing, self.editable_map()) else {
+            return;
+        };
+        let Some(name) = Picture::HarmonyTouch.key_name(*key) else {
+            return;
+        };
+        let key = name.to_owned();
+        let edit = match choice.command {
+            Some((device, command)) => Edit::Assign {
+                map,
+                key,
+                press,
+                device,
+                command,
+            },
+            None => Edit::Unassign { map, key, press },
+        };
+        self.apply(&edit);
+    }
+
+    /// Returns the button map of the selection when the configuration holds it, which a click
+    /// on a key edits, or `None`.
+    fn editable_map(&self) -> Option<MapOwner> {
+        let map = match self.selection? {
+            Selection::Device(id) => MapOwner::Device(id),
+            Selection::Activity(id) => MapOwner::Activity(id),
+        };
+        self.loaded
+            .as_ref()?
+            .files
+            .has_button_map(map)
+            .then_some(map)
+    }
+
+    /// Applies `edit` to the shown files, parses them again and marks them as not saved. An edit
+    /// that fails leaves everything as it is, writes the error to standard error and reports
+    /// [`Texts::edit_failed`].
+    fn apply(&mut self, edit: &Edit) {
+        let Some(loaded) = &mut self.loaded else {
+            return;
+        };
+        let edited = loaded.files.apply(edit).and_then(|files| {
+            let configuration = Configuration::parse(&files)?;
+            Ok((files, configuration))
+        });
+        match edited {
+            Ok((files, configuration)) => {
+                loaded.files = files;
+                loaded.configuration = configuration;
+                loaded.unsaved = true;
+                self.problem = None;
+            }
+            Err(error) => {
+                eprintln!("An edit could not be applied: {error}");
+                self.problem = Some(self.texts.edit_failed);
+            }
+        }
     }
 
     /// Takes the remote's new `state` and reads the configuration of a remote that was just
@@ -313,7 +467,9 @@ impl App {
             files,
             configuration,
             source,
+            unsaved: false,
         });
+        self.editing = Editing::Nothing;
         self.problem = None;
         Ok(())
     }
@@ -339,6 +495,12 @@ impl App {
             (RemoteState::Identified(info), _) => Some(Picture::of(info.model)),
             (_, Some(_)) => Some(Picture::HarmonyTouch),
             (_, None) => None,
+        };
+        let key_editor = match (&self.editing, &self.loaded, self.selection) {
+            (Editing::Key(key), Some(loaded), Some(selection)) => {
+                content::key_editor(texts, &loaded.configuration, selection, *key)
+            }
+            _ => None,
         };
         let (sidebar, detail, marked_keys) = match &self.loaded {
             None => (Sidebar::Note(texts.no_configuration), None, Vec::new()),
@@ -367,6 +529,16 @@ impl App {
             status,
             sidebar,
             detail,
+            unsaved: self.loaded.as_ref().is_some_and(|loaded| loaded.unsaved),
+            name_draft: match &self.editing {
+                Editing::Name(draft) => Some(NameDraft {
+                    text: draft,
+                    can_keep: can_keep(draft),
+                }),
+                Editing::Nothing | Editing::Key(_) => None,
+            },
+            editable_keys: self.editable_map().is_some(),
+            key_editor,
         }
     }
 
@@ -406,35 +578,51 @@ impl App {
     pub fn subscription(_state: &Self) -> Subscription<Message> {
         Subscription::batch([
             Subscription::run(watcher::states).map(Message::Remote),
-            event::listen_with(|event, _status, _window| rescaled(&event)),
+            event::listen_with(|event, _status, _window| window_message(&event)),
             window::close_requests().map(|_window| Message::CloseRequested),
         ])
     }
 }
 
-/// Turns a window's change of scale factor into [`Message::ScaleFactor`] and drops every other
-/// event.
-fn rescaled(event: &Event) -> Option<Message> {
+/// Turns a window's change of scale factor into [`Message::ScaleFactor`] and the Esc key into
+/// [`Message::CancelEditing`], and drops every other event. Esc counts even when a text field
+/// took it, because the field of a new name takes it to lose its focus.
+fn window_message(event: &Event) -> Option<Message> {
     match event {
         Event::Window(window::Event::Rescaled(scale_factor)) => {
             Some(Message::ScaleFactor(*scale_factor))
         }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            ..
+        }) => Some(Message::CancelEditing),
         _ => None,
     }
+}
+
+/// Returns whether `draft` can become a name, which it can when it holds more than white space.
+fn can_keep(draft: &str) -> bool {
+    !draft.trim().is_empty()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content::{Detail, DetailRow, Disclosure, Section, SectionBody, SidebarRow};
+    use crate::content::{
+        Choice, Detail, DetailRow, Disclosure, KeyEditor, NameDraft, PressChoice, Section,
+        SectionBody, SidebarRow,
+    };
     use crate::icons::Icon;
+    use crate::keys::TouchKey;
     use crate::texts::{ENGLISH, GERMAN};
+    use iced::keyboard;
     use iced::theme::{Base, Mode};
     use mcharmony_config::fixtures::{
         self, LISTEN_TO_MUSIC, LISTEN_TO_MUSIC_NAME, RECEIVER, RECEIVER_NAME, TV, TV_NAME,
         WATCH_TV, WATCH_TV_NAME,
     };
     use mcharmony_config::{BACKUP_FILE_EXTENSION, DEVICE_LIST, MAP_LIST};
+    use mcharmony_config::{DeviceId, Press};
     use mcharmony_protocol::fixtures::{TOUCH_FIRMWARE, touch};
 
     /// Name of the backup file the tests open, before its extension.
@@ -1148,6 +1336,265 @@ mod tests {
         assert_eq!(app.content().problem, None);
     }
 
+    /// The key `guide`, which no map of the fixtures assigns.
+    const GUIDE: TouchKey = TouchKey("guide");
+
+    /// The key `mute`, which the map of Watch TV assigns a press and a long press.
+    const MUTE: TouchKey = TouchKey("mute");
+
+    /// An app in English with the fixtures opened and `selection` selected.
+    fn selecting(selection: Selection) -> App {
+        let mut app = with_backup(Language::English);
+        send(&mut app, Message::Select(selection));
+        app
+    }
+
+    /// Returns the name the parsed files of `app` give the activity Watch TV, the name a saved
+    /// backup would hold.
+    fn stored_activity_name(app: &App) -> Option<String> {
+        let loaded = app.loaded.as_ref().expect("a configuration");
+        Configuration::parse(&loaded.files)
+            .expect("the files parse")
+            .activity(WATCH_TV)
+            .and_then(|activity| activity.name.clone())
+    }
+
+    /// The pencil turns the title into a field holding the name, and Return with a new name in it
+    /// renames the activity in the files a backup saves, in the title and in the sidebar, and
+    /// marks the configuration as not saved.
+    #[test]
+    fn renames_the_selected_activity() {
+        let mut app = selecting(Selection::Activity(WATCH_TV));
+        assert!(!app.content().unsaved);
+        send(&mut app, Message::StartRename);
+        assert_eq!(
+            app.content().name_draft,
+            Some(NameDraft {
+                text: WATCH_TV_NAME,
+                can_keep: true
+            })
+        );
+        send(&mut app, Message::NameChanged("Cinema".to_owned()));
+        send(&mut app, Message::KeepName);
+        let content = app.content();
+        assert_eq!(content.name_draft, None);
+        assert_eq!(content.detail.map(|detail| detail.title), Some("Cinema"));
+        assert!(content.unsaved);
+        assert_eq!(stored_activity_name(&app).as_deref(), Some("Cinema"));
+    }
+
+    /// A device is renamed the same way.
+    #[test]
+    fn renames_the_selected_device() {
+        let mut app = selecting(Selection::Device(TV));
+        send(&mut app, Message::StartRename);
+        send(&mut app, Message::NameChanged("Living room".to_owned()));
+        send(&mut app, Message::KeepName);
+        assert_eq!(
+            app.content().detail.map(|detail| detail.title),
+            Some("Living room")
+        );
+    }
+
+    /// Esc, and choosing another row, discard a new name and leave the configuration as it is.
+    #[test]
+    fn discards_a_new_name() {
+        let mut app = selecting(Selection::Activity(WATCH_TV));
+        for leave in [
+            Message::CancelEditing,
+            Message::Select(Selection::Activity(WATCH_TV)),
+        ] {
+            send(&mut app, Message::StartRename);
+            send(&mut app, Message::NameChanged("Cinema".to_owned()));
+            send(&mut app, leave);
+            let content = app.content();
+            assert_eq!(content.name_draft, None);
+            assert_eq!(
+                content.detail.map(|detail| detail.title),
+                Some(WATCH_TV_NAME)
+            );
+            assert!(!content.unsaved);
+        }
+    }
+
+    /// A name of nothing but white space cannot be kept: Return leaves the field open and the
+    /// name as it was.
+    #[test]
+    fn keeps_the_field_open_for_an_empty_name() {
+        let mut app = selecting(Selection::Activity(WATCH_TV));
+        send(&mut app, Message::StartRename);
+        send(&mut app, Message::NameChanged("  ".to_owned()));
+        assert_eq!(
+            app.content().name_draft,
+            Some(NameDraft {
+                text: "  ",
+                can_keep: false
+            })
+        );
+        send(&mut app, Message::KeepName);
+        assert!(app.content().name_draft.is_some());
+        assert_eq!(stored_activity_name(&app).as_deref(), Some(WATCH_TV_NAME));
+    }
+
+    /// The choice that makes a press do nothing.
+    fn nothing() -> Choice {
+        Choice {
+            command: None,
+            label: ENGLISH.nothing_assigned.to_owned(),
+        }
+    }
+
+    /// The choice that makes a press send `command` of `device`, called `device_name`.
+    fn command(device: DeviceId, device_name: &str, command: &str) -> Choice {
+        Choice {
+            command: Some((device, command.to_owned())),
+            label: format!("{device_name} · {command}"),
+        }
+    }
+
+    /// Returns the editor of a key that `app` shows, which must be open.
+    fn key_editor(app: &App) -> KeyEditor<'_> {
+        app.content().key_editor.expect("a key editor")
+    }
+
+    /// A click on a key of an activity with a button map opens the editor of that key: its name,
+    /// and for every press what it does now and every command of the activity's devices it can
+    /// send instead.
+    #[test]
+    fn opens_the_editor_of_a_clicked_key() {
+        let mut app = selecting(Selection::Activity(WATCH_TV));
+        assert!(app.content().editable_keys);
+        send(&mut app, Message::KeyClicked(GUIDE));
+        let editor = key_editor(&app);
+        assert_eq!(editor.key, GUIDE);
+        assert_eq!(editor.title, "Key Guide");
+        let options: Vec<_> = [nothing()]
+            .into_iter()
+            .chain(
+                ["PowerOn", "PowerOff", "InputHdmi1", "Guide", "ChannelUp"]
+                    .map(|name| command(TV, TV_NAME, name)),
+            )
+            .chain(
+                ["PowerToggle", "VolumeUp", "VolumeDown", "Mute"]
+                    .map(|name| command(RECEIVER, RECEIVER_NAME, name)),
+            )
+            .collect();
+        assert_eq!(
+            editor.presses,
+            [
+                (Press::Short, ENGLISH.short_press_label),
+                (Press::Long, ENGLISH.long_press_label),
+                (Press::Double, ENGLISH.double_press_label),
+            ]
+            .map(|(press, label)| PressChoice {
+                press,
+                label,
+                current: nothing(),
+                options: options.clone(),
+            })
+        );
+    }
+
+    /// The editor shows what the presses of an assigned key do now, and a device's key offers
+    /// only the device's own commands.
+    #[test]
+    fn shows_what_the_presses_of_a_key_do() {
+        let mut app = selecting(Selection::Activity(WATCH_TV));
+        send(&mut app, Message::KeyClicked(MUTE));
+        let current: Vec<_> = key_editor(&app)
+            .presses
+            .into_iter()
+            .map(|choice| choice.current)
+            .collect();
+        assert_eq!(
+            current,
+            [
+                command(RECEIVER, RECEIVER_NAME, "Mute"),
+                command(RECEIVER, RECEIVER_NAME, "VolumeDown"),
+                nothing(),
+            ]
+        );
+        let mut app = selecting(Selection::Device(TV));
+        send(&mut app, Message::KeyClicked(GUIDE));
+        assert_eq!(key_editor(&app).presses[0].options.len(), 6);
+    }
+
+    /// Choosing a command for a press assigns it in the files a backup saves: the key gets its
+    /// ring, the detail lists it, the editor shows it, and the configuration is not saved.
+    #[test]
+    fn assigns_a_command_to_a_press() {
+        let mut app = selecting(Selection::Activity(WATCH_TV));
+        send(&mut app, Message::KeyClicked(GUIDE));
+        send(
+            &mut app,
+            Message::Assign(Press::Short, command(TV, TV_NAME, "Guide")),
+        );
+        assert_eq!(marked_keys(&app), ["volumeUp", "mute", "guide"]);
+        assert_eq!(
+            key_editor(&app).presses[0].current,
+            command(TV, TV_NAME, "Guide")
+        );
+        let content = app.content();
+        assert!(content.unsaved);
+        let detail = content.detail.expect("a detail");
+        assert!(rows(&detail.sections[1]).contains(&row("Guide", &["Example TV · Guide"])));
+    }
+
+    /// Choosing nothing for a press removes what it did, and a key left without a press loses its
+    /// ring.
+    #[test]
+    fn removes_what_a_press_does() {
+        let mut app = selecting(Selection::Activity(WATCH_TV));
+        send(&mut app, Message::KeyClicked(MUTE));
+        send(&mut app, Message::Assign(Press::Long, nothing()));
+        assert_eq!(key_editor(&app).presses[1].current, nothing());
+        send(&mut app, Message::Assign(Press::Short, nothing()));
+        assert_eq!(marked_keys(&app), ["volumeUp"]);
+        assert!(app.content().unsaved);
+    }
+
+    /// The keys of a device without a button map cannot be clicked, so a click opens nothing.
+    #[test]
+    fn opens_no_editor_without_a_button_map() {
+        let mut app = selecting(Selection::Device(RECEIVER));
+        assert!(!app.content().editable_keys);
+        send(&mut app, Message::KeyClicked(GUIDE));
+        assert_eq!(app.content().key_editor, None);
+    }
+
+    /// Esc, choosing another row and opening a backup close the editor of a key.
+    #[test]
+    fn closes_the_editor_of_a_key() {
+        let mut app = selecting(Selection::Activity(WATCH_TV));
+        for leave in [
+            Message::CancelEditing,
+            Message::Select(Selection::Device(TV)),
+            Message::BackupOpened(FileOutcome::Done(OpenedBackup {
+                name: backup_file_name(BACKUP_STEM),
+                files: fixtures::files(),
+            })),
+        ] {
+            send(&mut app, Message::KeyClicked(GUIDE));
+            assert!(app.content().key_editor.is_some());
+            send(&mut app, leave);
+            assert_eq!(app.content().key_editor, None);
+        }
+    }
+
+    /// A saved backup holds the changes, so the configuration counts as saved again, and so does a
+    /// configuration opened afterwards.
+    #[test]
+    fn counts_a_saved_change_as_saved() {
+        let mut app = selecting(Selection::Activity(WATCH_TV));
+        send(&mut app, Message::StartRename);
+        send(&mut app, Message::NameChanged("Cinema".to_owned()));
+        send(&mut app, Message::KeepName);
+        send(&mut app, Message::BackupSaved(FileOutcome::Cancelled));
+        assert!(app.content().unsaved);
+        send(&mut app, Message::BackupSaved(FileOutcome::Done(())));
+        assert!(!app.content().unsaved);
+    }
+
     /// The scale factor starts at its initial value and follows every report of the window.
     #[test]
     fn follows_the_scale_factor_of_the_window() {
@@ -1166,13 +1613,41 @@ mod tests {
         assert_eq!(App::theme(&app).mode(), Mode::Dark);
     }
 
-    /// Only a change of the scale factor becomes a message.
+    /// Returns the event of pressing `key` without a modifier.
+    fn key_press(key: keyboard::Key) -> Event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::default(),
+            text: None,
+            repeat: false,
+        })
+    }
+
+    /// A change of the scale factor and the Esc key become messages, and every other event is
+    /// dropped.
     #[test]
-    fn turns_only_a_rescale_into_a_message() {
+    fn turns_a_rescale_and_esc_into_messages() {
         assert!(matches!(
-            rescaled(&Event::Window(window::Event::Rescaled(2.0))),
+            window_message(&Event::Window(window::Event::Rescaled(2.0))),
             Some(Message::ScaleFactor(scale)) if (scale - 2.0).abs() < f32::EPSILON
         ));
-        assert!(rescaled(&Event::Window(window::Event::Focused)).is_none());
+        assert!(matches!(
+            window_message(&key_press(keyboard::Key::Named(
+                keyboard::key::Named::Escape
+            ))),
+            Some(Message::CancelEditing)
+        ));
+        assert!(window_message(&Event::Window(window::Event::Focused)).is_none());
+        assert!(
+            window_message(&key_press(keyboard::Key::Named(
+                keyboard::key::Named::Enter
+            )))
+            .is_none()
+        );
     }
 }

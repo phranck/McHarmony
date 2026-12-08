@@ -148,6 +148,19 @@ pub struct Texts {
     pub label_separator: &'static str,
     /// Stands between a device's name and the command a button sends to it.
     pub command_separator: &'static str,
+    /// Shown in the top bar after the backup's name while the shown configuration has changes
+    /// that no backup holds yet.
+    pub unsaved: &'static str,
+    /// Shown in the top bar when a change to the configuration could not be made.
+    pub edit_failed: &'static str,
+    /// Shown below the field in which a device or an activity gets a new name.
+    pub rename_hint: &'static str,
+    /// Label in front of a key's name in the title of the editor of its presses.
+    pub key_label: &'static str,
+    /// Label of the choice for what a press of a key does.
+    pub short_press_label: &'static str,
+    /// The choice that makes a press of a key do nothing.
+    pub nothing_assigned: &'static str,
 }
 
 /// The English texts.
@@ -192,6 +205,12 @@ pub const ENGLISH: Texts = Texts {
     image_button: "Button with an image",
     label_separator: ": ",
     command_separator: " · ",
+    unsaved: "Not saved",
+    edit_failed: "The change could not be made.",
+    rename_hint: "Return keeps the new name, Esc discards it.",
+    key_label: "Key",
+    short_press_label: "Press",
+    nothing_assigned: "Nothing",
 };
 
 /// The German texts.
@@ -236,6 +255,12 @@ pub const GERMAN: Texts = Texts {
     image_button: "Button mit Bild",
     label_separator: ": ",
     command_separator: " · ",
+    unsaved: "Nicht gespeichert",
+    edit_failed: "Die Änderung konnte nicht vorgenommen werden.",
+    rename_hint: "Return übernimmt den neuen Namen, Esc verwirft ihn.",
+    key_label: "Taste",
+    short_press_label: "Druck",
+    nothing_assigned: "Nichts",
 };
 
 #[cfg(test)]

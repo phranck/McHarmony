@@ -4,6 +4,8 @@
 //! [`App::content`](crate::app::App::content) puts these parts together, and
 //! [`App::view`](crate::app::App::view) only lays them out.
 
+use std::fmt;
+
 use mcharmony_config::{
     Action, Activity, ActivityId, Assignment, Button, Configuration, Device, DeviceId, Press,
 };
@@ -44,6 +46,67 @@ pub struct Content<'a> {
     pub sidebar: Sidebar<'a>,
     /// The detail of the selection, or `None` while nothing is selected.
     pub detail: Option<Detail<'a>>,
+    /// Whether the shown configuration has changes that no saved backup holds yet.
+    pub unsaved: bool,
+    /// The field in which the selection gets a new name, in place of the detail's title, or
+    /// `None` while no name is being edited.
+    pub name_draft: Option<NameDraft<'a>>,
+    /// Whether a click on a key of the picture opens the editor of its presses, which needs a
+    /// button map of the selection.
+    pub editable_keys: bool,
+    /// The editor of a key's presses beside the picture, or `None` while it is closed.
+    pub key_editor: Option<KeyEditor<'a>>,
+}
+
+/// The field in which the selected device or activity gets a new name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NameDraft<'a> {
+    /// The text typed so far, which starts as the current name.
+    pub text: &'a str,
+    /// Whether the text can become the name, which it can when it holds more than white space.
+    pub can_keep: bool,
+}
+
+/// The editor of what the presses of one key of the selection do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyEditor<'a> {
+    /// The key, which gets the ring of the edited key.
+    pub key: TouchKey,
+    /// The editor's title, the key's name after [`Texts::key_label`].
+    pub title: String,
+    /// One choice for each kind of press, in the order press, long press, double press.
+    pub presses: Vec<PressChoice<'a>>,
+}
+
+/// The choice of what one kind of press of a key does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PressChoice<'a> {
+    /// The kind of press.
+    pub press: Press,
+    /// The label above the choice.
+    pub label: &'a str,
+    /// What the press does now.
+    pub current: Choice,
+    /// What the press can do instead: nothing first, then every command of the devices the
+    /// selection's button map may send to, device by device in the order of the selection.
+    pub options: Vec<Choice>,
+}
+
+/// One thing a press of a key can do, as the editor of a key offers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// The device and the name of the command the press sends, or `None` when it sends none,
+    /// which is the choice of nothing and a press that runs a function of the remote.
+    pub command: Option<(DeviceId, String)>,
+    /// What the choice is called, as the detail column describes an action.
+    pub label: String,
+}
+
+impl fmt::Display for Choice {
+    /// Writes the choice's label, which the list of choices shows.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.label)
+    }
 }
 
 /// The state of the remote on the right of the header.
@@ -308,6 +371,96 @@ pub fn marked_keys(configuration: &Configuration, selection: Selection) -> Vec<T
         .collect()
 }
 
+/// Every kind of press, in the order the editor of a key lists them.
+const PRESSES: [Press; 3] = [Press::Short, Press::Long, Press::Double];
+
+/// Stands between a label and a key's name in the title of the editor of a key.
+const KEY_TITLE_SEPARATOR: &str = " ";
+
+/// Builds the editor of the presses of `key` in the button map of `selection`, or `None` when
+/// the picture has no such key or `configuration` does not hold the selection.
+pub fn key_editor<'a>(
+    texts: &'a Texts,
+    configuration: &Configuration,
+    selection: Selection,
+    key: TouchKey,
+) -> Option<KeyEditor<'a>> {
+    let name = Picture::HarmonyTouch.key_name(key)?;
+    let devices = match selection {
+        Selection::Device(id) => vec![configuration.device(id)?.id],
+        Selection::Activity(id) => configuration.activity(id)?.devices.clone(),
+    };
+    let options: Vec<_> = std::iter::once(nothing(texts))
+        .chain(
+            devices
+                .iter()
+                .filter_map(|id| configuration.device(*id))
+                .flat_map(|device| {
+                    device.commands.iter().map(|command| {
+                        choice(
+                            texts,
+                            configuration,
+                            &Action::Command {
+                                device: device.id,
+                                command: command.name.clone(),
+                            },
+                        )
+                    })
+                }),
+        )
+        .collect();
+    let assignment = assignments(configuration, selection)
+        .iter()
+        .find(|assignment| matches!(&assignment.button, Button::Key(button) if button == name));
+    let presses = PRESSES
+        .into_iter()
+        .map(|press| PressChoice {
+            press,
+            label: press_label(texts, press),
+            current: assignment
+                .and_then(|assignment| assignment.presses().find(|(kind, _)| *kind == press))
+                .map_or_else(
+                    || nothing(texts),
+                    |(_, action)| choice(texts, configuration, action),
+                ),
+            options: options.clone(),
+        })
+        .collect();
+    Some(KeyEditor {
+        key,
+        title: format!("{}{KEY_TITLE_SEPARATOR}{name}", texts.key_label),
+        presses,
+    })
+}
+
+/// The choice that makes a press do nothing.
+fn nothing(texts: &Texts) -> Choice {
+    Choice {
+        command: None,
+        label: texts.nothing_assigned.to_owned(),
+    }
+}
+
+/// The choice of `action`, named as the detail column describes it.
+fn choice(texts: &Texts, configuration: &Configuration, action: &Action) -> Choice {
+    Choice {
+        command: match action {
+            Action::Command { device, command } => Some((*device, command.clone())),
+            Action::Function(_) => None,
+        },
+        label: action_text(texts, configuration, action),
+    }
+}
+
+/// Returns the label of `press`.
+fn press_label(texts: &Texts, press: Press) -> &str {
+    match press {
+        Press::Short => texts.short_press_label,
+        Press::Long => texts.long_press_label,
+        Press::Double => texts.double_press_label,
+    }
+}
+
 /// The detail of a device: what it is, its commands, and what its own keys and buttons do.
 fn device_detail<'a>(
     texts: &'a Texts,
@@ -443,12 +596,14 @@ fn press_lines(
         .presses()
         .map(|(press, action)| {
             let text = action_text(texts, configuration, action);
-            let label = match press {
-                Press::Short => return text,
-                Press::Long => texts.long_press_label,
-                Press::Double => texts.double_press_label,
-            };
-            format!("{label}{}{text}", texts.label_separator)
+            if press == Press::Short {
+                return text;
+            }
+            format!(
+                "{}{}{text}",
+                press_label(texts, press),
+                texts.label_separator
+            )
         })
         .collect()
 }

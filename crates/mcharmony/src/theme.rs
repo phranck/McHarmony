@@ -26,6 +26,14 @@ pub const CONTROL_LABEL_COLOR: Color = Color::WHITE;
 /// screen that is switched off, which is black and sits darker than the background of the theme.
 pub const SCREEN_OFF_COLOR: Color = Color::BLACK;
 
+/// Color of the ring around the key whose presses the editor beside the picture shows. It is
+/// white, so that it stands out from the [`ACCENT`] rings of the assigned keys.
+pub const EDITED_KEY_COLOR: Color = Color::WHITE;
+
+/// Color of the shadow under the editor of a key, which lifts it above the columns it covers:
+/// black at a little more than half opacity.
+pub const POPOVER_SHADOW_COLOR: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.55);
+
 /// How much darker the header is than the window's background, as the share of brightness it
 /// loses: `0.0` keeps the background's color, `1.0` makes it black.
 const HEADER_DARKENING: f32 = 0.25;

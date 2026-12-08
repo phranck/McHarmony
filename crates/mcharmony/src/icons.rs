@@ -37,6 +37,12 @@ pub enum Icon {
     CaretDown,
     /// `caret-right`: a triangle pointing right, for a section that is collapsed.
     CaretRight,
+    /// `pencil-simple`: a pencil, for renaming a device or an activity.
+    Pencil,
+    /// `check`: a check mark, for keeping a new name.
+    Check,
+    /// `x`: a cross, for discarding a new name and for closing the editor of a key.
+    Close,
 }
 
 impl Icon {
@@ -56,6 +62,9 @@ impl Icon {
             }
             Self::CaretDown => include_bytes!(duotone_file!("caret-down")),
             Self::CaretRight => include_bytes!(duotone_file!("caret-right")),
+            Self::Pencil => include_bytes!(duotone_file!("pencil-simple")),
+            Self::Check => include_bytes!(duotone_file!("check")),
+            Self::Close => include_bytes!(duotone_file!("x")),
         }
     }
 

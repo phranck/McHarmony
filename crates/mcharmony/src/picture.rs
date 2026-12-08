@@ -74,6 +74,38 @@ struct PictureKey {
     ring: &'static [RingPath],
 }
 
+impl PictureKey {
+    /// Returns the smallest rectangle around every point of the key's ring at scale 1, the
+    /// control points included, in pixels from the render's top left corner.
+    fn area(&self) -> Rectangle {
+        let points = self.ring.iter().flat_map(|path| {
+            std::iter::once(path.start).chain(
+                path.curves
+                    .iter()
+                    .flat_map(|curve| [curve.control_a, curve.control_b, curve.end]),
+            )
+        });
+        let (low, high) = points.fold(
+            (
+                Point::new(f32::INFINITY, f32::INFINITY),
+                Point::new(f32::NEG_INFINITY, f32::NEG_INFINITY),
+            ),
+            |(low, high), point| {
+                (
+                    Point::new(low.x.min(point.x), low.y.min(point.y)),
+                    Point::new(high.x.max(point.x), high.y.max(point.y)),
+                )
+            },
+        );
+        Rectangle::new(low, Size::new(high.x - low.x, high.y - low.y))
+    }
+}
+
+/// Returns the entry of [`TOUCH_KEYS`] for `key`, or `None` when the Touch has no such key.
+fn touch_entry(key: TouchKey) -> Option<&'static PictureKey> {
+    TOUCH_KEYS.iter().find(|entry| entry.key == key)
+}
+
 /// One path of the focus rings as the window strokes it, in logical pixels from the picture's
 /// top left corner.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +184,45 @@ impl Picture {
         }
     }
 
+    /// Returns the name the remote's configuration gives `key`, its `ButtonKey`, or `None` when
+    /// the picture has no such key.
+    #[must_use]
+    pub fn key_name(self, key: TouchKey) -> Option<&'static str> {
+        match self {
+            Self::HarmonyTouch => touch_entry(key).map(|entry| entry.name),
+        }
+    }
+
+    /// Returns the area `key` takes up when the picture is fitted into `slot`, in logical pixels
+    /// from the picture's top left corner: the smallest rectangle around its focus ring, or `None`
+    /// when the picture has no such key. The ring runs along the key's edge, so the area covers the
+    /// key.
+    #[must_use]
+    pub fn key_area(self, key: TouchKey, slot: Size) -> Option<Rectangle> {
+        match self {
+            Self::HarmonyTouch => touch_entry(key).map(|entry| entry.area() * touch_zoom(slot)),
+        }
+    }
+
+    /// Returns the key under `point` when the picture is fitted into `slot`, with `point` in
+    /// logical pixels from the picture's top left corner, or `None` when no key is there. Where
+    /// the areas of two keys overlap, such as the OK key inside the ring of arrow keys, the
+    /// smaller area wins.
+    #[must_use]
+    pub fn key_at(self, point: Point, slot: Size) -> Option<TouchKey> {
+        match self {
+            Self::HarmonyTouch => {
+                let zoom = touch_zoom(slot);
+                TOUCH_KEYS
+                    .iter()
+                    .map(|entry| (entry.key, entry.area() * zoom))
+                    .filter(|(_, area)| area.contains(point))
+                    .min_by(|(_, first), (_, second)| first.area().total_cmp(&second.area()))
+                    .map(|(key, _)| key)
+            }
+        }
+    }
+
     /// Returns the focus rings of `keys` when the picture is fitted into `slot`, in the order of
     /// `keys`. A key the picture does not have gets none. The rings grow with the picture, their
     /// stroke included.
@@ -164,7 +235,7 @@ impl Picture {
                     width: TOUCH_RING_WIDTH * zoom,
                     strokes: keys
                         .iter()
-                        .filter_map(|&key| TOUCH_KEYS.iter().find(|entry| entry.key == key))
+                        .filter_map(|&key| touch_entry(key))
                         .flat_map(|entry| entry.ring)
                         .map(|path| path.scaled(zoom))
                         .collect(),
@@ -413,6 +484,67 @@ mod tests {
     fn finds_a_key_by_its_configuration_name() {
         assert_eq!(Picture::HarmonyTouch.key_named("Select"), Some(OK));
         assert_eq!(Picture::HarmonyTouch.key_named("NumberEnter"), None);
+    }
+
+    /// Returns the middle of `area`.
+    fn middle(area: Rectangle) -> Point {
+        Point::new(area.x + area.width / 2.0, area.y + area.height / 2.0)
+    }
+
+    /// The area of a key lies around its ring, at the render's own size and grown with the picture,
+    /// and a key the picture does not have has none.
+    #[test]
+    fn places_the_area_of_a_key_around_its_ring() {
+        for zoom in ZOOMS {
+            let slot = Size::new(WIDE_SLOT, render_height(1) * zoom);
+            let area = Picture::HarmonyTouch
+                .key_area(OK, slot)
+                .expect("the Touch has an ok key");
+            let rings = Picture::HarmonyTouch.focus_rings(&[OK], slot);
+            let start = rings.strokes[0].start;
+            assert!(area.x <= start.x && start.x <= area.x + area.width);
+            assert!(area.y <= start.y && start.y <= area.y + area.height);
+            assert!(area.width > 0.0 && area.height > 0.0);
+            assert!(area.x + area.width < Picture::HarmonyTouch.placement(slot).size.width);
+        }
+        let slot = Size::new(WIDE_SLOT, render_height(1));
+        assert_eq!(
+            Picture::HarmonyTouch.key_area(TouchKey("keypad"), slot),
+            None
+        );
+    }
+
+    /// A point in the middle of a key's area finds that key, for every key and at every zoom, and
+    /// a point beside the remote finds none.
+    #[test]
+    fn finds_the_key_under_a_point() {
+        for zoom in ZOOMS {
+            let slot = Size::new(WIDE_SLOT, render_height(1) * zoom);
+            for entry in &TOUCH_KEYS {
+                let area = Picture::HarmonyTouch
+                    .key_area(entry.key, slot)
+                    .expect("every key has an area");
+                assert_eq!(
+                    Picture::HarmonyTouch.key_at(middle(area), slot),
+                    Some(entry.key),
+                    "{:?}",
+                    entry.key
+                );
+            }
+            assert_eq!(Picture::HarmonyTouch.key_at(Point::ORIGIN, slot), None);
+        }
+    }
+
+    /// A key of the picture gives the name the configuration knows it by, the reverse of
+    /// [`Picture::key_named`], and a key the picture does not have gives none.
+    #[test]
+    fn names_a_key_as_the_configuration_does() {
+        assert_eq!(Picture::HarmonyTouch.key_name(OK), Some("Select"));
+        for entry in &TOUCH_KEYS {
+            let name = Picture::HarmonyTouch.key_name(entry.key).expect("a name");
+            assert_eq!(Picture::HarmonyTouch.key_named(name), Some(entry.key));
+        }
+        assert_eq!(Picture::HarmonyTouch.key_name(TouchKey("keypad")), None);
     }
 
     /// Every embedded render is a PNG whose size is its scale times the scale 1 size.
