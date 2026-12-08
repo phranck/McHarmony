@@ -116,7 +116,22 @@ FF 07 06 01 01 01
 
 The Touch has taken the second form as well, for the two posted writes of a reverse sync described below: it answered each burst, and the reads that followed returned the answers. Both writes fit into one burst. The frames of these bursts were not recorded. Which sequence number the answer to a burst carries is not settled, so McHarmony does not check it. Files other than `/sys/hlapi` have not been written to the Touch.
 
-A posted write of more than 500 data packets has not been sent to the Touch, so it is not known whether the Touch answers every burst or only the last. McHarmony writes such a write as the template does. After each burst before the last it takes an answer that arrives within half a second, `DRAIN_QUIET` in `crates/mcharmony-protocol/src/session.rs`, and goes on without one otherwise. After the last burst it waits for the answer.
+On 2026-12-08 the Touch took a posted write of 510 data packets in two bursts within one open, 500 and 10 data packets, each with its own two-byte count and done packet. The write was the read-only request `getprovisioninfo` with an added argument `&padding=` that filled it. The Touch answered each burst right after its done packet, so McHarmony waits for the answer to every burst before it sends the next. These are the frames of that write with the handle `0x65`. The data packets are left out.
+
+```text
+FF 01 03 02 80 /sys/hlapi 00 80 57 00 04 00 00 7B 84
+FF 01 83 02 01 65 04 00 00 00 74 ...
+FF 03 04 02 01 65 02 01 F6
+7E
+FF 03 FE 01 01 65
+FF 03 39 02 01 65 02 00 0C
+7E
+FF 03 FE 01 01 65
+FF 07 04 01 01 65
+FF 07 84 01 01 65
+```
+
+The trace kept the first 12 bytes of each answer, so the open answer is cut off. It declared two parameters, the handle and a four-byte number. The answer to each burst carries `FE` in place of a sequence number and repeats the handle. The second announcement takes the host sequence number after the 500 data packets of the first burst, and the close the one after the second burst's data packets. The Touch then offered an answer of 23 bytes in `/sys/hlapi`, which held no `errorCode` and no `result`. That answer was not stored, so it is not known whether the firmware refused the padded request.
 
 ## The hlapi channel
 
@@ -911,6 +926,6 @@ The resources behind `content://`, `harmony://`, `/CommandList` and `/Context` t
 
 It is not known how the firmware takes a `get` answered without a resource.
 
-A restore has not run on a Touch. Not measured are the answer to `vnd.logitech.setup/vnd.logitech.sync`, the requests of a full sync and their order, whether the Touch takes the answers of "Restoring a backup" as its firmware's scripts suggest, whether it answers every burst of a posted write longer than 500 data packets or only the last, and whether a sync that the host stops answering ends on the remote by itself. The second phase asks for the content of a device with a URI that the scripts build in `favMgr`, which was not examined, so the form `/<device id>-` is taken from the firmware's pattern alone.
+A restore has not run on a Touch. Not measured are the answer to `vnd.logitech.setup/vnd.logitech.sync`, the requests of a full sync and their order, whether the Touch takes the answers of "Restoring a backup" as its firmware's scripts suggest, and whether a sync that the host stops answering ends on the remote by itself. The second phase asks for the content of a device with a URI that the scripts build in `favMgr`, which was not examined, so the form `/<device id>-` is taken from the firmware's pattern alone.
 
 Access on Linux through libusb has not been tried with a Touch.
