@@ -16,6 +16,7 @@ mod screen;
 mod screen_drawing;
 mod texts;
 mod theme;
+mod thread_stream;
 mod watcher;
 
 use std::env;

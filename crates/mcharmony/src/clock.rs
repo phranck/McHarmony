@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use chrono::{Local, Timelike};
 use iced::futures::Stream;
-use iced::futures::channel::mpsc::{self, UnboundedSender};
+use iced::futures::channel::mpsc::UnboundedSender;
+
+use crate::thread_stream;
 
 /// One minute, the step of the clock.
 const MINUTE: Duration = Duration::from_secs(60);
@@ -44,11 +46,10 @@ impl fmt::Display for ClockTime {
 }
 
 /// Starts the clock thread and returns the stream of the times it sends: the time at once, and the
-/// new time at the start of every minute. The thread ends once the stream is dropped.
+/// new time at the start of every minute. The thread ends at its first send after the stream is
+/// dropped, so within a minute.
 pub fn ticks() -> impl Stream<Item = ClockTime> {
-    let (sender, receiver) = mpsc::unbounded();
-    thread::spawn(move || tick(&sender));
-    receiver
+    thread_stream::spawn(tick)
 }
 
 /// Sends the time to `sender`, then sleeps until the next minute starts, until the receiving side
@@ -76,6 +77,9 @@ mod tests {
     /// Half a second in nanoseconds.
     const HALF_SECOND_NANOS: u32 = 500_000_000;
 
+    /// Nanoseconds half a second into a leap second, as chrono gives them: more than a second.
+    const LEAP_SECOND_NANOS: u32 = 1_500_000_000;
+
     /// The clock writes hours and minutes with two digits each.
     #[test]
     fn writes_hours_and_minutes_with_two_digits() {
@@ -100,6 +104,6 @@ mod tests {
             until_next_minute(59, HALF_SECOND_NANOS),
             Duration::from_millis(500)
         );
-        assert_eq!(until_next_minute(59, 1_500_000_000), Duration::ZERO);
+        assert_eq!(until_next_minute(59, LEAP_SECOND_NANOS), Duration::ZERO);
     }
 }

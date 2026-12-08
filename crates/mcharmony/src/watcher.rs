@@ -7,10 +7,11 @@ use std::thread;
 use std::time::Duration;
 
 use iced::futures::Stream;
-use iced::futures::channel::mpsc::{self, UnboundedSender};
+use iced::futures::channel::mpsc::UnboundedSender;
 use mcharmony_protocol::{HidApi, SysInfo, identify, is_connected};
 
 use crate::remote_read::USB_UNAVAILABLE;
+use crate::thread_stream;
 
 /// How long the watcher waits between two looks at the USB device list. One second makes a
 /// plugged remote appear without a noticeable delay while costing next to nothing.
@@ -70,11 +71,10 @@ impl PresenceTracker {
 
 /// Starts the watcher thread and returns the stream of the states it sees.
 ///
-/// The thread ends once the stream is dropped.
+/// The thread ends at its first look after the stream is dropped, so within a
+/// [`POLL_INTERVAL`].
 pub fn states() -> impl Stream<Item = RemoteState> {
-    let (sender, receiver) = mpsc::unbounded();
-    thread::spawn(move || watch(&sender));
-    receiver
+    thread_stream::spawn(watch)
 }
 
 /// Looks at the device list once per [`POLL_INTERVAL`] and sends every change to `sender`, until
