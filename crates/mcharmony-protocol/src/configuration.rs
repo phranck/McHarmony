@@ -108,6 +108,17 @@ pub struct RemoteConfiguration {
     pub images: Vec<ConfigurationImage>,
 }
 
+/// The remote's answer to the request for one image, kept to find out how the remote encodes an
+/// image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageAnswer {
+    /// The name the image was requested under: its name in `index.json` with
+    /// [`IMAGE_EXTENSION`]. It may hold the account id or a station id.
+    pub name: String,
+    /// The whole answer, `Response,` included, byte for byte as it arrived and not parsed.
+    pub answer: Vec<u8>,
+}
+
 /// What went wrong while reading the configuration.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigurationError {
@@ -180,6 +191,31 @@ pub fn read_configuration(
     read_with_flag(&mut session, cancel, progress)
 }
 
+/// Opens the first Harmony Touch in `api`'s device list, reads `index.json` and requests the
+/// first image it lists, in the order of the names, and returns the remote's answer to that
+/// request unparsed. It returns `None` when `index.json` lists no image.
+///
+/// Sets and clears the developer flag [`FLAG_PATH`] exactly as [`read_configuration`] does, and
+/// sends nothing else but the handshake, `/sys/sysinfo` and the two file requests. `cancel` and
+/// `progress` work as there.
+///
+/// # Errors
+///
+/// As [`read_configuration`], without [`ConfigurationError::InvalidImage`], because the answer
+/// is not checked.
+///
+/// # Panics
+///
+/// As [`read_configuration`].
+pub fn capture_image_answer(
+    api: &HidApi,
+    cancel: &AtomicBool,
+    progress: impl FnMut(&str),
+) -> Result<Option<ImageAnswer>, ConfigurationError> {
+    let (mut session, _) = open_touch(api)?;
+    with_flag(&mut session, cancel, progress, request_first_image)
+}
+
 /// Opens the first Harmony Touch in `api`'s device list, clears the developer flag
 /// [`FLAG_PATH`] in a new session, as [`clear_in_new_session`] describes, and returns the value
 /// the flag held before. It sends nothing but the handshake, the reads of the flag and the write
@@ -199,10 +235,6 @@ pub fn reset_developer_flag(
 
 /// Reads the configuration on a connected `session`, as [`read_configuration`] describes.
 ///
-/// Reads [`FLAG_PATH`] first and writes nothing when that fails or `cancel` is already set. The
-/// part that sets the flag and reads the files runs under [`panic::catch_unwind`], so that the
-/// clear also runs after a panic.
-///
 /// # Errors
 ///
 /// As [`read_configuration`].
@@ -213,33 +245,55 @@ pub fn reset_developer_flag(
 fn read_with_flag<T: Transport>(
     session: &mut Session<T>,
     cancel: &AtomicBool,
-    mut progress: impl FnMut(&str),
+    progress: impl FnMut(&str),
 ) -> Result<RemoteConfiguration, ConfigurationError> {
-    let before = session.read_file(FLAG_PATH)?;
-    progress(&format!("{FLAG_PATH} holds {:?}", flag_text(&before)));
-    stop_when_cancelled(cancel)?;
-    let read = panic::catch_unwind(AssertUnwindSafe(|| {
-        let read = set_flag_and_read(session, cancel, &mut progress);
-        if let Err(error) = &read {
-            progress(&format!("the read stopped: {error}"));
-        }
-        read
-    }));
-    clear_in_new_session(session, &mut progress)?;
-    read.unwrap_or_else(|payload| panic::resume_unwind(payload))
+    with_flag(session, cancel, progress, read_files)
 }
 
-/// Writes [`FLAG_SET`] to [`FLAG_PATH`] and then reads the files, as [`read_files`] describes.
+/// Runs `read` on a connected `session` while the developer flag is set, and clears the flag
+/// afterwards, as the module documentation describes. This is the only place that sets the flag.
+///
+/// Reads [`FLAG_PATH`] first and writes nothing when that fails or `cancel` is already set. The
+/// part that sets the flag and runs `read` runs under [`panic::catch_unwind`], so that the clear
+/// also runs after a panic.
 ///
 /// # Errors
 ///
-/// Returns [`ConfigurationError::Protocol`] when the write fails, and the errors of
-/// [`read_files`].
-fn set_flag_and_read<T: Transport>(
+/// As [`read_configuration`], with the errors of `read` in place of those of the file requests.
+///
+/// # Panics
+///
+/// As [`read_configuration`].
+fn with_flag<T: Transport, Progress: FnMut(&str), Read>(
     session: &mut Session<T>,
     cancel: &AtomicBool,
+    mut progress: Progress,
+    read: impl FnOnce(&mut Session<T>, &AtomicBool, &mut Progress) -> Result<Read, ConfigurationError>,
+) -> Result<Read, ConfigurationError> {
+    let before = session.read_file(FLAG_PATH)?;
+    progress(&format!("{FLAG_PATH} holds {:?}", flag_text(&before)));
+    stop_when_cancelled(cancel)?;
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        let result =
+            set_flag(session, &mut progress).and_then(|()| read(session, cancel, &mut progress));
+        if let Err(error) = &result {
+            progress(&format!("the read stopped: {error}"));
+        }
+        result
+    }));
+    clear_in_new_session(session, &mut progress)?;
+    result.unwrap_or_else(|payload| panic::resume_unwind(payload))
+}
+
+/// Writes [`FLAG_SET`] to [`FLAG_PATH`].
+///
+/// # Errors
+///
+/// Returns [`ConfigurationError::Protocol`] when the write fails.
+fn set_flag<T: Transport>(
+    session: &mut Session<T>,
     progress: &mut impl FnMut(&str),
-) -> Result<RemoteConfiguration, ConfigurationError> {
+) -> Result<(), ConfigurationError> {
     session.write_file(
         FLAG_PATH,
         FLAG_SET.as_bytes(),
@@ -247,7 +301,51 @@ fn set_flag_and_read<T: Transport>(
         ANSWER_TIMEOUT,
     )?;
     progress(&format!("{FLAG_PATH} set"));
-    read_files(session, cancel, progress)
+    Ok(())
+}
+
+/// Reads `index.json`, returns it with the resources it lists, and reports how many of each type
+/// it lists.
+///
+/// # Errors
+///
+/// Returns the errors of [`read_file`] and [`Resources::listed_in`].
+fn read_index<T: Transport>(
+    session: &mut Session<T>,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(&str),
+) -> Result<(ConfigurationFile, Resources), ConfigurationError> {
+    let index = read_file(session, cancel, INDEX_FILE)?;
+    let resources = Resources::listed_in(&index.content)?;
+    progress(&format!(
+        "{INDEX_FILE} lists {} JSON resources and {} images",
+        resources.json_files.len(),
+        resources.image_files.len()
+    ));
+    Ok((index, resources))
+}
+
+/// Reads `index.json`, then requests the first image it lists, checking `cancel` before each
+/// request, and returns the image's answer as it arrived, or `None` when `index.json` lists no
+/// image.
+///
+/// # Errors
+///
+/// Returns [`ConfigurationError::Cancelled`] once `cancel` is set, the errors of [`read_index`],
+/// and [`ConfigurationError::Protocol`] with the errors of [`request_file`].
+fn request_first_image<T: Transport>(
+    session: &mut Session<T>,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(&str),
+) -> Result<Option<ImageAnswer>, ConfigurationError> {
+    let (_, resources) = read_index(session, cancel, progress)?;
+    let Some(name) = resources.image_files.into_iter().next() else {
+        return Ok(None);
+    };
+    stop_when_cancelled(cancel)?;
+    let answer = request_file(session, &name)?;
+    progress(&size_line(&name, answer.len()));
+    Ok(Some(ImageAnswer { name, answer }))
 }
 
 /// Reads `index.json`, every JSON resource it lists and then every image it lists, checking
@@ -256,19 +354,13 @@ fn set_flag_and_read<T: Transport>(
 /// # Errors
 ///
 /// Returns [`ConfigurationError::Cancelled`] once `cancel` is set, and the errors of
-/// [`read_file`], [`Resources::listed_in`] and [`read_image`].
+/// [`read_index`], [`read_file`] and [`read_image`].
 fn read_files<T: Transport>(
     session: &mut Session<T>,
     cancel: &AtomicBool,
     progress: &mut impl FnMut(&str),
 ) -> Result<RemoteConfiguration, ConfigurationError> {
-    let index = read_file(session, cancel, INDEX_FILE)?;
-    let resources = Resources::listed_in(&index.content)?;
-    progress(&format!(
-        "{INDEX_FILE} lists {} JSON resources and {} images",
-        resources.json_files.len(),
-        resources.image_files.len()
-    ));
+    let (index, resources) = read_index(session, cancel, progress)?;
     let mut files = vec![index];
     for name in resources.json_files {
         let file = read_file(session, cancel, &name)?;
@@ -849,6 +941,76 @@ mod tests {
                 .all(|image| image.content == IMAGE)
         );
         assert_eq!(flag_opens(&session), CLEARED_OPENS);
+    }
+
+    /// A capture sets the flag, reads `index.json`, requests only the first image it lists,
+    /// clears the flag and reads it back, and returns the image's answer unparsed, also where no
+    /// JSON parser accepts it.
+    #[test]
+    fn captures_the_first_image_answer_between_setting_and_clearing_the_flag() {
+        /// An answer that carries the image's bytes in the string without any escape.
+        const RAW_ANSWER: &[u8] = b"Response,{\"result\":\"\x89PNG\r\n\x1a\n\0\"}";
+        assert!(parse_answer(&byte_text(RAW_ANSWER)).is_err());
+        let mut session = flag_session(FakeRemote::default(), |request| {
+            if request.ends_with(IMAGE_EXTENSION) {
+                RAW_ANSWER.to_vec()
+            } else {
+                answer_with_file(request)
+            }
+        });
+        let capture = with_flag(
+            &mut session,
+            &AtomicBool::new(false),
+            |_| {},
+            request_first_image,
+        )
+        .unwrap();
+        assert_eq!(
+            capture,
+            Some(ImageAnswer {
+                name: IMAGE_FILE.to_owned(),
+                answer: RAW_ANSWER.to_vec(),
+            })
+        );
+        assert_eq!(
+            written(&session),
+            [
+                entry(FLAG_PATH, FLAG_SET),
+                entry(HLAPI_PATH, INDEX_FILE),
+                entry(HLAPI_PATH, IMAGE_FILE),
+                entry(FLAG_PATH, FLAG_CLEARED),
+            ]
+        );
+        assert_eq!(flag_opens(&session), CLEARED_OPENS);
+    }
+
+    /// A capture whose `index.json` lists no image requests nothing after it and still clears
+    /// the flag.
+    #[test]
+    fn captures_nothing_when_the_index_lists_no_image() {
+        let mut session = flag_session(FakeRemote::default(), |request| {
+            if request == file_request(RESOURCES_PATH, INDEX_FILE) {
+                success_answer(&json!("{}")).into_bytes()
+            } else {
+                answer_with_file(request)
+            }
+        });
+        let capture = with_flag(
+            &mut session,
+            &AtomicBool::new(false),
+            |_| {},
+            request_first_image,
+        )
+        .unwrap();
+        assert_eq!(capture, None);
+        assert_eq!(
+            written(&session),
+            [
+                entry(FLAG_PATH, FLAG_SET),
+                entry(HLAPI_PATH, INDEX_FILE),
+                entry(FLAG_PATH, FLAG_CLEARED),
+            ]
+        );
     }
 
     /// An image that does not arrive as a complete PNG ends the read, and the flag is still
