@@ -38,13 +38,16 @@ from pipeline import LayerState  # noqa: E402
 
 #: The scale the checks run on.
 CHECK_SCALE = 2
-#: Share of a key's rendered alpha that its outline must cover, grown by OUTLINE_TOLERANCE_PIXELS.
+#: Share of a key's rendered alpha that its outline must cover, grown by OUTLINE_TOLERANCE.
 REQUIRED_COVERAGE = 0.99
-#: Pixels of CHECK_SCALE by which an outline is grown before its coverage is measured, half an @1x pixel. The outline
-#: is the key's exact edge, and the pixel filter spreads that edge over the pixel on either side of it.
-OUTLINE_TOLERANCE_PIXELS = 1
-#: Alpha from which a render pixel counts as part of the body.
+#: Distance in @1x pixels by which an outline is grown before its coverage is measured. The outline is the key's exact
+#: edge, and the pixel filter spreads that edge over the pixel on either side of it. It stays below `ringGap` in
+#: `buttons.json`, because no pixel of another key may lie under a ring, so a key's soft edge ends before the gap does.
+OUTLINE_TOLERANCE = 0.4
+#: Alpha from which a render pixel counts as part of the body or of a key.
 OPAQUE = 0.5
+#: Pixel centers whose distance to a line is measured at once, which bounds the memory of the measurement.
+DISTANCE_CHUNK = 512
 #: Allowed deviation of the measured body size from the official size, as a fraction.
 SIZE_TOLERANCE = 0.01
 #: Overlay color behind the transparent render, as RGB from 0 to 1.
@@ -99,12 +102,17 @@ class OutlineResult(NamedTuple):
     @property coverage: share of the key's rendered alpha that the outline covers, from 0 to 1.
     @property spill: share of the outline's pixels where the key is less than OPAQUE, from 0 to 1.
     @property mask: the outline's pixels at CHECK_SCALE, a boolean array of the canvas size.
+    @property alpha: the key's rendered alpha at CHECK_SCALE, an array of the canvas size.
+    @property clockwise: whether the outline runs clockwise on screen, as `keypaths.py` writes every outline, so its
+        outward normal lies on its left.
     """
 
     button: dict
     coverage: float
     spill: float
     mask: np.ndarray
+    alpha: np.ndarray
+    clockwise: bool
 
 
 def arguments():
@@ -188,8 +196,22 @@ def measure_body(alpha, document):
 
 
 def outline_polygon(button):
-    """Return a button's outline path from `buttons.json` as a polygon in @1x pixels, without its closing point."""
+    """Return a button's outline as a polygon.
+
+    @param button: the button's entry in `buttons.json`.
+    @returns: a list of (x, y) points in @1x pixels along the outline path, without its closing point.
+    """
     return bezier.flatten(button["outline"])[:-1]
+
+
+def runs_clockwise(polygon):
+    """Tell whether a polygon in image coordinates, with y growing downward, runs clockwise on screen.
+
+    @param polygon: a list of (x, y) points.
+    @returns: True when its signed area, by the shoelace formula, is positive.
+    """
+    points = np.asarray(polygon, dtype=float)
+    return float(np.dot(points[:, 0], np.roll(points[:, 1], -1)) - np.dot(points[:, 1], np.roll(points[:, 0], -1))) > 0
 
 
 def inside(polygon, width, height):
@@ -211,31 +233,87 @@ def inside(polygon, width, height):
     return result
 
 
-def grown(mask, pixels):
-    """Return a mask grown by `pixels` pixels in every direction, diagonals included."""
-    result = mask.copy()
-    for _step in range(pixels):
-        padded = np.pad(result, 1)
-        result = np.zeros_like(result)
-        for row_shift in (0, 1, 2):
-            for column_shift in (0, 1, 2):
-                result |= padded[row_shift : row_shift + mask.shape[0], column_shift : column_shift + mask.shape[1]]
+def distances_to_segments(points, starts, ends):
+    """Return the distance from every point to the nearest of the given segments.
+
+    @param points: array of shape (n, 2).
+    @param starts: array of shape (m, 2), the start of every segment.
+    @param ends: array of shape (m, 2), the end of every segment.
+    @returns: array of shape (n,).
+    """
+    direction = ends - starts
+    length_squared = np.maximum((direction**2).sum(axis=1), np.finfo(float).tiny)
+    result = np.empty(len(points))
+    for first in range(0, len(points), DISTANCE_CHUNK):
+        chunk = points[first : first + DISTANCE_CHUNK, None, :]
+        ratio = np.clip(((chunk - starts) * direction).sum(axis=2) / length_squared, 0.0, 1.0)
+        nearest = starts + direction * ratio[:, :, None]
+        result[first : first + DISTANCE_CHUNK] = np.hypot(*(nearest - chunk).transpose(2, 0, 1)).min(axis=1)
+    return result
+
+
+def near_line(line, radius, shape):
+    """Return the pixels at CHECK_SCALE whose centers lie within `radius` of a polyline.
+
+    @param line: a list of (x, y) points in @1x pixels; consecutive points form the segments.
+    @param radius: the distance in @1x pixels.
+    @param shape: the (rows, columns) of the image at CHECK_SCALE.
+    @returns: a boolean array of that shape.
+    """
+    points = np.asarray(line, dtype=float) * CHECK_SCALE
+    reach = radius * CHECK_SCALE
+    left, top = np.maximum(np.floor(points.min(axis=0) - reach).astype(int), 0)
+    right, bottom = np.minimum(np.ceil(points.max(axis=0) + reach).astype(int), (shape[1], shape[0]))
+    columns, rows = np.meshgrid(np.arange(left, right), np.arange(top, bottom))
+    centers = np.column_stack([columns.ravel() + 0.5, rows.ravel() + 0.5])
+    result = np.zeros(shape, dtype=bool)
+    result[rows.ravel(), columns.ravel()] = distances_to_segments(centers, points[:-1], points[1:]) <= reach
     return result
 
 
 def check_outlines(renders, document):
-    """Return an `OutlineResult` per button."""
+    """Return an `OutlineResult` per button.
+
+    @param renders: the renders directory, whose lit layers give every key's alpha.
+    @param document: `buttons.json` as read.
+    @returns: the results in the order of the document's buttons.
+    """
     width, height = canvas_size(document)
     results = []
     for button in document["buttons"]:
-        polygon = [(point_x * CHECK_SCALE, point_y * CHECK_SCALE) for point_x, point_y in outline_polygon(button)]
+        outline = outline_polygon(button)
+        polygon = [(point_x * CHECK_SCALE, point_y * CHECK_SCALE) for point_x, point_y in outline]
         mask = inside(polygon, width * CHECK_SCALE, height * CHECK_SCALE)
+        edge = near_line(outline + outline[:1], OUTLINE_TOLERANCE, mask.shape)
         layer = renders / LayerState.LIT / images.scaled_name(button["id"], CHECK_SCALE)
         alpha = images.layer_alpha_on_canvas(layer, button["layer"], CHECK_SCALE, canvas_size(document))
-        coverage = float((alpha * grown(mask, OUTLINE_TOLERANCE_PIXELS)).sum() / alpha.sum())
+        coverage = float((alpha * (mask | edge)).sum() / alpha.sum())
         spill = float(np.count_nonzero(mask & (alpha < OPAQUE)) / np.count_nonzero(mask))
-        results.append(OutlineResult(button, coverage, spill, mask))
+        results.append(OutlineResult(button, coverage, spill, mask, alpha, runs_clockwise(outline)))
     return results
+
+
+def ring_overlaps(results, document):
+    """Return, per button, the pixels of other keys that lie under its focus ring.
+
+    A pixel lies under the ring when its center is within half of `ringWidth`
+    of one of the ring's paths, and it belongs to another key when that key's
+    rendered alpha there reaches OPAQUE. OK's ring runs on OK itself, which is
+    its own key and so never counts.
+
+    @param results: the `OutlineResult` of every button, which hold the keys' alphas.
+    @param document: `buttons.json` as read.
+    @returns: a list of pixel counts in the order of the buttons.
+    """
+    keys = np.stack([result.alpha >= OPAQUE for result in results])
+    counts = []
+    for index, result in enumerate(results):
+        others = np.delete(keys, index, axis=0).any(axis=0)
+        stroke = np.zeros(others.shape, dtype=bool)
+        for path in result.button["ring"]:
+            stroke |= near_line(bezier.flatten(path), document["ringWidth"] / 2, others.shape)
+        counts.append(int(np.count_nonzero(stroke & others)))
+    return counts
 
 
 def photo_to_canvas(photo_shape, document):
@@ -258,7 +336,7 @@ def outline_samples_mm(button, document):
     """Return points every SAMPLE_SPACING_MM along a button's outline and the unit normal of the outline there.
 
     @returns: two arrays of shape (n, 2), the points in model millimeters with y pointing down, and the normals,
-        all on the same side of the outline.
+        which point outward, because every outline runs clockwise on screen.
     """
     pixels_per_mm = document["pixelsPerMillimeter"]
     width, height = canvas_size(document)
@@ -280,15 +358,6 @@ def outline_samples_mm(button, document):
     return np.asarray(samples), np.asarray(normals)
 
 
-def distance_to_segments(point, starts, ends):
-    """Return the distance from a point to the nearest of the given segments."""
-    direction = ends - starts
-    length_squared = np.maximum((direction**2).sum(axis=1), np.finfo(float).tiny)
-    ratio = np.clip(((point - starts) * direction).sum(axis=1) / length_squared, 0.0, 1.0)
-    nearest = starts + direction * ratio[:, None]
-    return float(np.hypot(*(nearest - point).T).min())
-
-
 def outer_samples(sampled):
     """Return, per key, the samples and normals that do not lie on another key's outline.
 
@@ -303,7 +372,7 @@ def outer_samples(sampled):
     for index, (samples, normals) in enumerate(sampled):
         starts = np.concatenate([line[0] for other, line in enumerate(lines) if other != index])
         ends = np.concatenate([line[1] for other, line in enumerate(lines) if other != index])
-        keep = np.asarray([distance_to_segments(point, starts, ends) > SHARED_EDGE_DISTANCE_MM for point in samples])
+        keep = distances_to_segments(samples, starts, ends) > SHARED_EDGE_DISTANCE_MM
         result.append((samples[keep], normals[keep]))
     return result
 
@@ -495,18 +564,28 @@ def main():
         failures.append("key ids")
 
     results = check_outlines(renders, document)
-    for button, coverage, spill, _mask in results:
+    overlaps = ring_overlaps(results, document)
+    for result, overlap_count in zip(results, overlaps, strict=True):
+        key_id = result.button["id"]
         print(
-            f"  {button['id']:<12} curves {len(button['outline']['curves']):>3}  coverage {coverage:.4f}  "
-            f"outside the key {spill:.4f}"
+            f"  {key_id:<12} curves {len(result.button['outline']['curves']):>3}  coverage {result.coverage:.4f}  "
+            f"outside the key {result.spill:.4f}  clockwise {result.clockwise}  "
+            f"pixels of other keys under the ring {overlap_count}"
         )
-        if coverage < REQUIRED_COVERAGE:
-            failures.append(f"coverage of {button['id']}")
+        if result.coverage < REQUIRED_COVERAGE:
+            failures.append(f"coverage of {key_id}")
+        if not result.clockwise:
+            failures.append(f"direction of the outline of {key_id}")
+        if overlap_count:
+            failures.append(f"ring of {key_id} over another key")
     overlap = int(np.count_nonzero(sum(result.mask.astype(int) for result in results) > 1))
     print(
         f"outlines: {len(results)}, lowest coverage {min(result.coverage for result in results):.4f}, "
-        f"pixels inside two outlines {overlap}"
+        f"pixels inside two outlines {overlap}, "
+        f"coverage tolerance {OUTLINE_TOLERANCE} px, ring gap {document['ringGap']} px"
     )
+    if OUTLINE_TOLERANCE >= document["ringGap"]:
+        failures.append("coverage tolerance reaches the ring gap")
     if overlap:
         failures.append("overlapping outlines")
 

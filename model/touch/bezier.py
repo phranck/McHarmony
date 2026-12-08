@@ -2,7 +2,8 @@
 
 A path is a dict as `buttons.json` stores it: `start`, its first point as [x, y], and `curves`, one list
 [x1, y1, x2, y2, x, y] per cubic segment with its two control points and its end point. A closed path ends where it
-starts. Everything here needs numpy alone, so Blender's Python and the outline step both use it.
+starts. Everything here needs numpy alone, so `keypaths.py`, which writes the paths, and `verify.py`, which runs in
+Blender's Python, both use it.
 """
 
 import numpy as np
@@ -32,27 +33,42 @@ def point_at(curve, parameter):
     @param parameter: array of parameters from 0 to 1.
     @returns: array of shape (n, 2).
     """
-    t = np.asarray(parameter, dtype=float)[:, None]
-    s = 1 - t
-    return s**3 * curve[0] + 3 * s**2 * t * curve[1] + 3 * s * t**2 * curve[2] + t**3 * curve[3]
+    along = np.asarray(parameter, dtype=float)[:, None]
+    rest = 1 - along
+    return rest**3 * curve[0] + 3 * rest**2 * along * curve[1] + 3 * rest * along**2 * curve[2] + along**3 * curve[3]
 
 
 def derivatives(curve, parameter):
-    """Return the first and the second derivative of one cubic segment at the given parameters."""
-    t = np.asarray(parameter, dtype=float)[:, None]
-    s = 1 - t
-    first = 3 * (s**2 * (curve[1] - curve[0]) + 2 * s * t * (curve[2] - curve[1]) + t**2 * (curve[3] - curve[2]))
-    second = 6 * (s * (curve[2] - 2 * curve[1] + curve[0]) + t * (curve[3] - 2 * curve[2] + curve[1]))
+    """Return the first and the second derivative of one cubic segment at the given parameters.
+
+    @param curve: array of shape (4, 2), the start, the two control points and the end.
+    @param parameter: array of parameters from 0 to 1.
+    @returns: two arrays of shape (n, 2).
+    """
+    along = np.asarray(parameter, dtype=float)[:, None]
+    rest = 1 - along
+    first = 3 * (
+        rest**2 * (curve[1] - curve[0]) + 2 * rest * along * (curve[2] - curve[1]) + along**2 * (curve[3] - curve[2])
+    )
+    second = 6 * (rest * (curve[2] - 2 * curve[1] + curve[0]) + along * (curve[3] - 2 * curve[2] + curve[1]))
     return first, second
 
 
 def unit(vector):
-    """Return a vector scaled to length 1."""
+    """Return a vector scaled to length 1.
+
+    @param vector: array of shape (2,), not of length 0.
+    @returns: array of shape (2,).
+    """
     return vector / np.hypot(*vector)
 
 
 def chord_parameters(points):
-    """Return a parameter from 0 to 1 for every point, in proportion to the polyline's length up to it."""
+    """Return a parameter from 0 to 1 for every point, in proportion to the polyline's length up to it.
+
+    @param points: array of shape (n, 2), a polyline of nonzero length.
+    @returns: array of shape (n,), 0 at the first point and 1 at the last.
+    """
     lengths = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(points, axis=0).T))])
     return lengths / lengths[-1]
 
@@ -61,14 +77,17 @@ def least_squares_curve(points, parameters, start_tangent, end_tangent):
     """Return the cubic segment from the first to the last point whose handles follow the given tangents and whose
     points at `parameters` lie closest to `points` in the least squares sense.
 
+    @param points: array of shape (n, 2).
+    @param parameters: array of shape (n,), the parameter of every point.
     @param start_tangent: unit vector the segment leaves its start along.
     @param end_tangent: unit vector from the end back along the segment.
+    @returns: array of shape (4, 2).
     """
     first, last = points[0], points[-1]
-    t = parameters[:, None]
-    s = 1 - t
-    along_start = start_tangent * (3 * s**2 * t)
-    along_end = end_tangent * (3 * s * t**2)
+    along = parameters[:, None]
+    rest_weight = 1 - along
+    along_start = start_tangent * (3 * rest_weight**2 * along)
+    along_end = end_tangent * (3 * rest_weight * along**2)
     rest = points - point_at(np.array([first, first, last, last]), parameters)
     c00 = float((along_start * along_start).sum())
     c01 = float((along_start * along_end).sum())
@@ -87,14 +106,26 @@ def least_squares_curve(points, parameters, start_tangent, end_tangent):
 
 
 def largest_error(points, curve, parameters):
-    """Return the largest distance between a point and the segment at its parameter, and that point's index."""
+    """Return the largest distance between a point and the segment at its parameter, and that point's index.
+
+    @param points: array of shape (n, 2).
+    @param curve: array of shape (4, 2).
+    @param parameters: array of shape (n,), the parameter of every point.
+    @returns: the distance as a float and the index as an int.
+    """
     distances = np.hypot(*(point_at(curve, parameters) - points).T)
     index = int(np.argmax(distances))
     return float(distances[index]), index
 
 
 def improved_parameters(points, curve, parameters):
-    """Return the parameters moved by one Newton step toward the segment's points nearest to `points`."""
+    """Return the parameters moved by one Newton step toward the segment's points nearest to `points`.
+
+    @param points: array of shape (n, 2).
+    @param curve: array of shape (4, 2).
+    @param parameters: array of shape (n,), the current parameter of every point.
+    @returns: array of shape (n,), clipped to 0 to 1.
+    """
     offset = point_at(curve, parameters) - points
     first, second = derivatives(curve, parameters)
     numerator = (offset * first).sum(axis=1)
@@ -141,7 +172,12 @@ def fit_smooth(points, start_tangent, end_tangent, tolerance):
 
 
 def corner_indices(points, closed):
-    """Return the indices of the points where the polyline turns by more than CORNER_TURN_DEG."""
+    """Return the indices of the points where the polyline turns by more than CORNER_TURN_DEG.
+
+    @param points: array of shape (n, 2) without repeated points.
+    @param closed: whether the polyline returns to its first point; an open one has no corner at either end.
+    @returns: a list of indices in ascending order.
+    """
     before = points - np.roll(points, 1, axis=0)
     after = np.roll(points, -1, axis=0) - points
     cross = before[:, 0] * after[:, 1] - before[:, 1] * after[:, 0]
@@ -196,7 +232,11 @@ def fit_path(points, closed, tolerance):
 
 
 def segments(path):
-    """Return the cubic segments of a path as arrays of shape (4, 2), each starting where the previous one ends."""
+    """Return the cubic segments of a path, each starting where the previous one ends.
+
+    @param path: a path as `buttons.json` stores it.
+    @returns: a list of arrays of shape (4, 2).
+    """
     result = []
     start = np.asarray(path["start"], dtype=float)
     for values in path["curves"]:
@@ -210,6 +250,8 @@ def flatten(path, steps=FLATTEN_STEPS):
     """Return points along a path, `steps` per cubic segment, without repeating the end of one at the start of the
     next.
 
+    @param path: a path as `buttons.json` stores it.
+    @param steps: points per segment; FLATTEN_STEPS by default.
     @returns: a list of (x, y) tuples, starting at the path's start; a closed path's last point equals its start.
     """
     parameters = np.linspace(0.0, 1.0, steps + 1)[1:]

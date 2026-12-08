@@ -13,7 +13,7 @@ The script needs `python3`, [Forma](https://github.com/wrong-nebula/forma), `ble
 1. `generate.py` turns `layout.py` and `glyphs.py` into the Forma model `build/touch.forma` and the key list `build/keys.json`.
 2. Forma checks every part for watertightness and exports the scene as `build/touch.glb`.
 3. `render.py` imports that scene into Blender, adds camera and lights, and renders everything into `renders/`. It builds no geometry.
-4. `keypaths.py` computes each key's outline and focus ring from `layout.py` and writes them into `renders/buttons.json`. uv runs it with [Shapely](https://shapely.readthedocs.io/), which does the geometry, and `bezier.py` fits the cubic Bézier segments the file stores.
+4. `keypaths.py` computes each key's outline and focus ring from `layout.py`, takes its configuration name from there, and writes them into `renders/buttons.json`. uv runs it with [Shapely](https://shapely.readthedocs.io/), which does the geometry, and `bezier.py` fits the cubic Bézier segments the file stores.
 
 `./export.sh --base-only` renders only `build/preview/base@2x.png`, which is enough to judge a change of the lighting or the materials.
 
@@ -25,7 +25,7 @@ Cycles renders on the CPU with a fixed seed and a fixed sample count, so running
 blender --background --factory-startup --python verify.py -- renders build/overlay.png
 ```
 
-It prints the measured body size, how much of each key its outline covers, grown by half an @1x pixel for the soft edge, and whether a key of the layout is missing or doubled. It checks that every image exists in every scale at its size, that the display area of the base image is transparent, that no key reaches the edge of its layer, and that `renders` stays within the budget `RENDERS_BUDGET` in `verify.py` sets. It also writes `build/overlay.png`, the @2x render with every outline drawn on it.
+It prints the measured body size, how much of each key its outline covers, grown by `OUTLINE_TOLERANCE` for the soft edge, which stays below the ring gap, that every outline runs clockwise on screen, that no pixel of another key lies under a key's focus ring, and whether a key of the layout is missing or doubled. It checks that every image exists in every scale at its size, that the display area of the base image is transparent, that no key reaches the edge of its layer, and that `renders` stays within the budget `RENDERS_BUDGET` in `verify.py` sets. It also writes `build/overlay.png`, the @2x render with every outline drawn on it.
 
 Given a straight front photo of the Touch as a third argument, whose edges touch the body on all four sides, `verify.py` also compares the render with it. It prints how far the silhouettes agree and, for every key, how far its outline lies shifted against the key's rim in the photo, and it fails when one key or all keys together are shifted too far. The overlay then shows the render half transparent over the photo.
 
@@ -67,21 +67,23 @@ A layer covers only the rectangle of its key, which `buttons.json` gives as `lay
   "pixelsPerMillimeter": 3,
   "display": { "x": 36.0, "y": 149.25, "width": 108.0, "height": 147.0 },
   "ringWidth": 1.3,
+  "ringGap": 0.45,
   "buttons": [
     {
       "id": "ok",
       "layer": { "x": 72, "y": 367, "width": 36, "height": 35 },
-      "outline": { "start": [105.15, 384.75], "curves": [[105.15, 382.641, 104.705, 380.538, 103.85, 378.611]] },
+      "name": "Select",
+      "outline": { "start": [105.15, 384.75], "curves": [[105.15, 386.859, 104.705, 388.962, 103.85, 390.889]] },
       "ring": [{ "closed": true, "start": [104.05, 384.75], "curves": [[104.05, 382.91, 103.685, 381.073, 102.98, 379.373]] }]
     }
   ]
 }
 ```
 
-`id` names the key and its layer files. `keys()` in `layout.py` defines every key and its id, and `buttons.json` lists them in the same order. The rockers and the tall play and pause key are one cap each, split into an upper and a lower key. `favorite` and `home` are printed on the face, so their layers hold only the icon, which does not move when pressed. The app pairs every `id` with the name the remote's configuration gives the key in `crates/mcharmony/src/keys.rs`, so a renamed or added key is named there as well, and the app's tests fail until it is.
+`id` names the key and its layer files. `name` is the `ButtonKey` the remote's configuration names the key by, which `Key.name` in `layout.py` holds. `keys()` in `layout.py` defines every key and its id, and `buttons.json` lists them in the same order. The rockers and the tall play and pause key are one cap each, split into an upper and a lower key. `favorite` and `home` are printed on the face, so their layers hold only the icon, which does not move when pressed. The app finds the key a configuration names through `name`.
 
 A path is a chain of cubic Bézier segments. `start` is its first point, and every entry of `curves` holds a segment's two control points and its end point, which is where the next segment starts. A closed path ends at its `start`.
 
-`outline` is the key's edge seen from above, as `generate.py` builds the cap: its outline with the notch and the hole cut out and its clip applied. A printed key's outline is the convex hull of its icon. No two outlines overlap.
+`outline` is the key's edge seen from above, as `generate.py` builds the cap: its outline with the notch and the hole cut out and its clip applied. A printed key's outline is the convex hull of its icon. Every outline runs clockwise on screen, so the outside of the key lies on its left, and no two outlines overlap.
 
-`ring` is the focus ring the app draws around a marked key, given as its centerline in one or more paths. The app strokes them `ringWidth` wide in its accent color. The ring runs outside the key, a gap of `RING_GAP` in `keypaths.py` away from its edge. Where another key comes closer than the ring needs, the ring is left open, so it never covers a neighbor: between the halves of a rocker or of play and pause, between the keys of the four way pad, and between DVR, Guide and Info. Marking both halves of a rocker therefore draws one closed ring around the whole cap. OK sits too close to the pad all around, so its ring is closed and runs just inside its edge.
+`ring` is the focus ring the app draws around a marked key, given as its centerline in one or more paths. The app strokes them `ringWidth` wide in its accent color. The ring runs outside the key, `ringGap` away from its edge, which `RING_GAP` in `keypaths.py` sets. Where another key comes closer than the ring needs, the ring is left open, so it never covers a neighbor: between the halves of a rocker or of play and pause, between the keys of the four way pad, and between DVR, Guide and Info. Marking both halves of a rocker therefore draws one closed ring around the whole cap. OK sits too close to the pad all around, so its ring is closed and runs just inside its edge.
