@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+/// Name of the file that lists every resource of the configuration, the images included.
+pub const INDEX: &str = "index.json";
+
 /// Name of the file that lists the devices with their commands.
 pub const DEVICE_LIST: &str = "DeviceList.json";
 

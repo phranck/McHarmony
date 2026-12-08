@@ -4,9 +4,11 @@
 //! It holds two devices, `Example TV` and `Example Receiver`, and two activities, `Watch TV`
 //! and `Listen to Music`. The files list them in another order than the remote shows them, so
 //! that a test sees the sorting. Besides the files McHarmony parses, it holds one file of each
-//! other kind `index.json` lists, which a backup keeps unchanged.
+//! other JSON kind `index.json` lists, which a backup keeps unchanged. `index.json` also lists
+//! one image, [`LOGO`], which has no file here, because the remote does not send images with
+//! its configuration.
 
-use crate::files::{ACTIVITY_LIST, ConfigurationFiles, DEVICE_LIST, MAP_LIST};
+use crate::files::{ACTIVITY_LIST, ConfigurationFiles, DEVICE_LIST, INDEX, MAP_LIST};
 use crate::model::{ActivityId, DeviceId};
 
 /// Id of the device [`TV_NAME`].
@@ -33,8 +35,15 @@ pub const LISTEN_TO_MUSIC: ActivityId = ActivityId(1_000_002);
 /// Name of the activity [`LISTEN_TO_MUSIC`], the second in the remote's order.
 pub const LISTEN_TO_MUSIC_NAME: &str = "Listen to Music";
 
-/// Name of the file that lists the resources of the configuration.
-const INDEX: &str = "index.json";
+/// Name of the invented station logo [`INDEX`] lists as an image: the id of the station in
+/// [`LINEUP`], as the remote names a logo by its station id.
+pub const LOGO: &str = "89abcdef0123456789abcdef";
+
+/// The type [`INDEX`] gives [`LOGO`].
+pub const LOGO_TYPE: &str = "image/png";
+
+/// The etag [`INDEX`] gives [`LOGO`].
+pub const LOGO_ETAG: &str = "9c0d1e2f-0000-1111-2222-333344445555";
 
 /// Name of the file with the remote's own settings.
 const SETTINGS: &str = "Settings.json";

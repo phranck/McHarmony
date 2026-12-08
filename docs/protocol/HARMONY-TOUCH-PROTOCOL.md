@@ -1,6 +1,6 @@
 # Harmony Touch USB protocol
 
-This document describes how a desktop computer talks to a Logitech Harmony Touch over USB. The frames, the handshake, reading files and writing the `getprovisioninfo` request were tested on a Touch with firmware 4.15.330. The reverse sync was run on that Touch twice, and what it showed is described below. The rest of the sync flow is read from the scripts of Logitech's Harmony Desktop app. How the configuration is read from the remote, and the format of its files, come from the log and the backup of Freebeam, another app that read the same Touch. McHarmony has not sent those requests itself.
+This document describes how a desktop computer talks to a Logitech Harmony Touch over USB. The frames, the handshake, reading files and writing the `getprovisioninfo` request were tested on a Touch with firmware 4.15.330. The reverse sync was run on that Touch twice, and what it showed is described below. The rest of the sync flow is read from the scripts of Logitech's Harmony Desktop app. How the configuration is read from the remote, and the format of its files, come from the log and the backup of Freebeam, another app that read the same Touch, and from McHarmony's own reads of that Touch, which "How McHarmony reads the configuration" describes.
 
 The protocol family is the one the open source project [concordance](https://github.com/jaymzh/concordance) calls "MH". The Touch speaks it with additions that Logitech's own desktop app uses for its cloud sync.
 
@@ -220,7 +220,7 @@ The capture stops when the remote sends `proxy://Finished` or `proxy://Abort`, a
 
 ## Reading the configuration
 
-[Freebeam](https://github.com/freebeamremote/freebeam), a closed source desktop app for Harmony remotes, reads the whole configuration from the Touch over USB. It logs every frame it sends, and it keeps what it read as a backup ZIP file. This section describes what its log and its backup show for two reads of a Touch with firmware 4.15.330 on 2026-12-06, and what the firmware image 4.15.330 for the Touch adds to it. Freebeam's program itself was not examined. McHarmony has sent the file request for `index.json` once without the flag and once with it, as "`/tde/enable`" and "How McHarmony reads the configuration" describe.
+[Freebeam](https://github.com/freebeamremote/freebeam), a closed source desktop app for Harmony remotes, reads the whole configuration from the Touch over USB. It logs every frame it sends, and it keeps what it read as a backup ZIP file. This section describes what its log and its backup show for two reads of a Touch with firmware 4.15.330 on 2026-12-06, and what the firmware image 4.15.330 for the Touch adds to it. Freebeam's program itself was not examined. McHarmony's own reads of the Touch are described in "`/tde/enable`" and "How McHarmony reads the configuration".
 
 The log has two limits. It shows at most 46 bytes of a data packet's payload, so longer requests are cut off. It names the size of each answer, but not its content.
 
@@ -339,7 +339,7 @@ What is not known: whether `0` deletes `/etc/tdeenable` or keeps it with another
 1. The handshake and a read of `/sys/sysinfo`.
 2. A read of `/tde/enable`. When it fails, or the read was cancelled already, nothing is written.
 3. A write of `1` to `/tde/enable`.
-4. The file request for `index.json`, then one for every resource of type `application/json` it lists, in the order of their names. Images are not read, and neither is `preferences`, which `index.json` does not list.
+4. The file request for `index.json`, then one for every resource of type `application/json` it lists, in the order of their names. Images are not read, because this request cannot bring them, as "Images through the file request" shows. Neither is `preferences`, which `index.json` does not list.
 5. A new session: every report still waiting is dropped until none arrives for 500 ms, then the handshake, a read of `/tde/enable`, a write of `0`, and a read of `/tde/enable` that must give `0`.
 
 Once step 3 has been sent, step 5 runs on every path: after a refused file request, after an answer whose `result` is not text, after a burst that brings more packets than it counted, after a failed write of `1`, after a cancel, and after a panic, which continues once the flag is cleared. It runs in a new session because a read that fails in the middle of a burst leaves data packets behind, which would otherwise be taken for the answers to the clear. `mcharmony-read-config --clear-flag` runs step 5 on its own and prints the value of `/tde/enable` before and after. Ctrl-C, SIGTERM and SIGHUP set the tool's cancel, which takes effect before the next file request. When the write of `0` or the read after it fails, or the read gives another value, the read reports that the flag may still be set, and that report takes precedence over any earlier error.
@@ -349,6 +349,22 @@ The writes to `/tde/enable` use the frames that the hlapi requests use, as "Writ
 The tool stores each file under the name it was requested with, and only after the flag has been cleared and confirmed. Its console shows every name that holds an id masked.
 
 On 2026-12-07 the tool read the configuration of the Touch with firmware 4.15.330 in one run. `/tde/enable` held `0` before, `1` before the clear and `0` after it, and the new session for the clear found no report waiting. Every answer carried `200` as its status code and the file as text in `result`. `index.json`, 6372 bytes, listed 9 JSON resources and 50 images. The JSON resources were `ActivityList.json` (2913 bytes), one `CD_` file (3210 bytes), one `CS_` file (120264 bytes), `ContentUser.json` (1828 bytes), `Context.json` (870 bytes), `DeviceList.json` (56558 bytes), `MapList.json` (89208 bytes), `ProtocolList.json` (6191 bytes) and `Settings.json` (1420 bytes). The tests read the measured `index.json` with every id and etag replaced, from `crates/mcharmony-protocol/src/fixtures/touch-index.json`.
+
+A backup holds `index.json` unchanged, so it records every image the remote lists with its name, its type and its etag, but not the image itself.
+
+### Images through the file request
+
+The file request cannot bring an image, because the Touch cuts its answer off at the first NUL byte of the file. Every PNG file has one at byte 8, where the length of its first chunk begins. The images therefore need another path, which issue #24 follows.
+
+An image would be requested under its name in `index.json` with `.png` added, such as `file=0123456789abcdef01234567.png`. The firmware image 4.15.330 shows why. Its resource manager stores a resource of type `image/png` under its name with `.png`, as it stores a JSON resource with `.json`. The handler of `get` reads the file through `system.loadDataFile`, which opens it in mode `r` and reads it with `read("*a")`, and hands it on as the answer's `result` without base64.
+
+On 2026-12-08, McHarmony set the flag on the Touch with firmware 4.15.330, read `index.json`, and requested the first image it listed, a station logo, under its name with `.png`. `/tde/enable` held `0` before, `1` before the clear and `0` after it. The answer arrived without a transport error and was 116 bytes long. It holds no id. Here it is in full, with each byte that is not printable written as its hexadecimal value in angle brackets:
+
+```text
+Response,{"errorMessage":"OK","mime":"vnd.logitech.connect\/vnd.logitech.jsonfiletransfer?get","result":"<89>PNG\r\n<1A>\n
+```
+
+The answer ends after the eight bytes of the PNG signature `89 50 4E 47 0D 0A 1A 0A`. It has no closing quote, no `errorCode` and no closing brace, so it is not a JSON object. The encoder wrote `0D` and `0A` as the escapes `\r` and `\n`, but `1A` as the raw byte, which JSON does not allow in a string, and `89` as the raw byte, which is not UTF-8. The next byte of the file, the first of the length `00 00 00 0D`, is NUL, and there the answer stops. Earlier that day, a read of the whole configuration stopped at its first image request, because that answer was not `Response,` and a JSON object either. Its bytes were not kept.
 
 ### The configuration files
 
@@ -365,7 +381,7 @@ These rules hold in every file.
 
 #### `index.json`
 
-`index.json` lists the resources of the configuration. Each key is a resource name, and each value is a JSON text that has to be parsed a second time. It holds the resource's `etag` and its `type`, either `application/json` or `image/png`. Its JSON resources are the other files of this section except `preferences`, each with `.json` added to the name. The images are station logos, named by the station id, and pictures named by the account id and a guid, such as the pictures of the activities. Those pictures also appear with the suffix `_small`. Freebeam does not read the images. The groups of an etag are not always of full length.
+`index.json` lists the resources of the configuration. Each key is a resource name, and each value is a JSON text that has to be parsed a second time. It holds the resource's `etag` and its `type`, either `application/json` or `image/png`. Its JSON resources are the other files of this section except `preferences`, each with `.json` added to the name. The images are station logos, named by the station id, and pictures named by the account id and a guid, such as the pictures of the activities. Those pictures also appear with the suffix `_small`. The `index.json` McHarmony read on 2026-12-07 listed 50 images, all of type `image/png`: 44 station logos and 3 pictures, each picture also with `_small`. Neither Freebeam nor McHarmony reads the images. The groups of an etag are not always of full length.
 
 ```json
 {"ActivityList":"{\"etag\":\"1a2b3c4d-0000-1111-2222-333344445555\",\"type\":\"application\\\/json\"}","0123456789abcdef01234567":"{\"type\":\"image\\\/png\",\"etag\":\"5e6f7a8-1b2c-3d4e-5f6-7a8b9c0d1e2f\"}"}
@@ -834,7 +850,7 @@ The account the remote is bound to. It holds `email`, `accountId`, `remoteId`, `
 
 ## Open
 
-A successful answer to a file request carries the status code `200` and the file as text in `result`. Its other keys, such as `errorMessage` and `mime`, were not stored.
+A successful answer to a file request carries the status code `200` and the file as text in `result`. Of its other keys, only the cut off answer to an image request was kept, and it begins with `errorMessage` holding `OK` and `mime` naming the request without its parameters. How a host can read an image file whole is not known.
 
 For `/tde/enable`, it is not known what else the flag changes on the remote and whether `0` deletes `/etc/tdeenable`.
 

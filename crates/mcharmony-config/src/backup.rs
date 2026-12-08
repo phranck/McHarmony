@@ -2,7 +2,9 @@
 //! account settings in [`PREFERENCES`].
 //!
 //! The document names its format and its version, and holds each file under its name with its
-//! text exactly as the Touch sent it.
+//! text exactly as the Touch sent it. `index.json` is one of them, so a backup records every
+//! image the remote lists with its name, type and etag. The images themselves are not in it,
+//! because the remote does not send them with its configuration.
 //!
 //! ```json
 //! {"format": "McHarmony backup", "version": 1, "files": {"DeviceList.json": "{...}"}}
@@ -75,8 +77,18 @@ pub fn decode_backup(bytes: &[u8]) -> Result<ConfigurationFiles, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::{DEVICE_LIST, PREFERENCES};
+    use crate::files::{DEVICE_LIST, INDEX, PREFERENCES};
     use crate::fixtures;
+
+    /// The key of a resource's type in an entry of `index.json`. It mirrors `TYPE_KEY` in
+    /// `crates/mcharmony-protocol/src/configuration.rs`, which this crate cannot use, because it
+    /// does not depend on the protocol crate.
+    const INDEX_TYPE_KEY: &str = "type";
+
+    /// The key of a resource's etag in an entry of `index.json`. It mirrors `ETAG_KEY` in
+    /// `crates/mcharmony-protocol/src/proxy.rs`, which this crate cannot use, because it does not
+    /// depend on the protocol crate.
+    const INDEX_ETAG_KEY: &str = "etag";
 
     /// A backup opens again with every file and every byte of each file, the files McHarmony does
     /// not parse included.
@@ -115,6 +127,21 @@ mod tests {
         let opened = decode_backup(&encode_backup(&files)).expect("the backup opens");
         assert_eq!(opened.get(PREFERENCES), None);
         assert_eq!(opened, configuration);
+    }
+
+    /// A backup keeps the entry `index.json` has for an image, with its name, type and etag.
+    #[test]
+    fn keeps_the_index_entry_of_an_image() {
+        let opened = decode_backup(&encode_backup(&fixtures::files())).expect("the backup opens");
+        let index: serde_json::Value =
+            serde_json::from_str(opened.get(INDEX).expect("the backup holds the index"))
+                .expect("the index is JSON");
+        let logo: serde_json::Value = index[fixtures::LOGO]
+            .as_str()
+            .and_then(|entry| serde_json::from_str(entry).ok())
+            .expect("the index lists the logo as a JSON text");
+        assert_eq!(logo[INDEX_TYPE_KEY], fixtures::LOGO_TYPE);
+        assert_eq!(logo[INDEX_ETAG_KEY], fixtures::LOGO_ETAG);
     }
 
     /// A file that is no JSON, or JSON of another kind, is not a backup.
