@@ -407,9 +407,9 @@ impl<T: Transport> Session<T> {
     /// of `content` with the host's next sequence numbers, and the [`DONE_PACKET`] where `end`
     /// asks for it.
     ///
-    /// The announcement gets no answer of its own, as in the probe and in libconcord. Which
-    /// sequence number the answer to the burst carries has not been measured, so the caller does
-    /// not check it.
+    /// The announcement gets no answer of its own, as in the probe and in libconcord. The Touch
+    /// answered a posted burst with `FE` in place of a sequence number, and its answer to a plain
+    /// burst was not recorded, so the caller does not check the sequence number.
     ///
     /// # Errors
     ///

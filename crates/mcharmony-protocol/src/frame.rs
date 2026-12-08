@@ -421,8 +421,9 @@ impl Answer {
 
     /// Checks that `report` answers `command`, whatever sequence number it carries.
     ///
-    /// The answer to a [`Command::WriteBurst`] is read this way, because which sequence number
-    /// the Touch puts into it has not been measured.
+    /// The answer to a [`Command::WriteBurst`] is read this way, because the Touch put `FE` in
+    /// place of a sequence number into its answer to a posted burst, and its answer to a plain
+    /// burst was not recorded.
     ///
     /// # Errors
     ///
