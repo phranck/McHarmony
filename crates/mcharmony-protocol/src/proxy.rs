@@ -25,7 +25,7 @@ const REVERSE_SYNC_REQUEST: &str = "vnd.logitech.setup/vnd.logitech.syncRemoteCh
 
 /// The request that starts a full sync, in which the remote asks the host for its whole
 /// configuration. Logitech's desktop app sends it in its `syncRemote` operation.
-const FULL_SYNC_REQUEST: &str = "vnd.logitech.setup/vnd.logitech.sync";
+pub(crate) const FULL_SYNC_REQUEST: &str = "vnd.logitech.setup/vnd.logitech.sync";
 
 /// The status that tells the remote a resource has not changed, so that it keeps the copy it
 /// holds. The firmware copies its stored resource for it.
@@ -39,18 +39,20 @@ const ABORT_CODE: &str = "500";
 const RESOURCE_KEY: &str = "resource";
 
 /// The request that fetches the next requests of the remote, followed by the session id.
-const PROXY_READ_PREFIX: &str = "vnd.logitech.proxy/vnd.logitech.request?read&sessionId=";
+pub(crate) const PROXY_READ_PREFIX: &str =
+    "vnd.logitech.proxy/vnd.logitech.request?read&sessionId=";
 
 /// The request that hands the answers back to the remote, followed by the session id,
 /// [`RESPONSES_ARGUMENT`] and the URL-encoded answers.
-const PROXY_WRITE_PREFIX: &str = "vnd.logitech.proxy/vnd.logitech.response?write&sessionId=";
+pub(crate) const PROXY_WRITE_PREFIX: &str =
+    "vnd.logitech.proxy/vnd.logitech.response?write&sessionId=";
 
 /// The argument of a [`PROXY_WRITE_PREFIX`] request that carries the URL-encoded answers.
 const RESPONSES_ARGUMENT: &str = "&responses=";
 
 /// The request that announces the length of the URL-encoded answers before they are written,
 /// followed by that length in bytes.
-const CONTENT_LENGTH_PREFIX: &str = "Content-Length: ";
+pub(crate) const CONTENT_LENGTH_PREFIX: &str = "Content-Length: ";
 
 /// The URI of the request with which the remote ends the sync.
 const FINISHED_URI: &str = "proxy://Finished";
@@ -85,7 +87,7 @@ const RESPONSES_KEY: &str = "responses";
 const VERB_KEY: &str = "verb";
 
 /// The key of the status code in an answer to a request of the remote.
-const STATUS_CODE_KEY: &str = "statusCode";
+pub(crate) const STATUS_CODE_KEY: &str = "statusCode";
 
 /// The key of the content type in an answer to a request of the remote.
 const BODY_TYPE_KEY: &str = "body-type";
@@ -177,8 +179,8 @@ pub(crate) fn reverse_sync<T: Transport>(
 ///
 /// Sends [`FULL_SYNC_REQUEST`], which the firmware answers with [`SUCCESS_CODE`] once it has
 /// started the sync and with `202` while one is already running. Logitech's desktop app also
-/// sets the remote's clock before this request. The sync does not need it, and McHarmony does
-/// not send it.
+/// sets the remote's clock before this request. McHarmony does not send it, and whether the sync
+/// depends on the clock is not known.
 ///
 /// # Errors
 ///
