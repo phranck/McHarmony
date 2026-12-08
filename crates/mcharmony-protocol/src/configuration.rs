@@ -17,6 +17,7 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use mcharmony_config::ConfigurationFiles;
 use serde_json::Value;
 
 use crate::capture::mask;
@@ -42,8 +43,8 @@ const FILE_PARAMETER: &str = "file";
 /// them in `/data/resources`.
 pub(crate) const RESOURCES_PATH: &str = "resources";
 
-/// The file that lists every resource of the configuration.
-pub(crate) const INDEX_FILE: &str = "index.json";
+// The file that lists every resource of the configuration.
+pub(crate) use mcharmony_config::INDEX as INDEX_FILE;
 
 /// The developer flag. While it holds [`FLAG_SET`], the firmware answers file requests.
 pub(crate) const FLAG_PATH: &str = "/tde/enable";
@@ -74,6 +75,27 @@ pub struct ConfigurationFile {
     pub name: String,
     /// The file's text, exactly as the remote's answer carries it in [`RESULT_KEY`].
     pub content: String,
+}
+
+impl ConfigurationFile {
+    /// Collects `files` into the set the configuration crate parses and saves in a backup.
+    pub fn into_set(files: impl IntoIterator<Item = Self>) -> ConfigurationFiles {
+        files
+            .into_iter()
+            .map(|file| (file.name, file.content))
+            .collect()
+    }
+
+    /// Returns every file of `set`, in the order of their names.
+    #[must_use]
+    pub fn all_in(set: &ConfigurationFiles) -> Vec<Self> {
+        set.names()
+            .map(|name| Self {
+                name: name.to_owned(),
+                content: set.get(name).unwrap_or_default().to_owned(),
+            })
+            .collect()
+    }
 }
 
 /// What went wrong while reading the configuration.
@@ -445,10 +467,7 @@ pub(crate) mod tests {
     use crate::capture::MASK;
     use crate::fake::FakeRemote;
     use crate::fixtures::{TOUCH_INDEX, TOUCH_INDEX_JSON_FILES, TOUCH_PRODUCTION_MODE_ANSWER};
-    use crate::frame::{
-        self, COMMAND_OFFSET, Command, READ_MODE, RefusalCode, SERVICE, WRITE_MODE,
-        decode_parameters,
-    };
+    use crate::frame::{self, Command, READ_MODE, RefusalCode, WRITE_MODE, decode_parameters};
     use crate::hlapi::{ERROR_CODE_KEY, HLAPI_PATH, RESPONSE_PREFIX, SUCCESS_CODE};
 
     /// What the test's `progress` panics with in [`clears_the_flag_when_the_read_panics`].
@@ -532,11 +551,7 @@ pub(crate) mod tests {
     fn flag_opens(session: &Session<FakeRemote>) -> Vec<String> {
         session
             .transport()
-            .sent
-            .iter()
-            .filter(|sent| {
-                sent.first() == Some(&SERVICE) && sent[COMMAND_OFFSET] == Command::Open.byte()
-            })
+            .frames_of(Command::Open)
             .filter_map(|open| match decode_parameters(open).unwrap().as_slice() {
                 [frame::Value::Text(path), frame::Value::Text(mode), ..] if path == FLAG_PATH => {
                     Some(mode.clone())
@@ -913,6 +928,22 @@ pub(crate) mod tests {
             json_resources(r#"{"ActivityList":{}}"#),
             Err(ConfigurationError::InvalidIndex)
         ));
+    }
+
+    /// A read's files become a set and come back from it unchanged, in the order of their names.
+    #[test]
+    fn turns_files_into_a_set_and_back() {
+        let files: Vec<ConfigurationFile> = FILES
+            .map(|(name, content)| ConfigurationFile {
+                name: name.to_owned(),
+                content: content.to_owned(),
+            })
+            .into();
+        let set = ConfigurationFile::into_set(files.clone());
+        assert_eq!(set.get(DEVICE_FILE), Some(DEVICE));
+        let mut sorted = files;
+        sorted.sort_by(|one, other| one.name.cmp(&other.name));
+        assert_eq!(ConfigurationFile::all_in(&set), sorted);
     }
 
     /// The progress lines mask names that hold an id.

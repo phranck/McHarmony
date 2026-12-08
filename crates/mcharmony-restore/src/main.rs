@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use mcharmony_cli::{catch_signals, open_usb, show};
-use mcharmony_config::{ConfigurationFiles, decode_backup, encode_backup};
+use mcharmony_config::{decode_backup, encode_backup};
 use mcharmony_protocol::{
     AbortResult, ConfigurationFile, RestoreError, SaveError, check_backup, restore_configuration,
     store_new_file,
@@ -107,13 +107,7 @@ fn read_backup(path: &Path) -> Result<Vec<ConfigurationFile>, String> {
         fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     let files = decode_backup(&bytes)
         .map_err(|error| format!("{} cannot be opened: {error}", path.display()))?;
-    Ok(files
-        .names()
-        .map(|name| ConfigurationFile {
-            name: name.to_owned(),
-            content: files.get(name).unwrap_or_default().to_owned(),
-        })
-        .collect())
+    Ok(ConfigurationFile::all_in(&files))
 }
 
 /// Returns the directory and the file name a new file at `path` is created under.
@@ -147,10 +141,7 @@ fn new_file_place(path: &Path) -> Result<(&Path, &str), String> {
 /// Returns the error of [`new_file_place`] and of creating and writing the file.
 fn save_current(path: &Path, files: &[ConfigurationFile]) -> Result<(), SaveError> {
     let (directory, name) = new_file_place(path)?;
-    let files: ConfigurationFiles = files
-        .iter()
-        .map(|file| (file.name.as_str(), file.content.as_str()))
-        .collect();
+    let files = ConfigurationFile::into_set(files.iter().cloned());
     store_new_file(directory, name, &encode_backup(&files))?;
     Ok(())
 }
@@ -215,7 +206,7 @@ mod tests {
 
     /// Invented configuration files.
     fn files() -> Vec<ConfigurationFile> {
-        ["index.json", "ActivityList.json"]
+        [mcharmony_config::INDEX, mcharmony_config::ACTIVITY_LIST]
             .into_iter()
             .map(|name| ConfigurationFile {
                 name: name.to_owned(),

@@ -18,6 +18,7 @@ use std::error::Error as StdError;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use mcharmony_config::{ACTIVITY_LIST, CONTEXT, DEVICE_LIST, MAP_LIST, PROTOCOL_LIST, SETTINGS};
 use serde_json::Value;
 
 use crate::capture::mask;
@@ -35,29 +36,23 @@ use crate::session::Session;
 use crate::transport::Transport;
 use crate::{HidApi, open_touch};
 
-/// The resources a full sync of a remote in the offline mode asks for under `harmony://`, as the
-/// firmware's `syncOfflineAll` queues them. A backup must hold each of them, so that the restore
-/// never tells the remote to keep one of these of its own.
-const SYNCED_RESOURCES: [&str; 6] = [
-    "ActivityList",
-    DEVICE_LIST_RESOURCE,
-    "MapList",
-    CONTEXT_RESOURCE,
-    "Settings",
-    "ProtocolList",
+/// The files of the resources a full sync of a remote in the offline mode asks for under
+/// `harmony://`, as the firmware's `syncOfflineAll` queues them. A backup must hold each of them,
+/// so that the restore never tells the remote to keep one of these of its own.
+const SYNCED_FILES: [&str; 6] = [
+    ACTIVITY_LIST,
+    DEVICE_LIST,
+    MAP_LIST,
+    CONTEXT,
+    SETTINGS,
+    PROTOCOL_LIST,
 ];
 
-/// The resource that names the account and the remote a configuration belongs to.
-const CONTEXT_RESOURCE: &str = "Context";
-
-/// The resource that lists the devices with their content profile keys.
-const DEVICE_LIST_RESOURCE: &str = "DeviceList";
-
-/// The keys of [`CONTEXT_RESOURCE`] that must match between the backup and the remote: the
+/// The keys of [`CONTEXT`] that must match between the backup and the remote: the
 /// account id and the URI of the remote in the account.
 const IDENTITY_KEYS: [&str; 2] = ["AccountId-", "GlobalRemoteUri"];
 
-/// The key of the device list in [`DEVICE_LIST_RESOURCE`].
+/// The key of the device list in [`DEVICE_LIST`].
 const DEVICES_KEY: &str = "DevicesWithFeatures";
 
 /// The key of the device in an entry of the device list.
@@ -435,7 +430,7 @@ impl<P: FnMut(&str)> ProxyHandler for Restorer<'_, '_, P> {
 }
 
 /// The identity of a configuration: the values of [`IDENTITY_KEYS`] in its
-/// [`CONTEXT_RESOURCE`].
+/// [`CONTEXT`].
 type Identity = Vec<Value>;
 
 /// One resource of the backup, as an answer hands it to the remote.
@@ -454,7 +449,7 @@ struct BackupResource {
 struct BackupAnswers {
     /// Every resource of the backup's `index.json`, by name.
     resources: HashMap<String, BackupResource>,
-    /// The content profile key of each device in the backup's [`DEVICE_LIST_RESOURCE`], by
+    /// The content profile key of each device in the backup's [`DEVICE_LIST`], by
     /// device id.
     content_profile_keys: HashMap<String, String>,
     /// The backup's identity.
@@ -469,7 +464,7 @@ impl BackupAnswers {
     ///
     /// Returns [`RestoreError::InvalidBackup`] when `backup` has no valid `index.json`, lacks a
     /// JSON file its index lists, holds a JSON file that does not parse, lacks one of
-    /// [`SYNCED_RESOURCES`], or has no [`IDENTITY_KEYS`] in its [`CONTEXT_RESOURCE`].
+    /// [`SYNCED_FILES`], or has no [`IDENTITY_KEYS`] in its [`CONTEXT`].
     fn from_backup(backup: &[ConfigurationFile]) -> Result<Self, RestoreError> {
         let entries = backup
             .iter()
@@ -484,15 +479,16 @@ impl BackupAnswers {
             };
             resources.insert(entry.name, resource);
         }
-        if let Some(missing) = SYNCED_RESOURCES
+        if let Some(missing) = SYNCED_FILES
             .iter()
-            .find(|name| !resources.contains_key(**name))
+            .find(|file| !resources.contains_key(resource_of(file)))
         {
             return Err(invalid(missing));
         }
-        let identity = identity_in(&resources[CONTEXT_RESOURCE].resource)
-            .ok_or_else(|| invalid(CONTEXT_RESOURCE))?;
-        let content_profile_keys = content_profile_keys(&resources[DEVICE_LIST_RESOURCE].resource);
+        let identity = identity_in(&resources[resource_of(CONTEXT)].resource)
+            .ok_or_else(|| invalid(CONTEXT))?;
+        let content_profile_keys =
+            content_profile_keys(&resources[resource_of(DEVICE_LIST)].resource);
         Ok(Self {
             resources,
             content_profile_keys,
@@ -538,6 +534,12 @@ impl BackupAnswers {
     }
 }
 
+/// Returns the name `index.json` gives the resource of the JSON file `file`: the file name
+/// without [`JSON_EXTENSION`].
+fn resource_of(file: &str) -> &str {
+    file.strip_suffix(JSON_EXTENSION).unwrap_or(file)
+}
+
 /// Returns whether `request` asks for an image, by the starts in [`IMAGE_PREFIXES`].
 fn is_image_request(request: &Value) -> bool {
     let uri = uri_of(request);
@@ -568,10 +570,10 @@ fn json_file(configuration: &[ConfigurationFile], name: &str) -> Result<Value, R
 ///
 /// # Errors
 ///
-/// Returns [`RestoreError::OtherRemote`] when its [`CONTEXT_RESOURCE`] is missing or holds no
+/// Returns [`RestoreError::OtherRemote`] when its [`CONTEXT`] is missing or holds no
 /// [`IDENTITY_KEYS`], because then it cannot be shown to be the backup's remote.
 fn identity_of(current: &[ConfigurationFile]) -> Result<Identity, RestoreError> {
-    json_file(current, &format!("{CONTEXT_RESOURCE}{JSON_EXTENSION}"))
+    json_file(current, CONTEXT)
         .ok()
         .and_then(|context| identity_in(&context))
         .ok_or(RestoreError::OtherRemote)
@@ -711,20 +713,23 @@ mod tests {
     fn configuration_of(account: u32, remote: u32, activity: &str) -> Vec<ConfigurationFile> {
         let json = [
             (
-                "ActivityList".to_owned(),
+                resource_of(ACTIVITY_LIST).to_owned(),
                 json!({"Activities": [{"Id-": 1, "Name": activity}]}),
             ),
             (
-                "DeviceList".to_owned(),
+                resource_of(DEVICE_LIST).to_owned(),
                 json!({"DevicesWithFeatures": [{"Device": {"Id-": DEVICE, "ContentProfileKey": PROFILE_KEY}}]}),
             ),
-            ("MapList".to_owned(), json!({"ButtonMaps": []})),
+            (resource_of(MAP_LIST).to_owned(), json!({"ButtonMaps": []})),
             (
-                "Context".to_owned(),
+                resource_of(CONTEXT).to_owned(),
                 json!({"AccountId-": account, "GlobalRemoteUri": format!("svcs.example.com/res/globalremote/{remote}")}),
             ),
-            ("Settings".to_owned(), json!({"Settings": []})),
-            ("ProtocolList".to_owned(), json!({"Protocols": []})),
+            (resource_of(SETTINGS).to_owned(), json!({"Settings": []})),
+            (
+                resource_of(PROTOCOL_LIST).to_owned(),
+                json!({"Protocols": []}),
+            ),
             ("ContentUser".to_owned(), json!({"user": activity})),
             (format!("CD_{PROFILE_KEY}"), json!({"device": activity})),
             (format!("CS_{SERVICE_ID}"), json!({"service": activity})),
@@ -1050,9 +1055,9 @@ mod tests {
     fn answers_each_configuration_resource_from_the_backup() {
         let backup = backup();
         let answers = BackupAnswers::from_backup(&backup).unwrap();
-        for (request, name) in sync_requests().iter().zip(SYNCED_RESOURCES) {
+        for (request, name) in sync_requests().iter().zip(SYNCED_FILES) {
             let answer = answers.answer(request);
-            let file = json_file(&backup, &format!("{name}{JSON_EXTENSION}")).unwrap();
+            let file = json_file(&backup, name).unwrap();
             assert_eq!(answer[STATUS_CODE_KEY], "200", "{name}");
             assert_eq!(answer["uri"], request["uri"]);
             assert_eq!(answer["body-type"], JSON_TYPE);
@@ -1152,7 +1157,7 @@ mod tests {
     #[test]
     fn refuses_a_backup_without_a_synced_resource() {
         let mut backup = backup();
-        backup.retain(|file| file.name != "MapList.json");
+        backup.retain(|file| file.name != MAP_LIST);
         assert!(matches!(
             BackupAnswers::from_backup(&backup),
             Err(RestoreError::InvalidBackup { .. })

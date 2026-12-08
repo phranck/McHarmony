@@ -18,7 +18,10 @@ mod raw;
 
 pub use backup::{BACKUP_FILE_EXTENSION, decode_backup, encode_backup};
 pub use error::Error;
-pub use files::{ACTIVITY_LIST, ConfigurationFiles, DEVICE_LIST, INDEX, MAP_LIST, PREFERENCES};
+pub use files::{
+    ACTIVITY_LIST, CONTEXT, ConfigurationFiles, DEVICE_LIST, INDEX, MAP_LIST, PREFERENCES,
+    PROTOCOL_LIST, SETTINGS,
+};
 pub use model::{
     Action, Activity, ActivityId, Assignment, Button, Command, Configuration, Device, DeviceId,
     Press,

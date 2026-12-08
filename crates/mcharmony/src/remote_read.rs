@@ -82,12 +82,7 @@ impl ReadOutcome {
     #[must_use]
     pub fn of(result: Result<Vec<ConfigurationFile>, ConfigurationError>) -> Self {
         match result {
-            Ok(files) => Self::Read(
-                files
-                    .into_iter()
-                    .map(|file| (file.name, file.content))
-                    .collect(),
-            ),
+            Ok(files) => Self::Read(ConfigurationFile::into_set(files)),
             Err(ConfigurationError::Cancelled) => Self::Cancelled,
             Err(ConfigurationError::ClearFailed(_) | ConfigurationError::FlagStillSet { .. }) => {
                 Self::FlagMaybeSet
