@@ -42,6 +42,9 @@ pub const LISTEN_TO_MUSIC_NAME: &str = "Listen to Music";
 /// [`LINEUP`], as the remote names a logo by its station id.
 pub const LOGO: &str = "89abcdef0123456789abcdef";
 
+/// Id of the second favorite station of [`TV`] in [`LINEUP`], whose logo [`INDEX`] does not list.
+pub const SECOND_STATION: &str = "89abcdef0123456789abcdf0";
+
 /// The type [`INDEX`] gives [`LOGO`].
 pub const LOGO_TYPE: &str = "image/png";
 

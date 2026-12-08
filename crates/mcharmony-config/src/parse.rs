@@ -33,12 +33,12 @@ const FAVORITES_START_SCREEN: &str = "Favorites";
 /// `StartScreen` of an activity that opens on its number keys.
 const NUMPAD_START_SCREEN: &str = "Numpad";
 
-/// `FunctionGroupType` of a touch screen button of the command list.
-const COMMANDS_FUNCTION_GROUP: u32 = 0;
+/// `FunctionGroupType` of a touch screen button of the command list's menu.
+const MENU_FUNCTION_GROUP: u32 = 0;
 
-/// `FunctionGroupType` of a touch screen button of the command list that the remote groups apart
-/// from the others and still lists with them.
-const LISTED_COMMANDS_FUNCTION_GROUP: u32 = 36;
+/// The second `FunctionGroupType` that firmware 4.15.330 orders into the command list's menu, in
+/// `reorderActivityButtonMaps` of `appscommon/harmony.lua`.
+const SECOND_MENU_FUNCTION_GROUP: u32 = 36;
 
 /// `FunctionGroupType` of a touch screen button of the number keys.
 const NUMPAD_FUNCTION_GROUP: u32 = 2;
@@ -210,9 +210,11 @@ fn parse_optional<Shape: DeserializeOwned>(
 /// `IsTuningDefault` or none of its roles is one of [`FAVORITES_ROLES`].
 ///
 /// The favorites are the stations `ContentUser.json` lists under the `ContentProfileKey` of the
-/// device of that role, from `content_keys`, and the first lineup there, in the order of the
-/// lineup ids. Each takes its number from the device's `CD_` file, and else from the lineup's
-/// `CS_` file. The favorites are empty when a file or the device's key is missing.
+/// device of that role, from `content_keys`, in the lineup listed first there. Firmware 4.15.330
+/// takes the first lineup Lua's `pairs` returns, an order Lua leaves open, and the measured Touch
+/// lists one lineup per device. Each favorite takes its number from the device's `CD_` file, and
+/// else from the lineup's `CS_` file. The favorites are empty when a file or the device's key is
+/// missing.
 fn favorites_of(
     files: &ConfigurationFiles,
     content_keys: &HashMap<DeviceId, u64>,
@@ -239,7 +241,7 @@ fn favorites_of(
     let Some((service, preferences)) = user
         .preferences
         .get(&key.to_string())
-        .and_then(|services| services.iter().next())
+        .and_then(|services| services.0.first())
     else {
         return Some(Vec::new());
     };
@@ -291,14 +293,13 @@ fn start_screen(start_screen: Option<&str>) -> StartScreen {
     }
 }
 
-/// Returns the page of a touch screen button whose `FunctionGroupType` is `function_group`.
+/// Returns where a touch screen button whose `FunctionGroupType` is `function_group` stands on the
+/// remote's screens.
 fn screen_page(function_group: Option<u32>) -> ScreenPage {
     match function_group {
-        None | Some(COMMANDS_FUNCTION_GROUP | LISTED_COMMANDS_FUNCTION_GROUP) => {
-            ScreenPage::Commands
-        }
+        Some(MENU_FUNCTION_GROUP | SECOND_MENU_FUNCTION_GROUP) => ScreenPage::Menu,
         Some(NUMPAD_FUNCTION_GROUP) => ScreenPage::Numpad,
-        Some(_) => ScreenPage::Other,
+        _ => ScreenPage::Unordered,
     }
 }
 
@@ -382,7 +383,8 @@ mod tests {
     use super::*;
     use crate::files::{ACTIVITY_LIST, CONTENT_USER, CONTEXT, DEVICE_LIST, MAP_LIST};
     use crate::fixtures::{
-        self, LISTEN_TO_MUSIC, LOGO, RECEIVER, RECEIVER_NAME, TV, TV_NAME, WATCH_TV, WATCH_TV_NAME,
+        self, LISTEN_TO_MUSIC, LOGO, RECEIVER, RECEIVER_NAME, SECOND_STATION, TV, TV_NAME,
+        WATCH_TV, WATCH_TV_NAME,
     };
     use crate::model::{
         Action, ActivityKind, Assignment, Button, DeviceId, Favorite, ScreenPage, StartScreen,
@@ -474,7 +476,7 @@ mod tests {
             Button::Screen {
                 label: Some("Channel +".to_owned()),
                 position: Some(1),
-                page: ScreenPage::Commands,
+                page: ScreenPage::Menu,
                 removed: false,
             }
         );
@@ -565,7 +567,7 @@ mod tests {
                     &Button::Screen {
                         label: None,
                         position: Some(0),
-                        page: ScreenPage::Commands,
+                        page: ScreenPage::Unordered,
                         removed: false,
                     },
                     &None
@@ -574,7 +576,7 @@ mod tests {
                     &Button::Screen {
                         label: None,
                         position: Some(1),
-                        page: ScreenPage::Commands,
+                        page: ScreenPage::Unordered,
                         removed: false,
                     },
                     &Some(send(TV, "Guide"))
@@ -634,7 +636,7 @@ mod tests {
                     number: Some("1".to_owned()),
                 },
                 Favorite {
-                    station: "89abcdef0123456789abcdf0".to_owned(),
+                    station: SECOND_STATION.to_owned(),
                     number: Some("102".to_owned()),
                 },
             ])
@@ -645,6 +647,26 @@ mod tests {
                 .expect("Listen to Music")
                 .favorites,
             None
+        );
+    }
+
+    /// With several lineups under the device's key, the favorites come from the lineup listed
+    /// first, also when its id does not sort first.
+    #[test]
+    fn reads_the_favorites_of_the_lineup_listed_first() {
+        let configuration = parsed_with(
+            CONTENT_USER,
+            r#"{"preferences":{"3000001":{"fedcba9876543210fedcba98":{"stations":[{"id":"89abcdef0123456789abcdef"}]},"0123456789abcdef01234567":{"stations":[{"id":"89abcdef0123456789abcdf0"}]}}}}"#,
+        );
+        assert_eq!(
+            configuration
+                .activity(WATCH_TV)
+                .expect("Watch TV")
+                .favorites,
+            Some(vec![Favorite {
+                station: LOGO.to_owned(),
+                number: None,
+            }])
         );
     }
 
@@ -671,8 +693,8 @@ mod tests {
         assert_eq!(configuration.language, None);
     }
 
-    /// A touch screen button belongs to the command list, the numpad or another page by its
-    /// `FunctionGroupType`, and `ButtonState` 4 marks it removed.
+    /// A touch screen button stands in the menu of the command list, on the numpad or unordered on
+    /// the command list by its `FunctionGroupType`, and `ButtonState` 4 marks it removed.
     #[test]
     fn reads_the_page_and_the_state_of_a_touch_screen_button() {
         let configuration = parsed_with(
@@ -694,10 +716,10 @@ mod tests {
         assert_eq!(
             pages,
             [
-                (ScreenPage::Commands, false),
+                (ScreenPage::Menu, false),
                 (ScreenPage::Numpad, false),
-                (ScreenPage::Other, true),
-                (ScreenPage::Commands, false),
+                (ScreenPage::Unordered, true),
+                (ScreenPage::Unordered, false),
             ]
         );
     }

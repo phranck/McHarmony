@@ -12,11 +12,13 @@
 //! when it is missing, `null` or of another type. An item of a list that cannot be identified is
 //! skipped, and the rest of the list is kept.
 
-use std::collections::BTreeMap;
+use std::fmt;
+use std::marker::PhantomData;
 
-use serde::de::DeserializeOwned;
+use serde::de::{self, DeserializeOwned, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 /// `DeviceList.json`.
 #[derive(Deserialize)]
@@ -265,9 +267,10 @@ pub struct RawContext {
 #[derive(Deserialize)]
 pub struct RawContentUser {
     /// `preferences`: by a device's `ContentProfileKey` as text, by a lineup's id, the favorite
-    /// stations. Empty when the field is missing or of another shape.
-    #[serde(default, deserialize_with = "lenient_map")]
-    pub preferences: BTreeMap<String, BTreeMap<String, RawServicePreferences>>,
+    /// stations, each in the order of the file. Empty when the field is missing or of another
+    /// shape.
+    #[serde(default)]
+    pub preferences: Entries<Entries<RawServicePreferences>>,
 }
 
 /// The favorites of one device in one lineup.
@@ -290,8 +293,8 @@ pub struct RawStationReference {
 pub struct RawDeviceContent {
     /// `services`, the dial positions by lineup id. Empty when the field is missing or of another
     /// shape.
-    #[serde(default, deserialize_with = "lenient_map")]
-    pub services: BTreeMap<String, RawDialPositions>,
+    #[serde(default)]
+    pub services: Entries<RawDialPositions>,
 }
 
 /// The dial positions of one lineup on one device.
@@ -360,22 +363,108 @@ fn lenient<'de, D: Deserializer<'de>, Field: DeserializeOwned>(
     Ok(serde_json::from_value(value).ok())
 }
 
-/// Reads a field that holds a JSON object as its entries whose values are of the shape `Entry`,
-/// skipping the others, and as an empty map when the field is `null` or no object.
-///
-/// # Errors
-///
-/// Returns the deserializer's error only when the input is no JSON at all.
-fn lenient_map<'de, D: Deserializer<'de>, Entry: DeserializeOwned>(
-    deserializer: D,
-) -> Result<BTreeMap<String, Entry>, D::Error> {
-    let Value::Object(object) = Value::deserialize(deserializer)? else {
-        return Ok(BTreeMap::new());
-    };
-    Ok(object
-        .into_iter()
-        .filter_map(|(key, value)| serde_json::from_value(value).ok().map(|entry| (key, entry)))
-        .collect())
+/// The entries of a JSON object whose values are of the shape `Entry`, by their key, in the order
+/// of the file. An entry of another shape is skipped, and JSON that is no object reads as no
+/// entries.
+pub struct Entries<Entry>(pub Vec<(String, Entry)>);
+
+impl<Entry> Default for Entries<Entry> {
+    /// Returns no entries, for a field that is missing.
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<Entry> Entries<Entry> {
+    /// Returns the value under `key`, or `None` when the object has no entry `key` of the shape.
+    pub fn get(&self, key: &str) -> Option<&Entry> {
+        self.0
+            .iter()
+            .find(|(entry_key, _)| entry_key == key)
+            .map(|(_, entry)| entry)
+    }
+
+    /// Takes the value under `key` out, or returns `None` when the object has no entry `key` of
+    /// the shape.
+    pub fn remove(&mut self, key: &str) -> Option<Entry> {
+        let index = self.0.iter().position(|(entry_key, _)| entry_key == key)?;
+        Some(self.0.remove(index).1)
+    }
+}
+
+impl<'de, Entry: DeserializeOwned> Deserialize<'de> for Entries<Entry> {
+    /// Reads a JSON object as its entries of the shape `Entry` in their order, and any other JSON
+    /// as no entries.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(EntriesVisitor(PhantomData))
+    }
+}
+
+/// Reads [`Entries`] from a JSON object as it streams by, each value as its text, so that the
+/// entries keep the order of the file at every depth, which a `serde_json::Value` would sort by
+/// key. It reads only from `serde_json`'s own deserializer of a text.
+struct EntriesVisitor<Entry>(PhantomData<Entry>);
+
+impl<'de, Entry: DeserializeOwned> Visitor<'de> for EntriesVisitor<Entry> {
+    type Value = Entries<Entry>;
+
+    /// Names what the visitor reads, for an error message.
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    /// Keeps the entries of the object whose value is of the shape `Entry`, in their order.
+    fn visit_map<Access: MapAccess<'de>>(
+        self,
+        mut map: Access,
+    ) -> Result<Self::Value, Access::Error> {
+        let mut entries = Vec::new();
+        while let Some((key, value)) = map.next_entry::<String, Box<RawValue>>()? {
+            if let Ok(entry) = serde_json::from_str(value.get()) {
+                entries.push((key, entry));
+            }
+        }
+        Ok(Entries(entries))
+    }
+
+    /// Reads a list to its end and keeps nothing of it.
+    fn visit_seq<Access: SeqAccess<'de>>(
+        self,
+        mut seq: Access,
+    ) -> Result<Self::Value, Access::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(Entries(Vec::new()))
+    }
+
+    /// Reads `null` as no entries.
+    fn visit_unit<Error: de::Error>(self) -> Result<Self::Value, Error> {
+        Ok(Entries(Vec::new()))
+    }
+
+    /// Reads a boolean as no entries.
+    fn visit_bool<Error: de::Error>(self, _: bool) -> Result<Self::Value, Error> {
+        Ok(Entries(Vec::new()))
+    }
+
+    /// Reads a negative number as no entries.
+    fn visit_i64<Error: de::Error>(self, _: i64) -> Result<Self::Value, Error> {
+        Ok(Entries(Vec::new()))
+    }
+
+    /// Reads a positive number as no entries.
+    fn visit_u64<Error: de::Error>(self, _: u64) -> Result<Self::Value, Error> {
+        Ok(Entries(Vec::new()))
+    }
+
+    /// Reads a number with a fraction as no entries.
+    fn visit_f64<Error: de::Error>(self, _: f64) -> Result<Self::Value, Error> {
+        Ok(Entries(Vec::new()))
+    }
+
+    /// Reads a text as no entries.
+    fn visit_str<Error: de::Error>(self, _: &str) -> Result<Self::Value, Error> {
+        Ok(Entries(Vec::new()))
+    }
 }
 
 /// Reads a field that holds a list as its items of the shape `Item`, as [`KnownItems`] does, and

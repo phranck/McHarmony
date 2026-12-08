@@ -55,7 +55,7 @@ mod tests {
         let screen = Button::Screen {
             label: Some("VolumeUp".to_owned()),
             position: Some(0),
-            page: ScreenPage::Commands,
+            page: ScreenPage::Menu,
             removed: false,
         };
         assert_eq!(touch_key(&screen), None);

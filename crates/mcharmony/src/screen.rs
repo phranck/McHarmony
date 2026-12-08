@@ -1,10 +1,13 @@
 //! What the remote's screen shows for the selection, decided without drawing it: the page, its
 //! title, the dots of the pages beside it, and what fills it.
 //!
-//! The pages follow the firmware 4.15.330 of the Touch, as the comment of 2026-12-08 in issue 25
-//! describes them. A selected device shows the home screen, the list of activities. A selected
-//! activity shows the page it opens on when it starts, among the pages of its carousel. Texts of
-//! the remote's own come in the language the configuration gives the remote.
+//! The pages follow the `juniper` interface of the Touch's firmware 4.15.330. Without a running
+//! activity its carousel holds the home screen, the list of activities, and the favorites, and
+//! shows the home screen. A running activity adds its commands and, with a numpad button, its
+//! number keys after them, and the remote opens the page its `StartScreen` names when the activity
+//! has it, and else the commands. A selected device shows the remote without a running activity,
+//! and a selected activity shows it running. Texts of the remote's own come in the language the
+//! configuration gives the remote.
 
 use mcharmony_config::{
     Action, Activity, ActivityKind, Assignment, Button, Configuration, ScreenPage, StartScreen,
@@ -91,8 +94,8 @@ const NUMPAD_KEYS: [(&str, Option<&str>, &[&str]); 12] = [
     ("E", None, &["Enter", "NumberEnter", "#", "ENT"]),
 ];
 
-/// The pages of an activity's carousel McHarmony draws, in the remote's order after the home
-/// screen.
+/// The pages of an activity's carousel McHarmony draws, in the order firmware 4.15.330 adds them
+/// after the home screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CarouselPage {
     /// The home screen, always the first page.
@@ -105,9 +108,35 @@ enum CarouselPage {
     Numpad,
 }
 
+/// The page of an activity's carousel the remote opens on when the activity starts, which is
+/// never the home screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpeningPage {
+    /// The favorite channels.
+    Favorites,
+    /// The touch screen commands.
+    Commands,
+    /// The number keys.
+    Numpad,
+}
+
+impl From<OpeningPage> for CarouselPage {
+    /// Returns the carousel page `page` stands for.
+    fn from(page: OpeningPage) -> Self {
+        match page {
+            OpeningPage::Favorites => Self::Favorites,
+            OpeningPage::Commands => Self::Commands,
+            OpeningPage::Numpad => Self::Numpad,
+        }
+    }
+}
+
+/// The carousel without a running activity, in the order firmware 4.15.330 adds its pages.
+const IDLE_CAROUSEL: [CarouselPage; 2] = [CarouselPage::Home, CarouselPage::Favorites];
+
 /// Returns what the remote's screen shows for `selection` in `configuration`, with the clock at
-/// `clock`. A device, and an activity `configuration` does not hold, show the home screen as the
-/// only page.
+/// `clock`. A device, and an activity `configuration` does not hold, show the home screen of
+/// [`IDLE_CAROUSEL`].
 #[must_use]
 pub fn screen(
     configuration: &Configuration,
@@ -123,15 +152,22 @@ pub fn screen(
     let Some(activity) = activity else {
         return Screen {
             title: texts.screen_home_title.to_uppercase(),
-            page_count: 1,
+            page_count: IDLE_CAROUSEL.len(),
             current_page: 0,
             activity_running: false,
             clock,
             page: home(texts, configuration),
         };
     };
-    let numpad = numpad_keys(&activity.buttons);
-    let has_numpad = numpad.iter().any(|key| key.shown);
+    let has_numpad = activity.buttons.iter().any(|assignment| {
+        matches!(
+            assignment.button,
+            Button::Screen {
+                page: ScreenPage::Numpad,
+                ..
+            }
+        )
+    });
     let pages: Vec<CarouselPage> = [
         Some(CarouselPage::Home),
         activity.favorites.as_ref().map(|_| CarouselPage::Favorites),
@@ -142,14 +178,14 @@ pub fn screen(
     .flatten()
     .collect();
     let first = match activity.start_screen {
-        StartScreen::Favorites if activity.favorites.is_some() => CarouselPage::Favorites,
-        StartScreen::Numpad if has_numpad => CarouselPage::Numpad,
+        StartScreen::Favorites if activity.favorites.is_some() => OpeningPage::Favorites,
+        StartScreen::Numpad if has_numpad => OpeningPage::Numpad,
         StartScreen::Commands | StartScreen::Favorites | StartScreen::Numpad => {
-            CarouselPage::Commands
+            OpeningPage::Commands
         }
     };
     let (title, page) = match first {
-        CarouselPage::Favorites => (
+        OpeningPage::Favorites => (
             texts.screen_favorites_title,
             Page::Favorites(
                 activity
@@ -160,8 +196,11 @@ pub fn screen(
                     .collect(),
             ),
         ),
-        CarouselPage::Numpad => (texts.screen_numpad_title, Page::Numpad(numpad)),
-        CarouselPage::Home | CarouselPage::Commands => (
+        OpeningPage::Numpad => (
+            texts.screen_numpad_title,
+            Page::Numpad(numpad_keys(&activity.buttons)),
+        ),
+        OpeningPage::Commands => (
             activity_name(texts, activity),
             Page::Commands(commands(&activity.buttons)),
         ),
@@ -171,7 +210,7 @@ pub fn screen(
         page_count: pages.len(),
         current_page: pages
             .iter()
-            .position(|page| *page == first)
+            .position(|page| *page == CarouselPage::from(first))
             .unwrap_or_default(),
         activity_running: true,
         clock,
@@ -218,9 +257,12 @@ fn picture(kind: ActivityKind) -> ScreenIcon {
     }
 }
 
-/// The labels of the command list among `buttons`: every touch screen button of the command list
-/// that is not removed, has a label and does something when pressed, in its menu order, those
-/// without a place last.
+/// The labels of the command list among `buttons`: every touch screen button off the numpad that
+/// is not removed and does something when pressed, the unordered ones in the order of `buttons`
+/// and then those of the menu in their menu order, those without a place last.
+///
+/// A button without a label is left out. The firmware has no case for it, and McHarmony draws no
+/// empty row.
 fn commands(buttons: &[Assignment]) -> Vec<String> {
     let mut listed: Vec<_> = buttons
         .iter()
@@ -229,32 +271,41 @@ fn commands(buttons: &[Assignment]) -> Vec<String> {
             Button::Screen {
                 label: Some(label),
                 position,
-                page: ScreenPage::Commands,
+                page: page @ (ScreenPage::Menu | ScreenPage::Unordered),
                 removed: false,
-            } => Some(((position.is_none(), *position), command_label(label))),
+            } => {
+                let place = match page {
+                    ScreenPage::Menu => Some((position.is_none(), *position)),
+                    ScreenPage::Numpad | ScreenPage::Unordered => None,
+                };
+                Some((place, command_label(label)))
+            }
             _ => None,
         })
         .collect();
-    listed.sort_by_key(|(position, _)| *position);
+    listed.sort_by_key(|(place, _)| *place);
     listed.into_iter().map(|(_, label)| label).collect()
 }
 
 /// Returns `label` as the remote writes it on the command list: a space between a lower case and
-/// an upper case letter, unless the label is one of [`UNSPACED_LABELS`], in capitals, and broken
-/// onto a second line after [`COMMAND_LINE_LENGTH`] characters, without spaces around the break.
+/// an upper case letter, unless the label is one of [`UNSPACED_LABELS`], in capitals, and the rest
+/// after [`COMMAND_LINE_LENGTH`] characters on a second line without spaces at its ends. The first
+/// line keeps its characters as they are.
 fn command_label(label: &str) -> String {
-    let mut spaced = String::new();
-    let mut previous: Option<char> = None;
-    for character in label.chars() {
-        if !UNSPACED_LABELS.contains(&label)
-            && previous.is_some_and(char::is_lowercase)
-            && character.is_uppercase()
-        {
-            spaced.push(' ');
+    let spaced = if UNSPACED_LABELS.contains(&label) {
+        label.to_owned()
+    } else {
+        let mut spaced = String::new();
+        let mut previous: Option<char> = None;
+        for character in label.chars() {
+            if previous.is_some_and(char::is_lowercase) && character.is_uppercase() {
+                spaced.push(' ');
+            }
+            spaced.push(character);
+            previous = Some(character);
         }
-        spaced.push(character);
-        previous = Some(character);
-    }
+        spaced
+    };
     let capitals = spaced.to_uppercase();
     if capitals.chars().count() <= COMMAND_LINE_LENGTH {
         return capitals;
@@ -317,15 +368,16 @@ mod tests {
         configuration_with(&[])
     }
 
-    /// A selected device shows the home screen alone, in the remote's language, with every
-    /// activity's name broken at its first space and the picture of its kind.
+    /// A selected device shows the home screen as the first of the two pages home and favorites,
+    /// in the remote's language, with every activity's name broken at its first space and the
+    /// picture of its kind.
     #[test]
     fn shows_the_home_screen_for_a_device() {
         assert_eq!(
             screen(&configuration(), Selection::Device(TV), None),
             Screen {
                 title: "ACTIVITIES".to_owned(),
-                page_count: 1,
+                page_count: 2,
                 current_page: 0,
                 activity_running: false,
                 clock: None,
@@ -397,9 +449,10 @@ mod tests {
         }
     }
 
-    /// A touch screen button with a press and a label stands on the command list in its menu
-    /// order, with spaces between joined words and a break after 14 characters. A removed one, one
-    /// without a press and one of the numpad do not.
+    /// A touch screen button with a press and a label stands on the command list, the unordered
+    /// ones first in the order of the map and then the menu in its order, with spaces between
+    /// joined words and the rest after 14 characters on a second line without spaces at its ends.
+    /// A removed one, one without a press and one of the numpad do not.
     #[test]
     fn lists_the_commands_as_the_remote_labels_them() {
         let configuration = configuration_with(&[
@@ -410,11 +463,13 @@ mod tests {
             (
                 MAP_LIST,
                 r#"{"ButtonMaps":[{"__type":"ActivityButtonMap","ActivityId-":1000001,"Buttons":[
-                {"__type":"SoftRemoteButton","TextOnRemote":"PageUp","MenuItem":{"IndexInMenu":1},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"PageUp"}},
-                {"__type":"SoftRemoteButton","TextOnRemote":"SetUp","MenuItem":{"IndexInMenu":0},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"SetUp"}},
-                {"__type":"SoftRemoteButton","TextOnRemote":"PictureInPictureMode","MenuItem":{"IndexInMenu":2},"ButtonAction":{"__type":"ButtonClientAction","ActionName":"Pip"}},
-                {"__type":"SoftRemoteButton","TextOnRemote":"Red","MenuItem":{"IndexInMenu":3},"ButtonState":4,"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Red"}},
-                {"__type":"SoftRemoteButton","TextOnRemote":"Info","MenuItem":{"IndexInMenu":4}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"PageUp","FunctionGroupType":0,"MenuItem":{"IndexInMenu":1},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"PageUp"}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"SetUp","FunctionGroupType":36,"MenuItem":{"IndexInMenu":0},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"SetUp"}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"Exit","MenuItem":{"IndexInMenu":7},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Exit"}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"PictureInPictureMode","FunctionGroupType":0,"MenuItem":{"IndexInMenu":2},"ButtonAction":{"__type":"ButtonClientAction","ActionName":"Pip"}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"Channel Guide  Up ","FunctionGroupType":7,"MenuItem":{"IndexInMenu":6},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Guide"}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"Red","FunctionGroupType":0,"MenuItem":{"IndexInMenu":3},"ButtonState":4,"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Red"}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"Info","FunctionGroupType":0,"MenuItem":{"IndexInMenu":4}},
                 {"__type":"SoftRemoteButton","TextOnRemote":"1","FunctionGroupType":2,"MenuItem":{"IndexInMenu":0},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"1"}}]}]}"#,
             ),
         ]);
@@ -423,6 +478,8 @@ mod tests {
         assert_eq!(
             shown.page,
             Page::Commands(vec![
+                "EXIT".to_owned(),
+                "CHANNEL GUIDE \nUP".to_owned(),
                 "SETUP".to_owned(),
                 "PAGE UP".to_owned(),
                 "PICTURE IN PIC\nTURE MODE".to_owned(),
@@ -431,7 +488,7 @@ mod tests {
     }
 
     /// An activity that opens on its number keys shows them as its last page, each key shown
-    /// only when a numpad button sends its command.
+    /// only when a numpad button sends its command, a removed one as well.
     #[test]
     fn shows_the_number_keys_of_an_activity_that_opens_on_them() {
         let configuration = configuration_with(&[
@@ -443,6 +500,7 @@ mod tests {
                 MAP_LIST,
                 r#"{"ButtonMaps":[{"__type":"ActivityButtonMap","ActivityId-":1000001,"Buttons":[
                 {"__type":"SoftRemoteButton","TextOnRemote":"2","FunctionGroupType":2,"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"2"}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"3","FunctionGroupType":2,"ButtonState":4,"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"3"}},
                 {"__type":"SoftRemoteButton","TextOnRemote":"Enter","FunctionGroupType":2,"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"NumberEnter"}}]}]}"#,
             ),
         ]);
@@ -459,7 +517,33 @@ mod tests {
             .filter(|key| key.shown)
             .map(|key| (key.label, key.letters))
             .collect();
-        assert_eq!(shown_keys, [("2", Some("ABC")), ("E", None)]);
+        assert_eq!(
+            shown_keys,
+            [("2", Some("ABC")), ("3", Some("DEF")), ("E", None)]
+        );
         assert_eq!(keys.len(), 12);
+    }
+
+    /// A numpad button gives the activity its numpad page, also when it sends no command of a
+    /// key, so that page shows no key.
+    #[test]
+    fn has_a_numpad_page_for_any_numpad_button() {
+        let configuration = configuration_with(&[
+            (
+                ACTIVITY_LIST,
+                r#"{"Activities":[{"Id-":1000001,"Name":"Watch TV","StartScreen":"Numpad"}]}"#,
+            ),
+            (
+                MAP_LIST,
+                r#"{"ButtonMaps":[{"__type":"ActivityButtonMap","ActivityId-":1000001,"Buttons":[
+                {"__type":"SoftRemoteButton","TextOnRemote":"Input","FunctionGroupType":2,"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Input"}}]}]}"#,
+            ),
+        ]);
+        let shown = screen(&configuration, Selection::Activity(WATCH_TV), None);
+        assert_eq!((shown.page_count, shown.current_page), (3, 2));
+        let Page::Numpad(keys) = shown.page else {
+            panic!("the numpad, not {:?}", shown.page);
+        };
+        assert!(keys.iter().all(|key| !key.shown));
     }
 }

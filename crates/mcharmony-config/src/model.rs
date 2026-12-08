@@ -121,9 +121,13 @@ pub enum ActivityKind {
 /// The page an activity opens on, its `StartScreen`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartScreen {
-    /// The list of the activity's touch screen commands, `Commands`. The remote also opens on it
-    /// for every value it shows as a layer above it (`Trackpad`, `Gesturepad`), for `Nowplaying`
-    /// without speakers, and for a missing or unknown value.
+    /// The list of the activity's touch screen commands, `Commands`, and every other value,
+    /// missing or unknown ones included. Firmware 4.15.330 (`switchDefaultScreen` in
+    /// `juniper/launcher.lua`) opens the commands for every value but `Favorites`, `Numpad`,
+    /// `Trackpad`, `Gesturepad` and `Nowplaying`. For `Trackpad` with a paired Wii remote and for
+    /// `Gesturepad` it opens the commands with a window above them, and for `Nowplaying` with
+    /// speakers its now playing page. McHarmony draws neither the windows nor that page and shows
+    /// the commands for these values.
     Commands,
     /// The favorite channels, `Favorites`. The remote opens on the commands instead when the
     /// activity owns no favorites.
@@ -143,16 +147,20 @@ pub struct Favorite {
     pub number: Option<String>,
 }
 
-/// The page of an activity's or a device's screens a touch screen button belongs to, by its
-/// `FunctionGroupType`.
+/// Where a touch screen button stands on the remote's screens, by its `FunctionGroupType`.
+///
+/// Firmware 4.15.330 lists every touch screen button but those of the number keys on the command
+/// list: first the unordered ones in the order of their map, then those of the menu in their menu
+/// order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenPage {
-    /// The command list, `FunctionGroupType` 0 or 36, and the page of a button without one.
-    Commands,
-    /// The number keys, `FunctionGroupType` 2.
+    /// The menu of the command list, `FunctionGroupType` 0 or 36, ordered by `IndexInMenu`.
+    Menu,
+    /// The number keys, `FunctionGroupType` 2, which the command list leaves out.
     Numpad,
-    /// A page McHarmony does not show, any other `FunctionGroupType`.
-    Other,
+    /// The command list in the order of the map, before the menu, any other `FunctionGroupType`
+    /// or none.
+    Unordered,
 }
 
 /// What one key, touch screen button or gesture does.
