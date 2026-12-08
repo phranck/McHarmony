@@ -699,7 +699,7 @@ What every key and every touch screen button does. `ButtonMaps` holds one map pe
 }
 ```
 
-What the remote reads from a map comes from its engine's loader, `opt/luaworks/tasks/harmonyengine/loader/userconfigreader.lua` in firmware 4.15.330. It names a key by `ButtonKey` and a touch screen button by `IndexInMenu`. It reads a press only when the field holds an object, and a `ButtonCommandAction` only by `DeviceId-` and `CommandName`, which it lowercases. It keeps the commands of `DeviceList.json` under their lowercased `Name` as well. Where a key has no press but a long press, the engine makes the long press its press. The engine does not read `ButtonId`, `ButtonState` or `EventType`. The screens in `opt/luadraws` show a command's icon by its `FunctionId-`, hide a button whose `ButtonState` is 4, and mark a button the remote's own editing adds, changes or removes with `ButtonState` 2, 3 or 4. A button they build themselves starts with `ButtonState` 1 and `FunctionGroupType` 0.
+What the remote reads from a map comes from its engine's loader, `opt/luaworks/tasks/harmonyengine/loader/userconfigreader.lua` in firmware 4.15.330. It names a key by `ButtonKey` and a touch screen button by `IndexInMenu`. It reads a press only when the field holds an object, and a `ButtonCommandAction` only by `DeviceId-` and `CommandName`, which it lowercases. It keeps the commands of `DeviceList.json` under their lowercased `Name` as well. Where a key has no press but a long press, the engine makes the long press its press. The path that turns a key's press into the command it sends reads none of `ButtonId`, `ButtonState` and `EventType`. `EventType` appears among the loader's string constants only beside its handling of home control actions, `HomeControlPressAction`. The screens in `opt/luadraws` show a command's icon by its `FunctionId-`, hide a button whose `ButtonState` is 4, and mark a button the remote's own editing adds, changes or removes with `ButtonState` 2, 3 or 4. A button they build themselves starts with `ButtonState` 1 and `FunctionGroupType` 0.
 
 The measured configuration shows what an edit keeps consistent:
 
@@ -708,9 +708,10 @@ The measured configuration shows what an edit keeps consistent:
 - An action carries the `FunctionId-` of its command, or `"FunctionId": null` where the command has that instead. A device's map also held actions whose command is not among the device's `Commands`.
 - `EventType` is 1 in every press of a key, 2 in every long press and 3 in every double press. `Id` and `Order` are 0.
 - No button has all three presses `null`.
+- A key holds a long or a double press only beside a press, because the engine makes a lone long press the key's press.
 - The keys of an activity's map carry their own `ButtonId` and `ButtonState` 1. Most keys of a device's map carry `ButtonId` 0 and `ButtonState` 0.
 
-`ConfigurationFiles::apply` in `crates/mcharmony-config/src/edit.rs` follows these rules. It writes an added key with `ButtonId` 0, `ButtonState` 1 and `FunctionGroupType` 0, and removes a key whose last press it removes. During a sync the remote stores every resource with `json.encode` again, so the order of keys in an edited file does not reach the remote.
+`ConfigurationFiles::apply` in `crates/mcharmony-config/src/edit.rs` follows these rules. It writes an added key with `ButtonId` 0, `ButtonState` 1 and `FunctionGroupType` 0, and removes a key whose last press it removes. It refuses a long or a double press for a key without a press, and the removal of a key's press while its long or double press does something. During a sync the remote stores every resource with `json.encode` again, so the order of keys in an edited file does not reach the remote.
 
 #### `ProtocolList.json`
 

@@ -80,7 +80,7 @@ A layer covers only the rectangle of its key, which `buttons.json` gives as `lay
 }
 ```
 
-`id` names the key and its layer files. `name` is the `ButtonKey` the remote's configuration names the key by, which `Key.name` in `layout.py` holds. `keys()` in `layout.py` defines every key and its id, and `buttons.json` lists them in the same order. The rockers and the tall play and pause key are one cap each, split into an upper and a lower key. `favorite` and `home` are printed on the face, so their layers hold only the icon, which does not move when pressed. The app finds the key a configuration names through `name`.
+`id` names the key and its layer files. `name` is the `ButtonKey` the remote's configuration names the key by, which `Key.name` in `layout.py` holds. `keys()` in `layout.py` defines every key and its id, and `buttons.json` lists them in the same order. The rockers and the tall play and pause key are one cap each, split into an upper and a lower key. `favorite` and `home` are printed on the face, so their layers hold only the icon, which does not move when pressed. The app finds the key a configuration names through `name`, and the configuration crate accepts only these names in an edit of a key.
 
 A path is a chain of cubic Bézier segments. `start` is its first point, and every entry of `curves` holds a segment's two control points and its end point, which is where the next segment starts. A closed path ends at its `start`.
 
