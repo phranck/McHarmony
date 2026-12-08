@@ -1516,7 +1516,11 @@ mod tests {
             .expect("the fixtures parse")
             .device(TV)
             .map_or(0, |tv| tv.commands.len());
-        assert_eq!(key_editor(&app).presses[0].options.len(), 1 + tv_commands);
+        let nothing_choices = [nothing()].len();
+        assert_eq!(
+            key_editor(&app).presses[0].options.len(),
+            nothing_choices + tv_commands
+        );
     }
 
     /// Choosing a command for a press assigns it in the files a backup saves: the key gets its
@@ -1548,6 +1552,32 @@ mod tests {
         send(&mut app, Message::Assign(Press::Short, None));
         assert_eq!(marked_keys(&app), ["volumeUp"]);
         assert!(app.content().unsaved);
+    }
+
+    /// A long press of a kind McHarmony does not know counts as doing something, as it does for
+    /// the remote and for an edit: the press offers no nothing beside it, and the long press shows
+    /// that it does something unknown.
+    #[test]
+    fn counts_a_long_press_of_an_unknown_kind() {
+        let mut app = App::new(Language::English);
+        send(
+            &mut app,
+            Message::BackupOpened(FileOutcome::Done(OpenedBackup {
+                name: backup_file_name(BACKUP_STEM),
+                files: fixtures::files_with(
+                    MAP_LIST,
+                    r#"{"ButtonMaps":[{"__type":"ActivityButtonMap","ActivityId-":1000001,"Buttons":[
+                        {"__type":"HardRemoteButton","ButtonKey":"Guide","ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Guide"},"ButtonLongPressAction":{"__type":"ButtonSequenceAction"}}]}]}"#,
+                ),
+            })),
+        );
+        send(&mut app, Message::Select(Selection::Activity(WATCH_TV)));
+        send(&mut app, Message::KeyClicked(GUIDE));
+        let editor = key_editor(&app);
+        assert_eq!(editor.presses[0].options, watch_tv_commands());
+        assert_eq!(editor.presses[1].current.label, ENGLISH.unknown_action);
+        send(&mut app, Message::Assign(Press::Short, None));
+        assert_eq!(app.content().problem, Some(ENGLISH.edit_failed));
     }
 
     /// An edit the configuration refuses, such as removing the press of a key beside its long

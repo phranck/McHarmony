@@ -4,9 +4,9 @@
 //! them into devices, activities, commands and button assignments, in the formats
 //! `docs/protocol/HARMONY-TOUCH-PROTOCOL.md` describes under "The configuration files".
 //! [`encode_backup`] stores the files in one backup file, and [`decode_backup`] reads them back
-//! unchanged. [`ConfigurationFiles::apply`] changes the files by one [`Edit`], and [`KeyName`] names the keys
-//! an edit can change. The `fixtures`
-//! feature adds the `fixtures` module, an invented configuration, for the tests of other crates.
+//! unchanged. [`ConfigurationFiles::apply`] changes the files by one [`Edit`], and [`KeyName`]
+//! names the keys an edit can change. The `fixtures` feature adds the `fixtures` module, an
+//! invented configuration, for the tests of other crates.
 
 mod backup;
 mod edit;

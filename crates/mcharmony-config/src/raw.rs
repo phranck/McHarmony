@@ -8,8 +8,9 @@
 //! The document describes what was seen, not what every remote writes, so only what identifies an
 //! item is required: the id of a device, an activity, a role and a map, the key of a physical key
 //! or a gesture, and the name of a command. Every other field is optional and reads as `None`
-//! when it is missing, `null` or of another type. An item of a list that cannot be identified is
-//! skipped, and the rest of the list is kept.
+//! when it is missing, `null` or of another type. A press of a button is the one exception: any
+//! object in its field does something, and one McHarmony cannot read is an unknown action. An item
+//! of a list that cannot be identified is skipped, and the rest of the list is kept.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
@@ -148,20 +149,16 @@ pub struct RawButton {
     #[serde(flatten)]
     pub kind: RawButtonKind,
     /// `ButtonAction`, what a press does, or `None`.
-    #[serde(rename = "ButtonAction", default, deserialize_with = "lenient")]
+    #[serde(rename = "ButtonAction", default, deserialize_with = "press")]
     pub press: Option<RawAction>,
     /// `ButtonLongPressAction`, what a long press does, or `None`.
-    #[serde(
-        rename = "ButtonLongPressAction",
-        default,
-        deserialize_with = "lenient"
-    )]
+    #[serde(rename = "ButtonLongPressAction", default, deserialize_with = "press")]
     pub long_press: Option<RawAction>,
     /// `ButtonDoublePressAction`, what a double press does, or `None`.
     #[serde(
         rename = "ButtonDoublePressAction",
         default,
-        deserialize_with = "lenient"
+        deserialize_with = "press"
     )]
     pub double_press: Option<RawAction>,
 }
@@ -224,7 +221,7 @@ pub enum RawAction {
         #[serde(rename = "ActionName")]
         name: String,
     },
-    /// An action of a kind McHarmony does not know, which it shows as no action.
+    /// An action of a kind McHarmony does not know, or one it cannot read.
     #[serde(other)]
     Unknown,
 }
@@ -257,6 +254,20 @@ fn lenient<'de, D: Deserializer<'de>, Field: DeserializeOwned>(
 ) -> Result<Option<Field>, D::Error> {
     let value = Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+/// Reads a press of a button: `None` when the field is missing or holds no JSON object, the
+/// action when it is of a known kind, and [`RawAction::Unknown`] for every other object, because
+/// the remote's engine takes a press to do something whenever its field holds an object.
+///
+/// # Errors
+///
+/// Returns the deserializer's error only when the input is no JSON at all.
+fn press<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<RawAction>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .is_object()
+        .then(|| serde_json::from_value(value).unwrap_or(RawAction::Unknown)))
 }
 
 /// Reads a field that holds a list as its items of the shape `Item`, as [`KnownItems`] does, and

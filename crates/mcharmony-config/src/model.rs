@@ -159,6 +159,9 @@ pub enum Action {
     },
     /// Runs a function of the remote itself, named as in `ActionName`, such as `Numpad`.
     Function(String),
+    /// Does something McHarmony does not know: the field holds an object of another kind, or one
+    /// it cannot read. The remote's engine still counts the press as doing something.
+    Unknown,
 }
 
 #[cfg(test)]

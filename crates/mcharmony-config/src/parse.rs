@@ -182,23 +182,23 @@ fn assignments(buttons: Vec<RawButton>) -> Vec<Assignment> {
             };
             Some(Assignment {
                 button,
-                press: raw.press.and_then(action),
-                long_press: raw.long_press.and_then(action),
-                double_press: raw.double_press.and_then(action),
+                press: raw.press.map(action),
+                long_press: raw.long_press.map(action),
+                double_press: raw.double_press.map(action),
             })
         })
         .collect()
 }
 
-/// Turns a raw action into an [`Action`], or `None` for an action of an unknown kind.
-fn action(raw: RawAction) -> Option<Action> {
+/// Turns a raw action into an [`Action`].
+fn action(raw: RawAction) -> Action {
     match raw {
-        RawAction::ButtonCommandAction { device, command } => Some(Action::Command {
+        RawAction::ButtonCommandAction { device, command } => Action::Command {
             device: DeviceId(device),
             command,
-        }),
-        RawAction::ButtonClientAction { name } => Some(Action::Function(name)),
-        RawAction::Unknown => None,
+        },
+        RawAction::ButtonClientAction { name } => Action::Function(name),
+        RawAction::Unknown => Action::Unknown,
     }
 }
 
@@ -338,6 +338,22 @@ mod tests {
                 .activity(WATCH_TV)
                 .is_some_and(|activity| !activity.has_button_map)
         );
+    }
+
+    /// A press whose field holds an object of an unknown kind, or one McHarmony cannot read, does
+    /// something, because the remote's engine reads a press whenever its field holds an object. A
+    /// press whose field holds no object does nothing.
+    #[test]
+    fn keeps_an_action_of_an_unknown_kind() {
+        let configuration = parsed_with(
+            MAP_LIST,
+            r#"{"ButtonMaps":[{"__type":"ActivityButtonMap","ActivityId-":1000001,"Buttons":[
+                {"__type":"HardRemoteButton","ButtonKey":"Play","ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001},"ButtonLongPressAction":{"__type":"ButtonSequenceAction"},"ButtonDoublePressAction":7}]}]}"#,
+        );
+        let play = &configuration.activity(WATCH_TV).expect("Watch TV").buttons[0];
+        assert_eq!(play.press, Some(Action::Unknown));
+        assert_eq!(play.long_press, Some(Action::Unknown));
+        assert_eq!(play.double_press, None);
     }
 
     /// A device's own map gives its button assignments, and a device without one has none.

@@ -138,6 +138,8 @@ pub struct Texts {
     pub remote_function_label: &'static str,
     /// Stands for a device that a button refers to but the configuration does not hold.
     pub unknown_device: &'static str,
+    /// Describes a press whose action is of a kind McHarmony does not know.
+    pub unknown_action: &'static str,
     /// Stands for the name of a device whose name the configuration does not give.
     pub unnamed_device: &'static str,
     /// Stands for the name of an activity whose name the configuration does not give.
@@ -203,6 +205,7 @@ pub const ENGLISH: Texts = Texts {
     double_press_label: "Double press",
     remote_function_label: "Remote",
     unknown_device: "Unknown device",
+    unknown_action: "Unknown action",
     unnamed_device: "Unnamed device",
     unnamed_activity: "Unnamed activity",
     image_button: "Button with an image",
@@ -254,6 +257,7 @@ pub const GERMAN: Texts = Texts {
     double_press_label: "Doppelter Druck",
     remote_function_label: "Fernbedienung",
     unknown_device: "Unbekanntes Gerät",
+    unknown_action: "Unbekannte Aktion",
     unnamed_device: "Unbenanntes Gerät",
     unnamed_activity: "Unbenannte Aktivität",
     image_button: "Button mit Bild",

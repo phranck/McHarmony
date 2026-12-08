@@ -460,7 +460,7 @@ fn choice(texts: &Texts, configuration: &Configuration, action: &Action) -> Choi
     Choice {
         command: match action {
             Action::Command { device, command } => Some((*device, command.clone())),
-            Action::Function(_) => None,
+            Action::Function(_) | Action::Unknown => None,
         },
         label: action_text(texts, configuration, action),
     }
@@ -622,7 +622,8 @@ fn press_lines(
         .collect()
 }
 
-/// Describes an action: the device and its command, or the remote's own function.
+/// Describes an action: the device and its command, the remote's own function, or
+/// [`Texts::unknown_action`].
 fn action_text(texts: &Texts, configuration: &Configuration, action: &Action) -> String {
     match action {
         Action::Command { device, command } => {
@@ -636,6 +637,7 @@ fn action_text(texts: &Texts, configuration: &Configuration, action: &Action) ->
             "{}{}{name}",
             texts.remote_function_label, texts.label_separator
         ),
+        Action::Unknown => texts.unknown_action.to_owned(),
     }
 }
 
