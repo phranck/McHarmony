@@ -596,13 +596,22 @@ mod tests {
     /// at 332 below it.
     const TALL_ROW_HEIGHT: f32 = 100.0;
 
+    /// Distance between the positions the spreading test asks for.
+    const SPACING: f32 = 16.0;
+
     /// Positions spread evenly around 0, and a single one sits on it.
     #[test]
     fn spreads_positions_around_the_middle() {
-        assert_eq!(spread(3, 16.0).collect::<Vec<_>>(), [-16.0, 0.0, 16.0]);
-        assert_eq!(spread(2, 16.0).collect::<Vec<_>>(), [-8.0, 8.0]);
-        assert_eq!(spread(1, 16.0).collect::<Vec<_>>(), [0.0]);
-        assert_eq!(spread(0, 16.0).count(), 0);
+        assert_eq!(
+            spread(3, SPACING).collect::<Vec<_>>(),
+            [-SPACING, 0.0, SPACING]
+        );
+        assert_eq!(
+            spread(2, SPACING).collect::<Vec<_>>(),
+            [-SPACING / 2.0, SPACING / 2.0]
+        );
+        assert_eq!(spread(1, SPACING).collect::<Vec<_>>(), [0.0]);
+        assert_eq!(spread(0, SPACING).count(), 0);
     }
 
     /// Cells run row by row below the header, three to a row, and the third ends its row.

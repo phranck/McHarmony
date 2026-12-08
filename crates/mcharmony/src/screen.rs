@@ -2,12 +2,14 @@
 //! title, the dots of the pages beside it, and what fills it.
 //!
 //! The pages follow the `juniper` interface of the Touch's firmware 4.15.330. Without a running
-//! activity its carousel holds the home screen, the list of activities, and the favorites, and
-//! shows the home screen. A running activity adds its commands and, with a numpad button, its
+//! activity its carousel holds two pages, the home screen with the list of activities and the
+//! favorites, and shows the home screen. A running activity adds its commands and, with a numpad button, its
 //! number keys after them, and the remote opens the page its `StartScreen` names when the activity
 //! has it, and else the commands. A selected device shows the remote without a running activity,
 //! and a selected activity shows it running. Texts of the remote's own come in the language the
 //! configuration gives the remote.
+
+use std::collections::BTreeMap;
 
 use mcharmony_config::{
     Action, Activity, ActivityKind, Assignment, Button, Configuration, ScreenPage, StartScreen,
@@ -71,7 +73,8 @@ pub struct NumpadKey {
     pub shown: bool,
 }
 
-/// Characters after which the remote breaks a command's label onto a second line.
+/// Bytes after which the remote breaks a command's label onto a second line. The firmware's Lua
+/// counts the bytes of the UTF-8 text, not its letters.
 const COMMAND_LINE_LENGTH: usize = 14;
 
 /// Labels the remote writes as they are, without a space between their joined words.
@@ -151,7 +154,7 @@ pub fn screen(
     };
     let Some(activity) = activity else {
         return Screen {
-            title: texts.screen_home_title.to_uppercase(),
+            title: remote_capitals(texts.screen_home_title),
             page_count: IDLE_CAROUSEL.len(),
             current_page: 0,
             activity_running: false,
@@ -206,7 +209,7 @@ pub fn screen(
         ),
     };
     Screen {
-        title: title.to_uppercase(),
+        title: remote_capitals(title),
         page_count: pages.len(),
         current_page: pages
             .iter()
@@ -225,9 +228,7 @@ fn home(texts: &Texts, configuration: &Configuration) -> Page {
             .activities
             .iter()
             .map(|activity| HomeRow {
-                label: activity_name(texts, activity)
-                    .to_uppercase()
-                    .replacen(' ', "\n", 1),
+                label: remote_capitals(activity_name(texts, activity)).replacen(' ', "\n", 1),
                 picture: picture(activity.kind),
             })
             .collect(),
@@ -257,40 +258,70 @@ fn picture(kind: ActivityKind) -> ScreenIcon {
     }
 }
 
-/// The labels of the command list among `buttons`: every touch screen button off the numpad that
-/// is not removed and does something when pressed, the unordered ones in the order of `buttons`
-/// and then those of the menu in their menu order, those without a place last.
+/// Returns `text` in capitals as the remote's labels write it. Firmware 4.15.330 sets no locale,
+/// so Lua's `string.upper` (`draws/widgets/label.lua`) changes the ASCII letters only, and a
+/// letter such as `ü` stays as it is.
+fn remote_capitals(text: &str) -> String {
+    text.to_ascii_uppercase()
+}
+
+/// The labels of the command list among `buttons`, in the order of `reorderActivityButtonMaps` in
+/// `appscommon/harmony.lua` of firmware 4.15.330: first the unordered touch screen buttons in the
+/// order of `buttons`, then the menu by `IndexInMenu`. Of menu buttons with the same place the last
+/// one keeps it, a removed one takes none, and a menu button without a place is left out, where
+/// the firmware fails on it. The firmware walks the menu with Lua's `pairs`, whose order Lua
+/// leaves open, so the menu's order by place is the order the measured Touch shows.
 ///
-/// A button without a label is left out. The firmware has no case for it, and McHarmony draws no
-/// empty row.
+/// A button stands on the list when it is not removed, does something when pressed and has a
+/// label. The firmware has no case for a button without a label, and McHarmony draws no empty
+/// row.
 fn commands(buttons: &[Assignment]) -> Vec<String> {
-    let mut listed: Vec<_> = buttons
-        .iter()
+    let mut unordered = Vec::new();
+    let mut menu = BTreeMap::new();
+    for assignment in buttons {
+        match &assignment.button {
+            Button::Screen {
+                page: ScreenPage::Menu,
+                removed: false,
+                position: Some(place),
+                ..
+            } => {
+                menu.insert(*place, assignment);
+            }
+            Button::Screen {
+                page: ScreenPage::Menu,
+                removed: false,
+                position: None,
+                ..
+            } => {}
+            Button::Screen {
+                page: ScreenPage::Menu | ScreenPage::Unordered,
+                ..
+            } => unordered.push(assignment),
+            _ => {}
+        }
+    }
+    unordered
+        .into_iter()
+        .chain(menu.into_values())
         .filter(|assignment| assignment.press.is_some())
         .filter_map(|assignment| match &assignment.button {
             Button::Screen {
                 label: Some(label),
-                position,
-                page: page @ (ScreenPage::Menu | ScreenPage::Unordered),
                 removed: false,
-            } => {
-                let place = match page {
-                    ScreenPage::Menu => Some((position.is_none(), *position)),
-                    ScreenPage::Numpad | ScreenPage::Unordered => None,
-                };
-                Some((place, command_label(label)))
-            }
+                ..
+            } => Some(command_label(label)),
             _ => None,
         })
-        .collect();
-    listed.sort_by_key(|(place, _)| *place);
-    listed.into_iter().map(|(_, label)| label).collect()
+        .collect()
 }
 
-/// Returns `label` as the remote writes it on the command list: a space between a lower case and
-/// an upper case letter, unless the label is one of [`UNSPACED_LABELS`], in capitals, and the rest
-/// after [`COMMAND_LINE_LENGTH`] characters on a second line without spaces at its ends. The first
-/// line keeps its characters as they are.
+/// Returns `label` as the remote writes it on the command list, as `newCommandButton` and
+/// `newMenuItem` in `juniper/style.lua` do: a space between an ASCII lower case and an ASCII upper
+/// case letter, unless the label is one of [`UNSPACED_LABELS`], then the rest after
+/// [`COMMAND_LINE_LENGTH`] bytes on a second line without ASCII spaces at its ends, and all of it
+/// in [`remote_capitals`]. The first line keeps its bytes as they are. A letter the break cuts in
+/// two reads as a replacement character on each line.
 fn command_label(label: &str) -> String {
     let spaced = if UNSPACED_LABELS.contains(&label) {
         label.to_owned()
@@ -298,7 +329,9 @@ fn command_label(label: &str) -> String {
         let mut spaced = String::new();
         let mut previous: Option<char> = None;
         for character in label.chars() {
-            if previous.is_some_and(char::is_lowercase) && character.is_uppercase() {
+            if previous.is_some_and(|previous| previous.is_ascii_lowercase())
+                && character.is_ascii_uppercase()
+            {
                 spaced.push(' ');
             }
             spaced.push(character);
@@ -306,13 +339,17 @@ fn command_label(label: &str) -> String {
         }
         spaced
     };
-    let capitals = spaced.to_uppercase();
-    if capitals.chars().count() <= COMMAND_LINE_LENGTH {
-        return capitals;
+    let bytes = spaced.as_bytes();
+    if bytes.len() <= COMMAND_LINE_LENGTH {
+        return remote_capitals(&spaced);
     }
-    let first: String = capitals.chars().take(COMMAND_LINE_LENGTH).collect();
-    let rest: String = capitals.chars().skip(COMMAND_LINE_LENGTH).collect();
-    format!("{first}\n{}", rest.trim())
+    let (first, rest) = bytes.split_at(COMMAND_LINE_LENGTH);
+    let rest = String::from_utf8_lossy(rest);
+    remote_capitals(&format!(
+        "{}\n{}",
+        String::from_utf8_lossy(first),
+        rest.trim_matches(|character: char| character.is_ascii_whitespace())
+    ))
 }
 
 /// The twelve numpad keys, each shown when one of the numpad buttons among `buttons` sends one of
@@ -484,6 +521,45 @@ mod tests {
                 "PAGE UP".to_owned(),
                 "PICTURE IN PIC\nTURE MODE".to_owned(),
             ])
+        );
+    }
+
+    /// Of menu buttons with the same `IndexInMenu` the last one stands on the list, a removed one
+    /// takes no place, and a menu button without a place is left out.
+    #[test]
+    fn orders_the_menu_as_the_remote_does() {
+        let configuration = configuration_with(&[
+            (
+                ACTIVITY_LIST,
+                r#"{"Activities":[{"Id-":1000001,"Name":"Watch TV","StartScreen":"Commands"}]}"#,
+            ),
+            (
+                MAP_LIST,
+                r#"{"ButtonMaps":[{"__type":"ActivityButtonMap","ActivityId-":1000001,"Buttons":[
+                {"__type":"SoftRemoteButton","TextOnRemote":"Second","FunctionGroupType":0,"MenuItem":{"IndexInMenu":1},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Second"}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"Third","FunctionGroupType":0,"MenuItem":{"IndexInMenu":1},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Third"}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"Hidden","FunctionGroupType":0,"ButtonState":4,"MenuItem":{"IndexInMenu":1},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Hidden"}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"Nowhere","FunctionGroupType":0,"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"Nowhere"}},
+                {"__type":"SoftRemoteButton","TextOnRemote":"First","FunctionGroupType":36,"MenuItem":{"IndexInMenu":0},"ButtonAction":{"__type":"ButtonCommandAction","DeviceId-":3000001,"CommandName":"First"}}]}]}"#,
+            ),
+        ]);
+        let shown = screen(&configuration, Selection::Activity(WATCH_TV), None);
+        assert_eq!(
+            shown.page,
+            Page::Commands(vec!["FIRST".to_owned(), "THIRD".to_owned()])
+        );
+    }
+
+    /// A label is spaced and set in capitals on its ASCII letters only, and broken after 14 bytes,
+    /// as the firmware's Lua counts them, so that a letter cut in two reads as a replacement
+    /// character on both lines.
+    #[test]
+    fn breaks_and_capitalizes_a_label_as_the_remote_counts_bytes() {
+        assert_eq!(command_label("MenüÜbersichtAn"), "MENüÜBERSICH\nT AN");
+        assert_eq!(command_label("GrünesLicht"), "GRüNES LICHT");
+        assert_eq!(
+            command_label("Lautstärken Ändern"),
+            "LAUTSTäRKEN \u{fffd}\n\u{fffd}NDERN"
         );
     }
 

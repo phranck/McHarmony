@@ -654,10 +654,10 @@ mod tests {
     /// first, also when its id does not sort first.
     #[test]
     fn reads_the_favorites_of_the_lineup_listed_first() {
-        let configuration = parsed_with(
-            CONTENT_USER,
-            r#"{"preferences":{"3000001":{"fedcba9876543210fedcba98":{"stations":[{"id":"89abcdef0123456789abcdef"}]},"0123456789abcdef01234567":{"stations":[{"id":"89abcdef0123456789abcdf0"}]}}}}"#,
+        let content_user = format!(
+            r#"{{"preferences":{{"3000001":{{"fedcba9876543210fedcba98":{{"stations":[{{"id":"{LOGO}"}}]}},"0123456789abcdef01234567":{{"stations":[{{"id":"{SECOND_STATION}"}}]}}}}}}}}"#
         );
+        let configuration = parsed_with(CONTENT_USER, &content_user);
         assert_eq!(
             configuration
                 .activity(WATCH_TV)
