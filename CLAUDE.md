@@ -25,7 +25,7 @@ cargo fmt --all --check
 ```
 
 ```bash
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
 ```bash
