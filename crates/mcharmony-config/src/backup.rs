@@ -77,8 +77,18 @@ pub fn decode_backup(bytes: &[u8]) -> Result<ConfigurationFiles, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::{DEVICE_LIST, PREFERENCES};
+    use crate::files::{DEVICE_LIST, INDEX, PREFERENCES};
     use crate::fixtures;
+
+    /// The key of a resource's type in an entry of `index.json`. It mirrors `TYPE_KEY` in
+    /// `crates/mcharmony-protocol/src/configuration.rs`, which this crate cannot use, because it
+    /// does not depend on the protocol crate.
+    const INDEX_TYPE_KEY: &str = "type";
+
+    /// The key of a resource's etag in an entry of `index.json`. It mirrors `ETAG_KEY` in
+    /// `crates/mcharmony-protocol/src/proxy.rs`, which this crate cannot use, because it does not
+    /// depend on the protocol crate.
+    const INDEX_ETAG_KEY: &str = "etag";
 
     /// A backup opens again with every file and every byte of each file, the files McHarmony does
     /// not parse included.
@@ -121,14 +131,11 @@ mod tests {
 
     /// A backup keeps the entry `index.json` has for an image, with its name, type and etag.
     #[test]
-    fn keeps_the_images_the_index_lists() {
+    fn keeps_the_index_entry_of_an_image() {
         let opened = decode_backup(&encode_backup(&fixtures::files())).expect("the backup opens");
-        let index: serde_json::Value = serde_json::from_str(
-            opened
-                .get(fixtures::INDEX)
-                .expect("the backup holds the index"),
-        )
-        .expect("the index is JSON");
+        let index: serde_json::Value =
+            serde_json::from_str(opened.get(INDEX).expect("the backup holds the index"))
+                .expect("the index is JSON");
         let logo: serde_json::Value = index[fixtures::LOGO]
             .as_str()
             .and_then(|entry| serde_json::from_str(entry).ok())
@@ -136,12 +143,6 @@ mod tests {
         assert_eq!(logo[INDEX_TYPE_KEY], fixtures::LOGO_TYPE);
         assert_eq!(logo[INDEX_ETAG_KEY], fixtures::LOGO_ETAG);
     }
-
-    /// The key of a resource's type in an entry of `index.json`.
-    const INDEX_TYPE_KEY: &str = "type";
-
-    /// The key of a resource's etag in an entry of `index.json`.
-    const INDEX_ETAG_KEY: &str = "etag";
 
     /// A file that is no JSON, or JSON of another kind, is not a backup.
     #[test]
