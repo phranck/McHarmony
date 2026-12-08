@@ -456,12 +456,8 @@ pub(crate) mod tests {
         TOUCH_CONTENT_LENGTH_ANSWER, TOUCH_FINISHED_POLL_ANSWER, TOUCH_RESPONSE_WRITE_ANSWER,
         TOUCH_REVERSE_SYNC_ANSWER,
     };
-    use crate::frame::Command;
+    use crate::frame::{BURST_COUNT_WIDTH_OFFSET, COMMAND_OFFSET, Command, SERVICE};
     use crate::hlapi::HLAPI_PATH;
-
-    /// Byte offset, in a write burst announcement, of the length byte of the packet count: `01`
-    /// for a plain burst, `02` for a burst that ends with a done packet.
-    const BURST_COUNT_WIDTH_OFFSET: usize = 6;
 
     /// The `mime` of a poll answer as the Touch writes it, with `/` written `\/`.
     const POLL_MIME: &str = r"vnd.logitech.proxy\/vnd.logitech.request?read";
@@ -531,7 +527,9 @@ pub(crate) mod tests {
     /// Returns the length byte of the packet count of every write burst announcement in `sent`.
     fn burst_count_widths(sent: &[Vec<u8>]) -> Vec<u8> {
         sent.iter()
-            .filter(|frame| frame[0] == 0xFF && frame[1] == Command::WriteBurst.byte())
+            .filter(|frame| {
+                frame[0] == SERVICE && frame[COMMAND_OFFSET] == Command::WriteBurst.byte()
+            })
             .map(|frame| frame[BURST_COUNT_WIDTH_OFFSET])
             .collect()
     }

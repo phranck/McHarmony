@@ -172,26 +172,11 @@ fn records_which_posted_burst_the_touch_answers() {
     let content = request.as_bytes();
 
     let mut session = connect();
-    let size = u32::try_from(content.len()).expect("size");
-    let opened = session
-        .request_encoded(HLAPI_TIMEOUT, Command::Open, |sequence| {
-            encode_command_declaring(
-                Command::Open,
-                sequence,
-                OPEN_FOR_WRITE_DECLARED_PARAMETERS,
-                &[
-                    Parameter::Text(HLAPI_PATH),
-                    Parameter::Text(WRITE_MODE),
-                    Parameter::Word(size),
-                ],
-            )
-        })
+    let handle = session
+        .open_for_writing(HLAPI_PATH, content.len(), HLAPI_TIMEOUT)
         .expect("open");
-    let handle = handle_of(&opened.numbers().expect("open answer")).expect("handle");
 
-    let bursts: Vec<&[u8]> = content
-        .chunks(POSTED_BURST_MAX_PACKETS * DATA_PACKET_PAYLOAD)
-        .collect();
+    let bursts = bursts_of(content, BurstEnd::DonePacket);
     let last = bursts.len() - 1;
     let mut answers = Vec::new();
     for (index, burst) in bursts.into_iter().enumerate() {

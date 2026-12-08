@@ -335,7 +335,32 @@ impl<T: Transport> Session<T> {
         {
             return Err(too_long());
         }
-        let size = u32::try_from(content.len()).map_err(|_| too_long())?;
+        let handle = self.open_for_writing(path, content.len(), timeout)?;
+        let written = self.write_bursts(handle, content, end, timeout);
+        let closed = self.request_within(timeout, Command::Close, &[Parameter::Byte(handle)]);
+        written?;
+        closed?;
+        Ok(())
+    }
+
+    /// Opens the file at `path` for writing `size` bytes and returns the handle the remote gave
+    /// it, waiting up to `timeout` for the answer.
+    ///
+    /// The open declares [`OPEN_FOR_WRITE_DECLARED_PARAMETERS`] parameters, although the path,
+    /// [`WRITE_MODE`] and the size follow, as Logitech's desktop app writes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::RequestTooLong`] before anything is sent when `size` does not fit into the
+    /// open's four bytes, and the errors of [`Session::request_encoded`] and of reading the
+    /// handle.
+    pub(crate) fn open_for_writing(
+        &mut self,
+        path: &str,
+        size: usize,
+        timeout: Duration,
+    ) -> Result<u8, Error> {
+        let declared = u32::try_from(size).map_err(|_| Error::RequestTooLong { length: size })?;
         let opened = self.request_encoded(timeout, Command::Open, |sequence| {
             encode_command_declaring(
                 Command::Open,
@@ -344,16 +369,11 @@ impl<T: Transport> Session<T> {
                 &[
                     Parameter::Text(path),
                     Parameter::Text(WRITE_MODE),
-                    Parameter::Word(size),
+                    Parameter::Word(declared),
                 ],
             )
         })?;
-        let handle = handle_of(&opened.numbers()?)?;
-        let written = self.write_bursts(handle, content, end, timeout);
-        let closed = self.request_within(timeout, Command::Close, &[Parameter::Byte(handle)]);
-        written?;
-        closed?;
-        Ok(())
+        handle_of(&opened.numbers()?)
     }
 
     /// Writes `content` to the open file `handle` and waits up to `timeout` for the remote's
@@ -375,16 +395,7 @@ impl<T: Transport> Session<T> {
         end: BurstEnd,
         timeout: Duration,
     ) -> Result<(), Error> {
-        let burst_bytes = match end {
-            BurstEnd::Plain => PLAIN_BURST_MAX_PACKETS,
-            BurstEnd::DonePacket => POSTED_BURST_MAX_PACKETS,
-        } * DATA_PACKET_PAYLOAD;
-        let bursts: Vec<&[u8]> = if content.is_empty() {
-            vec![content]
-        } else {
-            content.chunks(burst_bytes).collect()
-        };
-        for burst in bursts {
+        for burst in bursts_of(content, end) {
             self.write_burst(handle, burst, end)?;
             let report = self.receive_within(timeout, Command::WriteBurst)?;
             Answer::parse_any_sequence(&report, Command::WriteBurst)?;
@@ -504,6 +515,21 @@ impl<T: Transport> Session<T> {
     }
 }
 
+/// Splits `content` into the bursts a write framed as `end` takes: bursts of at most
+/// [`PLAIN_BURST_MAX_PACKETS`] or [`POSTED_BURST_MAX_PACKETS`] data packets. Empty content is one
+/// empty burst.
+pub(crate) fn bursts_of(content: &[u8], end: BurstEnd) -> Vec<&[u8]> {
+    let burst_bytes = match end {
+        BurstEnd::Plain => PLAIN_BURST_MAX_PACKETS,
+        BurstEnd::DonePacket => POSTED_BURST_MAX_PACKETS,
+    } * DATA_PACKET_PAYLOAD;
+    if content.is_empty() {
+        vec![content]
+    } else {
+        content.chunks(burst_bytes).collect()
+    }
+}
+
 /// Returns the handle that an open answer with the parameters `numbers` names first.
 ///
 /// # Errors
@@ -524,7 +550,7 @@ mod tests {
     use super::*;
     use crate::fake::{FakeRemote, padded};
     use crate::fixtures::{TOUCH_FIRMWARE, TOUCH_PROVISION_INFO_REQUEST, touch_sysinfo};
-    use crate::frame::RefusalCode;
+    use crate::frame::{BURST_COUNT_WIDTH_OFFSET, COMMAND_OFFSET, RefusalCode, SHORT_WIDTH};
     use crate::hlapi::HLAPI_PATH;
     use crate::sysinfo::Model;
 
@@ -543,7 +569,7 @@ mod tests {
     fn read_bursts(session: &Session<FakeRemote>) -> Vec<Vec<u8>> {
         session.transport().sent[HANDSHAKE_FRAMES..]
             .iter()
-            .filter(|frame| frame[1] == Command::ReadBurst.byte())
+            .filter(|frame| frame[COMMAND_OFFSET] == Command::ReadBurst.byte())
             .cloned()
             .collect()
     }
@@ -600,7 +626,10 @@ mod tests {
             .with_file("/long", &content);
         let mut session = Session::connect(remote).unwrap();
         assert_eq!(session.read_file("/long").unwrap(), content);
-        let announced: Vec<u8> = read_bursts(&session).iter().map(|frame| frame[7]).collect();
+        let announced: Vec<u8> = read_bursts(&session)
+            .iter()
+            .map(|frame| frame[BURST_COUNT_WIDTH_OFFSET + 1])
+            .collect();
         assert_eq!(announced, [51, 2]);
     }
 
@@ -787,7 +816,7 @@ mod tests {
             .iter()
             .filter(|frame| {
                 frame.first() == Some(&crate::frame::SERVICE)
-                    && frame[1] == Command::WriteBurst.byte()
+                    && frame[COMMAND_OFFSET] == Command::WriteBurst.byte()
             })
             .cloned()
             .collect()
@@ -807,7 +836,11 @@ mod tests {
             .unwrap();
         let counts: Vec<Vec<u8>> = write_bursts(&session)
             .iter()
-            .map(|frame| frame[6..9].to_vec())
+            .map(|frame| {
+                frame
+                    [BURST_COUNT_WIDTH_OFFSET..=BURST_COUNT_WIDTH_OFFSET + usize::from(SHORT_WIDTH)]
+                    .to_vec()
+            })
             .collect();
         assert_eq!(
             counts,
@@ -856,6 +889,22 @@ mod tests {
         let result = session.write_file(HLAPI_PATH, &content, BurstEnd::Plain, ANSWER_TIMEOUT);
         assert!(matches!(result, Err(Error::RequestTooLong { .. })));
         assert_eq!(session.transport().sent.len(), HANDSHAKE_FRAMES);
+    }
+
+    /// The fake remote answers a posted burst with the frame the Touch sent on 2026-12-08, `FE`
+    /// in place of a sequence number followed by the handle, as the protocol document shows.
+    #[test]
+    fn the_fake_answers_a_posted_burst_as_the_touch_did() {
+        let content = *b"x";
+        let mut session = Session::connect(FakeRemote::default()).unwrap();
+        let handle = session
+            .open_for_writing(HLAPI_PATH, content.len(), ANSWER_TIMEOUT)
+            .unwrap();
+        session
+            .write_burst(handle, &content, BurstEnd::DonePacket)
+            .unwrap();
+        let report = session.transport.receive(ANSWER_TIMEOUT).unwrap().unwrap();
+        assert_eq!(report[..6], [0xFF, 0x03, 0xFE, 0x01, 0x01, handle]);
     }
 
     /// A write burst the remote does not answer is reported, and the file is still closed.

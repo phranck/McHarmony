@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use crate::error::TransportError;
 use crate::frame::{
-    BURST_COUNT_EXTRA, COMMAND_OFFSET, Command, DATA_PACKET_HEADER, DATA_PACKET_PAYLOAD,
-    DONE_PACKET, DONE_PACKET_COUNT, HEADER_LENGTH, PARAMETER_COUNT_OFFSET, Parameter,
+    BURST_COUNT_EXTRA, BURST_COUNT_WIDTH_OFFSET, COMMAND_OFFSET, Command, DATA_PACKET_HEADER,
+    DATA_PACKET_PAYLOAD, DONE_PACKET, DONE_PACKET_COUNT, PARAMETER_COUNT_OFFSET, Parameter,
     REFUSAL_SEQUENCE, REMOTE_FLAG, REPORT_SIZE, RefusalCode, SEQUENCE_MASK, SEQUENCE_OFFSET,
     SERVICE, SHORT_WIDTH, Value, WRITE_MODE, decode_parameters, encode_command,
 };
@@ -21,9 +21,10 @@ use crate::transport::{Report, Transport};
 /// declares fewer, see `session::OPEN_FOR_WRITE_DECLARED_PARAMETERS`.
 const OPEN_FOR_WRITE_PARAMETERS: u8 = 3;
 
-/// Byte offset of the width byte of a write burst's packet count: the header, then the handle's
-/// width byte and value.
-const COUNT_WIDTH_OFFSET: usize = HEADER_LENGTH + 2;
+/// What the Touch put in place of a sequence number when it answered a posted write burst on
+/// 2026-12-08, as "Writing a file" in the protocol document shows. It already has
+/// [`REMOTE_FLAG`] set.
+const POSTED_BURST_ANSWER_SEQUENCE: u8 = 0xFE;
 
 /// Pads `frame` with zeros to a full report, as it goes onto the wire.
 pub fn padded(frame: &[u8]) -> Vec<u8> {
@@ -62,6 +63,9 @@ struct WrittenFile {
     burst_packets_left: usize,
     /// Whether the current burst still waits for its [`DONE_PACKET`]. Defaults to `false`.
     expects_done_packet: bool,
+    /// Whether the current burst is a posted one, counted with two bytes and ended by a
+    /// [`DONE_PACKET`]. Defaults to `false`.
+    posted: bool,
 }
 
 impl WrittenFile {
@@ -134,7 +138,8 @@ const SURPLUS_PAYLOAD: &[u8] = b"surplus";
 /// - A write burst gets no answer of its own. Its data packets must carry the host sequence
 ///   numbers that follow the burst's. A file may take several bursts ended by a [`DONE_PACKET`].
 ///   Once a burst's data has arrived, and its done packet where the burst count announced one,
-///   the remote answers the burst.
+///   the remote answers the burst. A posted burst gets the answer the Touch gave, as
+///   [`FakeRemote::acknowledge_when_complete`] describes.
 /// - A close answers with the handle. Closing `/sys/hlapi` after writing a request hands the
 ///   request to the hlapi responder and offers its answer as the content of `/sys/hlapi`. Closing
 ///   any other written file offers what was written as its content, so it reads back.
@@ -326,6 +331,7 @@ impl FakeRemote {
             next_sequence: None,
             burst_packets_left: 0,
             expects_done_packet: false,
+            posted: false,
         });
         self.answer(Command::Open, sequence, &[Parameter::Byte(handle)]);
     }
@@ -383,7 +389,7 @@ impl FakeRemote {
             other => panic!("write burst with unexpected parameters {other:?}"),
         };
         let missing = file.packets_missing();
-        let posted = frame[COUNT_WIDTH_OFFSET] == SHORT_WIDTH;
+        let posted = frame[BURST_COUNT_WIDTH_OFFSET] == SHORT_WIDTH;
         let packets = if posted {
             count - BURST_COUNT_EXTRA - DONE_PACKET_COUNT
         } else {
@@ -395,6 +401,7 @@ impl FakeRemote {
         );
         file.burst_packets_left = packets;
         file.expects_done_packet = posted;
+        file.posted = posted;
         file.next_sequence = Some(following(sequence));
         self.acknowledge_when_complete(sequence);
     }
@@ -437,15 +444,25 @@ impl FakeRemote {
     }
 
     /// Answers the write burst once all its data and its done packet have arrived, unless the
-    /// fault leaves it unanswered. The Touch answered every burst of a posted write this way.
+    /// fault leaves it unanswered.
+    ///
+    /// A posted burst gets the answer the Touch gave every burst of a posted write: the
+    /// sequence [`POSTED_BURST_ANSWER_SEQUENCE`] and the handle. The answer to a plain burst was
+    /// not recorded, so it gets the burst's sequence number and no parameters.
     fn acknowledge_when_complete(&mut self, sequence: u8) {
         let file = self.writing.as_ref().expect("an open file");
         if file.burst_packets_left > 0 || file.expects_done_packet {
             return;
         }
+        let (posted, handle) = (file.posted, file.handle);
         match self.fault {
             Fault::IgnoresWrites => {}
             Fault::IgnoresTheFirstWrite => self.fault = Fault::None,
+            _ if posted => self.answer(
+                Command::WriteBurst,
+                POSTED_BURST_ANSWER_SEQUENCE,
+                &[Parameter::Byte(handle)],
+            ),
             _ => self.answer(Command::WriteBurst, sequence, &[]),
         }
     }

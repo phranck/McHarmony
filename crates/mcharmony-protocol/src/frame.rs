@@ -63,6 +63,12 @@ pub(crate) const PARAMETER_COUNT_OFFSET: usize = 3;
 /// Length of a frame header: service, command, sequence and parameter count.
 pub(crate) const HEADER_LENGTH: usize = PARAMETER_COUNT_OFFSET + 1;
 
+/// Byte offset, in a burst announcement, of the width byte of the packet count: the header, then
+/// the handle's width byte and value. The width is `01` for a count of one byte and
+/// [`SHORT_WIDTH`] for a count of two. Only the fake remote and the tests read it.
+#[cfg(test)]
+pub(crate) const BURST_COUNT_WIDTH_OFFSET: usize = HEADER_LENGTH + 2;
+
 /// Length byte of a [`Parameter::Byte`], the number of value bytes that follow it.
 const BYTE_WIDTH: u8 = 1;
 
