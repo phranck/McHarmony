@@ -1,11 +1,11 @@
-//! What the window shows, decided without drawing it: the sidebar's sections and rows, and the
-//! detail of the selected device or activity.
+//! What the window shows, decided without drawing it: the sidebar's sections and rows, the
+//! detail of the selected device or activity, and the keys of the picture that get a focus ring.
 //!
 //! [`App::content`](crate::app::App::content) puts these parts together, and
 //! [`App::view`](crate::app::App::view) only lays them out.
 
 use mcharmony_config::{
-    Action, Activity, ActivityId, Assignment, Button, Configuration, Device, DeviceId,
+    Action, Activity, ActivityId, Assignment, Button, Configuration, Device, DeviceId, Press,
 };
 
 use crate::icons::Icon;
@@ -225,32 +225,28 @@ pub fn detail<'a>(
     }
 }
 
+/// Returns what the buttons of `selection` do, or an empty slice when `configuration` does not
+/// hold it.
+fn assignments(configuration: &Configuration, selection: Selection) -> &[Assignment] {
+    match selection {
+        Selection::Device(id) => configuration
+            .device(id)
+            .map_or(&[], |device| &device.buttons),
+        Selection::Activity(id) => configuration
+            .activity(id)
+            .map_or(&[], |activity| &activity.buttons),
+    }
+}
+
 /// Returns the keys of the Touch's picture that `selection` gives something to do, in the order of
 /// its map. A key whose presses all do nothing, a touch screen button, a gesture, and a selection
 /// `configuration` does not hold give none.
 pub fn marked_keys(configuration: &Configuration, selection: Selection) -> Vec<TouchKey> {
-    let buttons = match selection {
-        Selection::Device(id) => configuration.device(id).map(|device| &device.buttons),
-        Selection::Activity(id) => configuration.activity(id).map(|activity| &activity.buttons),
-    };
-    buttons
-        .into_iter()
-        .flatten()
-        .filter(|assignment| does_something(assignment))
+    assignments(configuration, selection)
+        .iter()
+        .filter(|assignment| assignment.presses().next().is_some())
         .filter_map(|assignment| keys::touch_key(&assignment.button))
         .collect()
-}
-
-/// Tells whether a press, a long press or a double press of the button `assignment` describes
-/// does something.
-fn does_something(assignment: &Assignment) -> bool {
-    [
-        &assignment.press,
-        &assignment.long_press,
-        &assignment.double_press,
-    ]
-    .into_iter()
-    .any(Option::is_some)
 }
 
 /// The detail of a device: what it is, its commands, and what its own keys and buttons do.
@@ -369,23 +365,18 @@ fn press_lines(
     configuration: &Configuration,
     assignment: &Assignment,
 ) -> Vec<String> {
-    let mut lines = Vec::new();
-    if let Some(action) = &assignment.press {
-        lines.push(action_text(texts, configuration, action));
-    }
-    for (label, action) in [
-        (texts.long_press_label, &assignment.long_press),
-        (texts.double_press_label, &assignment.double_press),
-    ] {
-        if let Some(action) = action {
-            lines.push(format!(
-                "{label}{}{}",
-                texts.label_separator,
-                action_text(texts, configuration, action)
-            ));
-        }
-    }
-    lines
+    assignment
+        .presses()
+        .map(|(press, action)| {
+            let text = action_text(texts, configuration, action);
+            let label = match press {
+                Press::Short => return text,
+                Press::Long => texts.long_press_label,
+                Press::Double => texts.double_press_label,
+            };
+            format!("{label}{}{text}", texts.label_separator)
+        })
+        .collect()
 }
 
 /// Describes an action: the device and its command, or the remote's own function.
