@@ -23,6 +23,7 @@ use crate::capture::mask;
 use crate::error::Error;
 use crate::hid::HidTransport;
 use crate::hlapi::{self, RESULT_KEY, check_success, form_of, parse_answer, without_padding};
+use crate::proxy::ETAG_KEY;
 use crate::session::{ANSWER_TIMEOUT, BurstEnd, Session};
 use crate::transport::Transport;
 use crate::{HidApi, open_touch};
@@ -58,12 +59,12 @@ const FLAG_CLEARED: &str = "0";
 /// The key of a resource's type in an entry of `index.json`.
 const TYPE_KEY: &str = "type";
 
-/// The type of a JSON resource in `index.json`. The other resources are images, which a read
-/// leaves out.
-const JSON_TYPE: &str = "application/json";
+/// The type of a JSON resource in `index.json`, and the content type of a sync's answer that
+/// carries one. The other resources are images, which a read leaves out.
+pub(crate) const JSON_TYPE: &str = "application/json";
 
 /// What the file name of a JSON resource adds to the resource's name in `index.json`.
-const JSON_EXTENSION: &str = ".json";
+pub(crate) const JSON_EXTENSION: &str = ".json";
 
 /// One configuration file as the remote sent it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,7 +170,7 @@ pub fn reset_developer_flag(
 /// # Panics
 ///
 /// As [`read_configuration`].
-fn read_with_flag<T: Transport>(
+pub(crate) fn read_with_flag<T: Transport>(
     session: &mut Session<T>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(&str),
@@ -271,7 +272,7 @@ fn read_file<T: Transport>(
 ///
 /// Returns [`ConfigurationError::Cancelled`] when `cancel` is set, which happens when the person
 /// stops the tool, and nothing otherwise.
-fn stop_when_cancelled(cancel: &AtomicBool) -> Result<(), ConfigurationError> {
+pub(crate) fn stop_when_cancelled(cancel: &AtomicBool) -> Result<(), ConfigurationError> {
     if cancel.load(Ordering::SeqCst) {
         Err(ConfigurationError::Cancelled)
     } else {
@@ -347,23 +348,51 @@ fn clear<T: Transport>(
 ///
 /// # Errors
 ///
+/// As [`index_entries`].
+fn json_resources(index: &str) -> Result<Vec<String>, ConfigurationError> {
+    Ok(index_entries(index)?
+        .into_iter()
+        .filter(|entry| entry.kind == JSON_TYPE)
+        .map(|entry| format!("{}{JSON_EXTENSION}", entry.name))
+        .collect())
+}
+
+/// One resource `index.json` lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct IndexEntry {
+    /// The resource's name, the key of its entry.
+    pub(crate) name: String,
+    /// The resource's type, such as [`JSON_TYPE`], or an empty text when the entry names none.
+    pub(crate) kind: String,
+    /// The resource's entity tag, or `None` when the entry holds none.
+    pub(crate) etag: Option<String>,
+}
+
+/// Returns the resources `index` lists, in the order of their names.
+///
+/// # Errors
+///
 /// Returns [`ConfigurationError::InvalidIndex`] when `index` is not a JSON object whose values
 /// are JSON texts.
-fn json_resources(index: &str) -> Result<Vec<String>, ConfigurationError> {
+pub(crate) fn index_entries(index: &str) -> Result<Vec<IndexEntry>, ConfigurationError> {
     let Ok(Value::Object(entries)) = serde_json::from_str(index) else {
         return Err(ConfigurationError::InvalidIndex);
     };
-    let mut names = Vec::new();
-    for (name, entry) in &entries {
-        let entry: Value = entry
-            .as_str()
-            .and_then(|text| serde_json::from_str(text).ok())
-            .ok_or(ConfigurationError::InvalidIndex)?;
-        if entry.get(TYPE_KEY).and_then(Value::as_str) == Some(JSON_TYPE) {
-            names.push(format!("{name}{JSON_EXTENSION}"));
-        }
-    }
-    Ok(names)
+    entries
+        .iter()
+        .map(|(name, entry)| {
+            let entry: Value = entry
+                .as_str()
+                .and_then(|text| serde_json::from_str(text).ok())
+                .ok_or(ConfigurationError::InvalidIndex)?;
+            let text = |key| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+            Ok(IndexEntry {
+                name: name.clone(),
+                kind: text(TYPE_KEY).unwrap_or_default(),
+                etag: text(ETAG_KEY),
+            })
+        })
+        .collect()
 }
 
 /// Checks that the flag `value` read back is [`FLAG_CLEARED`].
@@ -407,7 +436,7 @@ pub(crate) fn request_file<T: Transport>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use serde_json::json;
@@ -426,7 +455,7 @@ mod tests {
     const PANIC_MESSAGE: &str = "progress panicked";
 
     /// Returns a successful hlapi answer that carries `result` in [`RESULT_KEY`].
-    fn success_answer(result: &Value) -> String {
+    pub(crate) fn success_answer(result: &Value) -> String {
         format!(
             "{RESPONSE_PREFIX}{}",
             json!({ ERROR_CODE_KEY: SUCCESS_CODE, RESULT_KEY: result })

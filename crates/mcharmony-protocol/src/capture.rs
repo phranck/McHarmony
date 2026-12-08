@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::proxy::{
-    Outcome, ProxyHandler, ProxySettings, answer_without_resource, reverse_sync, uri_of,
+    Outcome, ProxyHandler, ProxySettings, answer_without_resource, reverse_sync, uri_of, verb_of,
 };
 use crate::session::Session;
 use crate::sysinfo::SysInfo;
@@ -31,9 +31,6 @@ const REQUEST_KEY: &str = "request";
 
 /// The key of the remote's raw answer in an hlapi record.
 const ANSWER_KEY: &str = "answer";
-
-/// The key of a request's verb in a poll answer, such as `get`, `put` or `POST`.
-const VERB_KEY: &str = "verb";
 
 /// What a masked part of a text is replaced with.
 pub(crate) const MASK: &str = "***";
@@ -167,11 +164,7 @@ impl<W: Write, P: FnMut(&str)> ProxyHandler for Recorder<W, P> {
 
     /// Shows the request masked and answers it with [`answer_without_resource`].
     fn answer(&mut self, request: &Value) -> Value {
-        let verb = request
-            .get(VERB_KEY)
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        (self.progress)(&mask(&format!("{verb} {}", uri_of(request))));
+        (self.progress)(&mask(&format!("{} {}", verb_of(request), uri_of(request))));
         answer_without_resource(request)
     }
 }
