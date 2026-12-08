@@ -43,7 +43,7 @@ pub use error::{Error, TransportError};
 pub use frame::{Command, RefusalCode};
 pub use hidapi::HidApi;
 pub use proxy::Outcome;
-pub use restore::{RestoreError, SaveError, check_backup, restore_configuration};
+pub use restore::{AbortResult, RestoreError, SaveError, check_backup, restore_configuration};
 pub use store::store_new_file;
 pub use sysinfo::{Model, SysInfo};
 

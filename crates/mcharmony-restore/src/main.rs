@@ -26,7 +26,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use mcharmony_config::{ConfigurationFiles, decode_backup, encode_backup};
 use mcharmony_protocol::{
-    ConfigurationFile, HidApi, SaveError, check_backup, restore_configuration, store_new_file,
+    AbortResult, ConfigurationFile, HidApi, RestoreError, SaveError, check_backup,
+    restore_configuration, store_new_file,
 };
 
 /// How the tool is called, shown when the arguments do not fit.
@@ -73,7 +74,9 @@ fn main() -> ExitCode {
     }
     if !request.write {
         show(&format!(
-            "the backup can be restored; nothing was sent to the remote, add {WRITE_ARGUMENT} to restore it"
+            "the file is a valid backup; nothing was sent to the remote, and with \
+             {WRITE_ARGUMENT} its account and remote are checked against the connected Touch \
+             before anything is written"
         ));
         return ExitCode::SUCCESS;
     }
@@ -176,8 +179,8 @@ fn restore(backup: &[ConfigurationFile], current: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let saved = |files: &[ConfigurationFile]| save_current(current, files);
-    match restore_configuration(&api, backup, saved, &cancel, show) {
+    let save = |files: &[ConfigurationFile]| save_current(current, files);
+    match restore_configuration(&api, backup, save, &cancel, show) {
         Ok(()) => {
             show(&format!(
                 "restored; the configuration before is saved in {}",
@@ -187,14 +190,32 @@ fn restore(backup: &[ConfigurationFile], current: &Path) -> ExitCode {
         }
         Err(error) => {
             eprintln!("restoring failed: {error}");
+            if let Some(warning) = abort_warning(&error, current) {
+                eprintln!("{warning}");
+            }
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Returns the line that warns about an abort the remote did not confirm, which names the file
+/// at `current` the configuration before is saved in, or `None` when `error` asked for no abort
+/// or the remote confirmed it.
+fn abort_warning(error: &RestoreError, current: &Path) -> Option<String> {
+    match error.abort()? {
+        AbortResult::Confirmed => None,
+        abort => Some(format!(
+            "warning: {abort}, so the remote's configuration is not known; the configuration \
+             before is saved in {}",
+            current.display()
+        )),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mcharmony_protocol::Outcome;
 
     /// A folder of its own under the system's temporary folder for the test `name`. The process
     /// id keeps two runs apart.
@@ -278,6 +299,25 @@ mod tests {
             .join(format!("mcharmony-restore-missing-{}", std::process::id()))
             .join("now.mcharmony");
         assert!(new_file_place(&path).is_err());
+    }
+
+    /// A confirmed abort and an error without an abort get no warning. An abort that is not
+    /// confirmed, and a remote that finished instead of aborting, each get a line that names the
+    /// saved file.
+    #[test]
+    fn warns_when_the_abort_is_not_confirmed() {
+        let current = Path::new("now.mcharmony");
+        let error = |abort| RestoreError::NotFinished {
+            outcome: Outcome::Idle,
+            abort,
+        };
+        assert_eq!(abort_warning(&error(AbortResult::Confirmed), current), None);
+        assert_eq!(abort_warning(&RestoreError::Canceled, current), None);
+        for abort in [AbortResult::Unconfirmed, AbortResult::Finished] {
+            let warning = abort_warning(&error(abort), current).unwrap();
+            assert!(warning.contains(&abort.to_string()), "{warning}");
+            assert!(warning.contains("now.mcharmony"), "{warning}");
+        }
     }
 
     /// A bare file name is created in the current directory.

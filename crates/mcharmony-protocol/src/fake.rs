@@ -294,10 +294,12 @@ impl FakeRemote {
         self.queue(&frame);
     }
 
-    /// Hands out the next handle.
+    /// Hands out the next handle. After 255 the count starts over at
+    /// [`FakeRemote::FIRST_HANDLE`], so that a long test does not run out of handles. How the
+    /// Touch counts past 255 is not measured.
     fn take_handle(&mut self) -> u8 {
         let handle = self.next_handle;
-        self.next_handle += 1;
+        self.next_handle = self.next_handle.wrapping_add(1).max(Self::FIRST_HANDLE);
         handle
     }
 

@@ -69,7 +69,7 @@ const MAX_EMPTY_POLLS: usize = 20;
 /// How many polls with requests the loop answers before it stops on its own. Logitech's desktop
 /// app sets no such limit. It keeps a remote that never sends [`FINISHED_URI`] from holding the
 /// loop forever, and lies far above the rounds a sync of about 20 seconds can take.
-const MAX_ROUNDS: usize = 500;
+pub(crate) const MAX_ROUNDS: usize = 500;
 
 /// The key of the request list in the JSON text a poll answer carries under [`RESULT_KEY`].
 const REQUESTS_KEY: &str = "requests";

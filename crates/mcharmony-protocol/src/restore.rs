@@ -106,9 +106,26 @@ const DEVICE_ID_END: char = '-';
 const IMAGE_PREFIXES: [&str; 3] = ["content-image://", "http://", "https://"];
 
 /// The progress line of a restore canceled after the remote's last request for a configuration
-/// resource, when the remote then finishes the sync.
+/// resource, when no request got `500` and the remote then finishes the sync.
 const CANCELED_TOO_LATE: &str = "the restore was canceled after the remote's last request for a \
      configuration resource, so the remote took the whole backup and kept its own images";
+
+/// How the abort ended that the restore asked for in a new session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum AbortResult {
+    /// The remote sent `proxy://Abort`, so it dropped the sync and keeps its configuration.
+    #[error("the remote confirmed the abort")]
+    Confirmed,
+    /// The remote sent `proxy://Finished` in the new session instead, because no request it
+    /// aborts on was left. What it took from the sync is not known, and the saved current
+    /// configuration is the way back.
+    #[error("the remote finished the sync instead of aborting it")]
+    Finished,
+    /// The remote sent neither, because the new session failed or the remote stopped asking.
+    /// Whether a sync still runs on it is not known.
+    #[error("the abort is not confirmed")]
+    Unconfirmed,
+}
 
 /// The error of the caller's save of the remote's current configuration.
 pub type SaveError = Box<dyn StdError + Send + Sync>;
@@ -142,10 +159,10 @@ pub enum RestoreError {
     ///
     /// A cancel after the remote's last request for a configuration resource cannot stop the
     /// sync, because only image requests remain and the firmware does not abort on an image
-    /// answer. The remote then finishes with the whole backup, and the restore ends without an
-    /// error.
+    /// answer. When no request got `500`, the remote then finishes with the whole backup, and the
+    /// restore ends without an error.
     #[error("the restore was canceled")]
-    Cancelled,
+    Canceled,
 
     /// The remote answered the start of the sync with another status than `200`, for example
     /// with `202` because a sync is already running, which the restore leaves alone. Nothing was
@@ -157,26 +174,47 @@ pub enum RestoreError {
     #[error("the remote aborted the sync")]
     Aborted,
 
+    /// The remote finished the sync although the restore had answered a request for a
+    /// configuration resource with `500`, after a cancel or a request that does not fit a full
+    /// sync. Which configuration the remote holds now is not known, and the saved current
+    /// configuration is the way back.
+    #[error(
+        "the remote finished the sync although a request for a configuration resource was \
+         refused, so its configuration is not known; restore the saved current configuration"
+    )]
+    FinishedDespiteRefusal,
+
     /// The remote stopped asking, or kept asking past the loop's limit, before it finished the
     /// sync. Afterwards the restore told the remote in a new session to abort the sync.
-    #[error("the remote did not finish the sync: {outcome:?}")]
+    #[error("the remote did not finish the sync ({outcome:?}), and {abort}")]
     NotFinished {
         /// How the proxy loop ended.
         outcome: Outcome,
-        /// Whether the remote confirmed the abort with `proxy://Abort`.
-        aborted: bool,
+        /// How the abort in the new session ended.
+        abort: AbortResult,
     },
 
     /// Talking to the remote failed at the start of the sync or during it. Afterwards the restore
     /// told the remote in a new session to abort the sync.
-    #[error("the sync failed: {error}")]
+    #[error("the sync failed ({error}), and {abort}")]
     Sync {
         /// What failed.
         #[source]
         error: Error,
-        /// Whether the remote confirmed the abort with `proxy://Abort`.
-        aborted: bool,
+        /// How the abort in the new session ended.
+        abort: AbortResult,
     },
+}
+
+impl RestoreError {
+    /// Returns how the abort in a new session ended, or `None` when the restore asked for none.
+    #[must_use]
+    pub const fn abort(&self) -> Option<AbortResult> {
+        match self {
+            Self::NotFinished { abort, .. } | Self::Sync { abort, .. } => Some(*abort),
+            _ => None,
+        }
+    }
 }
 
 /// Checks that `backup` holds everything a restore needs, without talking to a remote.
@@ -195,7 +233,7 @@ pub fn check_backup(backup: &[ConfigurationFile]) -> Result<(), RestoreError> {
 /// `keep_current`, which saves it. Only when that succeeded and the backup's
 /// [`IDENTITY_KEYS`] match the remote's does a full sync start, which [`BackupAnswers`]
 /// answers. `cancel` stops the read before the next file and makes the sync abort at the next
-/// request for a configuration resource, as [`RestoreError::Cancelled`] describes. `progress`
+/// request for a configuration resource, as [`RestoreError::Canceled`] describes. `progress`
 /// receives one line per step for the console, with every part that may name the account or the
 /// remote masked.
 ///
@@ -206,7 +244,10 @@ pub fn check_backup(backup: &[ConfigurationFile]) -> Result<(), RestoreError> {
 ///
 /// # Panics
 ///
-/// Resumes a panic of `progress` once the remote was told in a new session to abort the sync.
+/// Resumes a panic of `progress`. During the read, the read first clears the developer flag, as
+/// [`read_configuration`](crate::read_configuration) describes. During the sync, the restore
+/// first makes the remote abort in a new session and hands the abort's result to `progress`.
+/// Before the sync starts and after it ended, no sync runs, so the panic goes on at once.
 pub fn restore_configuration(
     api: &HidApi,
     backup: &[ConfigurationFile],
@@ -245,7 +286,7 @@ fn restore<T: Transport>(
     settings: ProxySettings,
 ) -> Result<(), RestoreError> {
     let current = read_with_flag(session, cancel, &mut progress).map_err(|error| match error {
-        ConfigurationError::Cancelled => RestoreError::Cancelled,
+        ConfigurationError::Cancelled => RestoreError::Canceled,
         other => RestoreError::Read(other),
     })?;
     keep_current(&current).map_err(RestoreError::CurrentNotSaved)?;
@@ -253,7 +294,7 @@ fn restore<T: Transport>(
     if identity_of(&current)? != answers.identity {
         return Err(RestoreError::OtherRemote);
     }
-    stop_when_cancelled(cancel).map_err(|_| RestoreError::Cancelled)?;
+    stop_when_cancelled(cancel).map_err(|_| RestoreError::Canceled)?;
 
     let mut handler = Restorer {
         answers,
@@ -268,32 +309,38 @@ fn restore<T: Transport>(
             Ok(()) => answer_polls(session, &mut handler, settings).map_err(Started::Failed),
         }
     }));
+    let refused = handler.aborting;
     match synced {
+        Ok(Ok(Outcome::Finished)) if refused => Err(RestoreError::FinishedDespiteRefusal),
         Ok(Ok(Outcome::Finished)) => {
             if cancel.load(Ordering::SeqCst) {
-                progress(&mask(CANCELED_TOO_LATE));
+                progress(CANCELED_TOO_LATE);
             }
             progress("the remote finished the sync");
             Ok(())
         }
-        Ok(Ok(Outcome::Aborted)) if cancel.load(Ordering::SeqCst) => Err(RestoreError::Cancelled),
+        Ok(Ok(Outcome::Aborted)) if cancel.load(Ordering::SeqCst) => Err(RestoreError::Canceled),
         Ok(Ok(Outcome::Aborted)) => Err(RestoreError::Aborted),
         Ok(Ok(outcome)) => {
-            let aborted = abort_in_new_session(session, settings);
-            Err(RestoreError::NotFinished { outcome, aborted })
+            let abort = abort_in_new_session(session, settings);
+            Err(RestoreError::NotFinished { outcome, abort })
         }
         Ok(Err(Started::Refused(code))) => {
             Err(RestoreError::NotStarted(Error::HlapiStatus { code }))
         }
         Ok(Err(Started::Failed(error))) => {
-            let aborted = abort_in_new_session(session, settings);
-            progress(&mask(&format!(
-                "the sync failed: {error}, abort confirmed: {aborted}"
-            )));
-            Err(RestoreError::Sync { error, aborted })
+            let abort = abort_in_new_session(session, settings);
+            progress(&mask(&format!("the sync failed ({error}), and {abort}")));
+            Err(RestoreError::Sync { error, abort })
         }
         Err(payload) => {
-            abort_in_new_session(session, settings);
+            let abort = abort_in_new_session(session, settings);
+            // A second panic of `progress` must not replace the first, which is resumed below.
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                progress(&format!(
+                    "the progress output failed during the sync, and {abort}"
+                ));
+            }));
             panic::resume_unwind(payload)
         }
     }
@@ -309,13 +356,19 @@ enum Started {
 }
 
 /// Starts `session` anew and answers the remote's requests with [`answer_aborting`] until it
-/// aborts the sync or stops asking, and returns whether it sent `proxy://Abort`.
-fn abort_in_new_session<T: Transport>(session: &mut Session<T>, settings: ProxySettings) -> bool {
-    session.restart().is_ok()
-        && matches!(
-            answer_polls(session, &mut Aborter, settings),
-            Ok(Outcome::Aborted)
-        )
+/// ends the sync or stops asking, and returns how the abort ended.
+fn abort_in_new_session<T: Transport>(
+    session: &mut Session<T>,
+    settings: ProxySettings,
+) -> AbortResult {
+    if session.restart().is_err() {
+        return AbortResult::Unconfirmed;
+    }
+    match answer_polls(session, &mut Aborter, settings) {
+        Ok(Outcome::Aborted) => AbortResult::Confirmed,
+        Ok(Outcome::Finished) => AbortResult::Finished,
+        _ => AbortResult::Unconfirmed,
+    }
 }
 
 /// A [`ProxyHandler`] that makes the remote abort the sync.
@@ -607,8 +660,8 @@ mod tests {
     use crate::hlapi::HLAPI_PATH;
     use crate::proxy::tests::{NO_WAIT, poll_answer};
     use crate::proxy::{
-        CONTENT_LENGTH_PREFIX, FULL_SYNC_REQUEST, PROXY_READ_PREFIX, PROXY_WRITE_PREFIX,
-        STATUS_CODE_KEY,
+        CONTENT_LENGTH_PREFIX, FULL_SYNC_REQUEST, MAX_ROUNDS, PROXY_READ_PREFIX,
+        PROXY_WRITE_PREFIX, STATUS_CODE_KEY,
     };
 
     /// An invented account id.
@@ -1171,7 +1224,7 @@ mod tests {
             result,
             Err(RestoreError::Sync {
                 error: Error::HlapiAnswer,
-                aborted: true
+                abort: AbortResult::Confirmed
             })
         ));
         assert_eq!(
@@ -1198,7 +1251,7 @@ mod tests {
             result,
             Err(RestoreError::Sync {
                 error: Error::HlapiAnswer,
-                aborted: true
+                abort: AbortResult::Confirmed
             })
         ));
         assert_eq!(
@@ -1222,7 +1275,7 @@ mod tests {
             result,
             Err(RestoreError::NotFinished {
                 outcome: Outcome::Idle,
-                aborted: true
+                abort: AbortResult::Confirmed
             })
         ));
         assert_eq!(
@@ -1244,6 +1297,7 @@ mod tests {
         .unwrap();
         let answers = BackupAnswers::from_backup(&backup()).unwrap();
         let mut answered = 0;
+        let lines = RefCell::new(Vec::new());
         let progress = |line: &str| {
             if line.starts_with(GET_VERB) {
                 answered += 1;
@@ -1253,6 +1307,7 @@ mod tests {
                     panic!("progress failed");
                 }
             }
+            lines.borrow_mut().push(line.to_owned());
         };
         let panicked = panic::catch_unwind(AssertUnwindSafe(|| {
             restore(
@@ -1265,6 +1320,8 @@ mod tests {
             )
         }));
         assert!(panicked.is_err());
+        let confirmed = AbortResult::Confirmed.to_string();
+        assert!(lines.borrow().iter().any(|line| line.contains(&confirmed)));
         assert_eq!(
             handshakes(session.transport()),
             HANDSHAKES_WITHOUT_ABORT + 1
@@ -1301,5 +1358,153 @@ mod tests {
             2
         );
         assert!(lines.iter().any(|line| line.contains(CANCELED_TOO_LATE)));
+    }
+
+    /// Returns a progress callback that sets `cancel` once it sees the first line that starts
+    /// with `start`.
+    fn cancel_at<'cancel>(
+        cancel: &'cancel AtomicBool,
+        start: &'static str,
+    ) -> impl FnMut(&str) + 'cancel {
+        move |line: &str| {
+            if line.starts_with(start) {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Returns whether `remote` received the request that starts a sync.
+    fn sync_started(remote: &FakeRemote) -> bool {
+        hlapi_requests(remote)
+            .iter()
+            .any(|request| request == FULL_SYNC_REQUEST)
+    }
+
+    /// A cancel during the sync makes the next configuration request get `500`, and once the
+    /// remote aborts, the restore ends as canceled.
+    #[test]
+    fn ends_as_canceled_when_the_remote_aborts_after_a_cancel() {
+        let cancel = AtomicBool::new(false);
+        let polls = vec![poll_answer(&Value::Array(sync_requests())), abort_poll()];
+        let (result, _) = run_with(
+            remote(backup(), SYNC_STARTED_ANSWER, polls),
+            |_| Ok(()),
+            &cancel,
+            cancel_at(&cancel, GET_VERB),
+        );
+        assert!(matches!(result, Err(RestoreError::Canceled)));
+    }
+
+    /// A cancel during the read stops it, the developer flag is cleared when the read had set
+    /// it, and no sync starts.
+    #[test]
+    fn starts_no_sync_when_canceled_during_the_read() {
+        let cancel = AtomicBool::new(false);
+        let (result, session) = run_with(
+            remote(backup(), SYNC_STARTED_ANSWER, finishing_polls()),
+            |_| Ok(()),
+            &cancel,
+            |_: &str| cancel.store(true, Ordering::SeqCst),
+        );
+        assert!(matches!(result, Err(RestoreError::Canceled)));
+        let remote = session.transport();
+        assert!(!sync_started(remote));
+        let last_flag_write = remote
+            .written
+            .iter()
+            .rev()
+            .find(|(path, _)| path == FLAG_PATH)
+            .map(|(_, content)| content.as_slice());
+        assert!(last_flag_write.is_none_or(|content| content == b"0"));
+    }
+
+    /// A cancel after the save and before the sync starts no sync.
+    #[test]
+    fn starts_no_sync_when_canceled_after_the_save() {
+        let cancel = AtomicBool::new(false);
+        let (result, session) = run(
+            remote(backup(), SYNC_STARTED_ANSWER, finishing_polls()),
+            |_| {
+                cancel.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            &cancel,
+        );
+        assert!(matches!(result, Err(RestoreError::Canceled)));
+        assert!(!sync_started(session.transport()));
+    }
+
+    /// A remote that keeps asking past the loop's limit is told in a new session to abort.
+    #[test]
+    fn makes_the_remote_abort_at_the_round_limit() {
+        let mut polls: Vec<String> = (0..MAX_ROUNDS)
+            .map(|_| poll_answer(&json!([sync_requests()[0]])))
+            .collect();
+        polls.push(abort_poll());
+        let (result, _) = run(
+            remote(backup(), SYNC_STARTED_ANSWER, polls),
+            |_| Ok(()),
+            &AtomicBool::new(false),
+        );
+        assert!(matches!(
+            result,
+            Err(RestoreError::NotFinished {
+                outcome: Outcome::RoundLimit,
+                abort: AbortResult::Confirmed
+            })
+        ));
+    }
+
+    /// A remote that finishes although a configuration request got `500` holds a configuration
+    /// nobody knows, so the restore reports it as an error.
+    #[test]
+    fn reports_a_finish_after_a_refused_configuration_request() {
+        let cancel = AtomicBool::new(false);
+        let (result, _) = run_with(
+            remote(backup(), SYNC_STARTED_ANSWER, finishing_polls()),
+            |_| Ok(()),
+            &cancel,
+            cancel_at(&cancel, GET_VERB),
+        );
+        assert!(matches!(result, Err(RestoreError::FinishedDespiteRefusal)));
+    }
+
+    /// A remote that finishes in the new session instead of aborting is reported as finished,
+    /// not as unconfirmed.
+    #[test]
+    fn says_when_the_remote_finishes_in_the_abort_session() {
+        let unreadable = r#"Response,{"errorCode":"200","errorMessage":"OK","result":5}"#;
+        let (result, _) = run(
+            remote(
+                backup(),
+                SYNC_STARTED_ANSWER,
+                vec![unreadable.to_owned(), TOUCH_FINISHED_POLL_ANSWER.to_owned()],
+            ),
+            |_| Ok(()),
+            &AtomicBool::new(false),
+        );
+        let Err(error) = result else {
+            panic!("the restore succeeded");
+        };
+        assert_eq!(error.abort(), Some(AbortResult::Finished));
+        assert!(
+            error
+                .to_string()
+                .contains(&AbortResult::Finished.to_string())
+        );
+    }
+
+    /// The message of a restore whose abort is not confirmed says so.
+    #[test]
+    fn says_an_unconfirmed_abort_in_the_message() {
+        let error = RestoreError::NotFinished {
+            outcome: Outcome::Idle,
+            abort: AbortResult::Unconfirmed,
+        };
+        assert!(
+            error
+                .to_string()
+                .contains(&AbortResult::Unconfirmed.to_string())
+        );
     }
 }
