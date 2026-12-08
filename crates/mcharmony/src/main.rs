@@ -6,6 +6,7 @@ mod backup_file;
 mod content;
 mod fonts;
 mod icons;
+mod keys;
 mod layout;
 mod picture;
 mod remote_read;

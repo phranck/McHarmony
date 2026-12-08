@@ -53,10 +53,42 @@ pub const TOUCH_INDEX_JSON_FILES: [&str; 9] = [
     "Settings.json",
 ];
 
-/// How many images [`TOUCH_INDEX`] lists, all of the type `image/png`: 44 station logos named by
-/// the station id, 3 pictures named by the account id and a guid, and the same 3 pictures with the
-/// suffix `_small`.
-pub const TOUCH_INDEX_IMAGE_COUNT: usize = 50;
+/// The `ButtonKey` of every `HardRemoteButton` in the `MapList.json` the measured Touch sent on
+/// 2026-12-07, each name once, in alphabetical order. A key name is the same on every Touch, so it
+/// holds no account data.
+pub const TOUCH_KEY_NAMES: [&str; 26] = [
+    "Blue",
+    "ChannelDown",
+    "ChannelUp",
+    "DVR",
+    "DirectionDown",
+    "DirectionLeft",
+    "DirectionRight",
+    "DirectionUp",
+    "Exit",
+    "FastForward",
+    "Green",
+    "Guide",
+    "Info",
+    "Menu",
+    "Pause",
+    "Play",
+    "PrevChannel",
+    "Record",
+    "Red",
+    "Rewind",
+    "Select",
+    "Stop",
+    "VolumeDown",
+    "VolumeMute",
+    "VolumeUp",
+    "Yellow",
+];
+
+/// The `ButtonKey` of every `GestureRemoteButton` in the same `MapList.json` as
+/// [`TOUCH_KEY_NAMES`], each name once, in alphabetical order.
+pub const TOUCH_GESTURE_NAMES: [&str; 5] =
+    ["SwipeDown", "SwipeLeft", "SwipeRight", "SwipeUp", "Tap"];
 
 /// Returns the system information of the measured Touch.
 #[must_use]

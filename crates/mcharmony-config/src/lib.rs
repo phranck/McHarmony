@@ -21,4 +21,5 @@ pub use error::Error;
 pub use files::{ACTIVITY_LIST, ConfigurationFiles, DEVICE_LIST, MAP_LIST, PREFERENCES};
 pub use model::{
     Action, Activity, ActivityId, Assignment, Button, Command, Configuration, Device, DeviceId,
+    Press,
 };

@@ -2,9 +2,10 @@
 //! the color of the Touch's green key from `model/touch/layout.py`.
 //!
 //! The render pipeline writes `buttons.json` with the canvas size, the scales and the display
-//! area of the renders. This script turns them into Rust constants and embeds every scale of the
-//! base render, so the app and the renders cannot disagree about either. The model's layout holds
-//! the base color of every material, and the window takes its accent color from the green key's.
+//! area of the renders, and every key's configuration name and focus ring. This script turns them
+//! into Rust constants and embeds every scale of the base render, so the app and the renders
+//! cannot disagree about either. The model's layout holds the base color of every material, and
+//! the window takes its accent color from the green key's.
 
 use std::env;
 use std::fmt::Write as _;
@@ -38,6 +39,10 @@ const GREEN_KEY_DEFINITION: &str = "COLOR_GREEN = Material(";
 
 /// The file the generated colors go to, inside Cargo's `OUT_DIR`.
 const GENERATED_COLORS_FILE: &str = "touch_colors.rs";
+
+/// Numbers in an entry of a path's `curves` in `buttons.json`: the x and y of the first control
+/// point, of the second control point and of the end point.
+const CURVE_NUMBERS: usize = 6;
 
 /// Number of hexadecimal digits of one channel in a `#rrggbb` color.
 const CHANNEL_DIGITS: usize = 2;
@@ -103,8 +108,8 @@ fn colors(layout: &str) -> String {
 
 /// Returns the Rust source of the constants for the document `buttons`.
 ///
-/// `renders` is the renders directory, whose base images [`include_bytes!`] embeds. A file that
-/// is missing there fails the build.
+/// `renders` is the renders directory, whose base images [`include_bytes!`] embeds. A file
+/// that is missing there fails the build.
 fn constants(buttons: &Value, renders: &Path) -> String {
     let scales: Vec<u64> = buttons["scales"]
         .as_array()
@@ -148,14 +153,43 @@ fn constants(buttons: &Value, renders: &Path) -> String {
         format!(
             "const TOUCH_RENDERS: [&[u8]; {}] = [{}];",
             scales.len(),
-            scales
+            embedded_scales(renders, BASE_IMAGE, &scales)
+        ),
+    );
+    constant(
+        "Width of the stroke of a focus ring at scale 1, in pixels, `ringWidth` in `buttons.json`.",
+        format!(
+            "const TOUCH_RING_WIDTH: f32 = {}_f32;",
+            decimal(&buttons["ringWidth"])
+        ),
+    );
+    let keys: Vec<String> = buttons["buttons"]
+        .as_array()
+        .expect("buttons.json lists the buttons")
+        .iter()
+        .map(|key| {
+            let id = key["id"].as_str().expect("a button has an id");
+            let name = key["name"].as_str().expect("a button has a name");
+            let paths: Vec<String> = key["ring"]
+                .as_array()
+                .expect("a button has a ring")
                 .iter()
-                .map(|&scale| format!(
-                    "include_bytes!({:?})",
-                    renders.join(scaled_name(scale)).display().to_string()
-                ))
-                .collect::<Vec<_>>()
-                .join(", ")
+                .map(ring_path)
+                .collect();
+            format!(
+                "PictureKey {{ key: TouchKey({id:?}), name: {name:?}, ring: &[{}] }}",
+                paths.join(", ")
+            )
+        })
+        .collect();
+    constant(
+        "Every key of the Touch with the name the remote's configuration gives it and the centerline \
+         of its focus ring at scale 1, in pixels from the render's top left corner, in the order of \
+         `buttons` in `buttons.json`.",
+        format!(
+            "const TOUCH_KEYS: [PictureKey; {}] = [{}];",
+            keys.len(),
+            keys.join(", ")
         ),
     );
     constant(
@@ -172,17 +206,74 @@ fn constants(buttons: &Value, renders: &Path) -> String {
     source
 }
 
-/// Returns the file name of the base image at `scale`: `base.png` at 1, `base@<scale>x.png`
+/// Returns the Rust source of a `RingPath` for one path of a button's `ring` in `buttons.json`.
+fn ring_path(path: &Value) -> String {
+    let start = &path["start"];
+    let curves: Vec<String> = path["curves"]
+        .as_array()
+        .expect("a path lists its curves")
+        .iter()
+        .map(|curve| {
+            let numbers: Vec<f64> = curve
+                .as_array()
+                .expect("a curve is a list of numbers")
+                .iter()
+                .map(decimal)
+                .collect();
+            assert_eq!(
+                numbers.len(),
+                CURVE_NUMBERS,
+                "a curve has two control points and an end point"
+            );
+            format!(
+                "Curve {{ control_a: {}, control_b: {}, end: {} }}",
+                point(numbers[0], numbers[1]),
+                point(numbers[2], numbers[3]),
+                point(numbers[4], numbers[5])
+            )
+        })
+        .collect();
+    format!(
+        "RingPath {{ closed: {}, start: {}, curves: &[{}] }}",
+        path["closed"]
+            .as_bool()
+            .expect("a path says whether it is closed"),
+        point(decimal(&start[0]), decimal(&start[1])),
+        curves.join(", ")
+    )
+}
+
+/// Returns the Rust source of an iced `Point` at `x` and `y`.
+fn point(x: f64, y: f64) -> String {
+    format!("Point {{ x: {x}_f32, y: {y}_f32 }}")
+}
+
+/// Returns the Rust source of one [`include_bytes!`] per entry of `scales`, separated by commas,
+/// each embedding the image `name` in `folder` at that scale.
+fn embedded_scales(folder: &Path, name: &str, scales: &[u64]) -> String {
+    scales
+        .iter()
+        .map(|&scale| {
+            format!(
+                "include_bytes!({:?})",
+                folder.join(scaled_name(name, scale)).display().to_string()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Returns the file name of the image `name` at `scale`: `<name>.png` at 1, `<name>@<scale>x.png`
 /// above.
 ///
 /// `scaled_name` in `model/touch/images.py` names the files the same way. The two live apart
 /// because one runs in Blender and the other in Cargo, and [`include_bytes!`] fails the build when
 /// they disagree.
-fn scaled_name(scale: u64) -> String {
+fn scaled_name(name: &str, scale: u64) -> String {
     if scale == UNSUFFIXED_SCALE {
-        format!("{BASE_IMAGE}.png")
+        format!("{name}.png")
     } else {
-        format!("{BASE_IMAGE}@{scale}x.png")
+        format!("{name}@{scale}x.png")
     }
 }
 

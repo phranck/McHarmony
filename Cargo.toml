@@ -20,7 +20,7 @@ ctrlc = { version = "3.5.4", features = ["termination"] }
 # `mcharmony-protocol` picks the Linux backend itself.
 hidapi = { version = "2.6.7", default-features = false }
 # The `svg` feature draws the icons in `crates/mcharmony/assets/icons`.
-iced = { version = "0.14.0", features = ["image-without-codecs", "svg"] }
+iced = { version = "0.14.0", features = ["canvas", "image-without-codecs", "svg"] }
 # iced decodes images through this crate. Only the PNG decoder is switched on, because the
 # renders the window shows are PNG files.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
