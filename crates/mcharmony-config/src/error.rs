@@ -1,5 +1,6 @@
 //! The errors of parsing a configuration, of reading a backup and of editing the configuration.
 
+use crate::edit::MapOwner;
 use crate::model::{ActivityId, DeviceId};
 
 /// Why a configuration or a backup could not be read, or an edit could not be applied.
@@ -26,4 +27,19 @@ pub enum Error {
     /// A new name of an activity or a device is empty or nothing but white space.
     #[error("a name cannot be empty")]
     EmptyName,
+    /// An edit makes a key of a button map send a command of a device that the map's activity
+    /// does not use, or of another device than the map's own.
+    #[error("the button map cannot send commands of the device with the id {}", .0.0)]
+    DeviceNotInMap(DeviceId),
+    /// An edit makes a key send a command its device does not have.
+    #[error("the device with the id {} has no command {command}", .device.0)]
+    UnknownCommand {
+        /// The device the edit names.
+        device: DeviceId,
+        /// The command's name as the edit gives it.
+        command: String,
+    },
+    /// An edit changes a button map the configuration does not hold.
+    #[error("the configuration has no button map of {0:?}")]
+    NoButtonMap(MapOwner),
 }

@@ -18,7 +18,7 @@ mod parse;
 mod raw;
 
 pub use backup::{BACKUP_FILE_EXTENSION, decode_backup, encode_backup};
-pub use edit::Edit;
+pub use edit::{Edit, MapOwner};
 pub use error::Error;
 pub use files::{
     ACTIVITY_LIST, CONTEXT, ConfigurationFiles, DEVICE_LIST, INDEX, MAP_LIST, PREFERENCES,

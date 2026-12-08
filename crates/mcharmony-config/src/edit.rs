@@ -1,4 +1,10 @@
-//! Changes to the configuration files: renaming an activity or a device.
+//! Changes to the configuration files: renaming an activity or a device, and making a press of a
+//! physical key send a command of a device or do nothing.
+//!
+//! A key's press sends a command of one of the activity's devices in an activity's map, and of the
+//! device itself in a device's map, as every action of the measured configuration does. The command
+//! is one the device lists in `DeviceList.json`, because the remote's engine looks every command
+//! up there by its name.
 //!
 //! An edit changes the files as the Touch sent them, not the parsed [`Configuration`], so every
 //! value McHarmony does not read stays as it was. An edited file is written again from its parsed
@@ -8,11 +14,11 @@
 //!
 //! [`Configuration`]: crate::model::Configuration
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::error::Error;
-use crate::files::{ACTIVITY_LIST, ConfigurationFiles, DEVICE_LIST};
-use crate::model::{ActivityId, DeviceId};
+use crate::files::{ACTIVITY_LIST, ConfigurationFiles, DEVICE_LIST, MAP_LIST};
+use crate::model::{ActivityId, DeviceId, Press};
 
 /// The list of activities in `ActivityList.json`.
 const ACTIVITIES_KEY: &str = "Activities";
@@ -26,8 +32,105 @@ const DEVICE_KEY: &str = "Device";
 /// The id of an activity or a device.
 const ID_KEY: &str = "Id-";
 
-/// The name the remote shows for an activity or a device.
+/// The name the remote shows for an activity or a device, and the name of a command.
 const NAME_KEY: &str = "Name";
+
+/// The roles of an activity, each naming the device behind it.
+const ROLES_KEY: &str = "Roles";
+
+/// The device of a role or of a button map, and the device an action sends a command to.
+const DEVICE_ID_KEY: &str = "DeviceId-";
+
+/// The commands of a device in an entry of `DeviceList.json`.
+const COMMANDS_KEY: &str = "Commands";
+
+/// The id of a command's function, which the remote uses to pick the command's icon.
+const FUNCTION_ID_KEY: &str = "FunctionId-";
+
+/// The key a command carries instead of [`FUNCTION_ID_KEY`] when it has no function id, always
+/// with `null`.
+const NO_FUNCTION_ID_KEY: &str = "FunctionId";
+
+/// The list of button maps in `MapList.json`.
+const MAPS_KEY: &str = "ButtonMaps";
+
+/// The activity a button map belongs to.
+const ACTIVITY_ID_KEY: &str = "ActivityId-";
+
+/// The buttons of a button map.
+const BUTTONS_KEY: &str = "Buttons";
+
+/// The kind of a button map, a button or an action.
+const TYPE_KEY: &str = "__type";
+
+/// The kind of a button map that belongs to an activity.
+const ACTIVITY_MAP_TYPE: &str = "ActivityButtonMap";
+
+/// The kind of a button map that belongs to a device.
+const DEVICE_MAP_TYPE: &str = "DeviceButtonMap";
+
+/// The kind of a button that is a physical key.
+const KEY_TYPE: &str = "HardRemoteButton";
+
+/// The name of a physical key, such as `VolumeUp`.
+const BUTTON_KEY_KEY: &str = "ButtonKey";
+
+/// The id of a button. A key McHarmony adds carries [`NO_BUTTON_ID`].
+const BUTTON_ID_KEY: &str = "ButtonId";
+
+/// The `ButtonId` of a key McHarmony adds, as the keys of a device's map in the measured
+/// configuration carry it. The remote's engine does not read it.
+const NO_BUTTON_ID: u64 = 0;
+
+/// The state of a button, which the remote's own editing sets to mark a button it added,
+/// changed or removed.
+const BUTTON_STATE_KEY: &str = "ButtonState";
+
+/// The `ButtonState` the remote gives a button it builds itself before marking it as added,
+/// which the buttons of the measured activity maps carry.
+const UNCHANGED_BUTTON_STATE: u64 = 1;
+
+/// The group of a button. The remote's engine puts a button of group 2 on the number pad.
+const FUNCTION_GROUP_TYPE_KEY: &str = "FunctionGroupType";
+
+/// The `FunctionGroupType` of a key, which every key of the measured configuration carries.
+const KEY_FUNCTION_GROUP_TYPE: u64 = 0;
+
+/// What a press of a button does.
+const PRESS_KEY: &str = "ButtonAction";
+
+/// What a long press of a button does.
+const LONG_PRESS_KEY: &str = "ButtonLongPressAction";
+
+/// What a double press of a button does.
+const DOUBLE_PRESS_KEY: &str = "ButtonDoublePressAction";
+
+/// The kind of an action that sends a command of a device.
+const COMMAND_ACTION_TYPE: &str = "ButtonCommandAction";
+
+/// The id of an action, 0 in every action of the measured configuration.
+const ACTION_ID_KEY: &str = "Id";
+
+/// The place of an action in a sequence, 0 in every action of the measured configuration.
+const ACTION_ORDER_KEY: &str = "Order";
+
+/// The value of [`ACTION_ID_KEY`] and [`ACTION_ORDER_KEY`] in an action McHarmony writes.
+const ACTION_ID_AND_ORDER: u64 = 0;
+
+/// The kind of press an action answers.
+const EVENT_TYPE_KEY: &str = "EventType";
+
+/// The `EventType` of a key's press in the measured configuration.
+const PRESS_EVENT_TYPE: u64 = 1;
+
+/// The `EventType` of every long press in the measured configuration.
+const LONG_PRESS_EVENT_TYPE: u64 = 2;
+
+/// The `EventType` of every double press in the measured configuration.
+const DOUBLE_PRESS_EVENT_TYPE: u64 = 3;
+
+/// The name of the command an action sends.
+const COMMAND_NAME_KEY: &str = "CommandName";
 
 /// One change to the configuration.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +149,37 @@ pub enum Edit {
         /// The new name.
         name: String,
     },
+    /// Makes a press of a physical key send a command of a device.
+    Assign {
+        /// The button map the key's assignment belongs to.
+        map: MapOwner,
+        /// The key, named as in `ButtonKey`, such as `VolumeUp`.
+        key: String,
+        /// The kind of press that sends the command.
+        press: Press,
+        /// The device that receives the command.
+        device: DeviceId,
+        /// The command's name, one of the device's commands.
+        command: String,
+    },
+    /// Makes a press of a physical key do nothing.
+    Unassign {
+        /// The button map the key's assignment belongs to.
+        map: MapOwner,
+        /// The key, named as in `ButtonKey`, such as `VolumeUp`.
+        key: String,
+        /// The kind of press that no longer does anything.
+        press: Press,
+    },
+}
+
+/// The button map a key assignment belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapOwner {
+    /// The map of an activity, its `ActivityButtonMap`.
+    Activity(ActivityId),
+    /// The map of a device shown on its own, its `DeviceButtonMap`.
+    Device(DeviceId),
 }
 
 impl ConfigurationFiles {
@@ -56,14 +190,130 @@ impl ConfigurationFiles {
     /// Returns [`Error::MissingFile`] or [`Error::Malformed`] when a file the edit changes or
     /// checks against is missing or no JSON, [`Error::UnknownActivity`] or
     /// [`Error::UnknownDevice`] when the edit names an activity or a device the configuration does
-    /// not hold, and [`Error::EmptyName`] when a new name is nothing but white space.
+    /// not hold, and [`Error::EmptyName`] when a new name is nothing but white space. An
+    /// assignment fails with [`Error::DeviceNotInMap`] when the map cannot send commands of the
+    /// device, [`Error::UnknownCommand`] when the device lacks the command, and
+    /// [`Error::NoButtonMap`] when `MapList.json` lacks the map; removing one fails with
+    /// [`Error::NoButtonMap`] as well.
     pub fn apply(&self, edit: &Edit) -> Result<Self, Error> {
         match edit {
             Edit::RenameActivity { activity, name } => {
                 self.rename_activity(*activity, trimmed(name)?)
             }
             Edit::RenameDevice { device, name } => self.rename_device(*device, trimmed(name)?),
+            Edit::Assign {
+                map,
+                key,
+                press,
+                device,
+                command,
+            } => self.assign(*map, key, *press, *device, command),
+            Edit::Unassign { map, key, press } => self.unassign(*map, key, *press),
         }
+    }
+
+    /// Returns a copy of the files in which `press` of `key` in the button map of `map` sends
+    /// `command` of `device`. A key the map holds no entry for gets one.
+    fn assign(
+        &self,
+        map: MapOwner,
+        key: &str,
+        press: Press,
+        device: DeviceId,
+        command: &str,
+    ) -> Result<Self, Error> {
+        self.check_device_in_map(map, device)?;
+        let action = self.command_action(press, device, command)?;
+        let mut maps = document(self, MAP_LIST)?;
+        let buttons = map_buttons(&mut maps, map)?;
+        match buttons.iter_mut().find(|button| is_key(button, key)) {
+            Some(button) => set(button, press_field(press), action),
+            None => buttons.push(new_key(key, press, action)),
+        }
+        Ok(self.with(MAP_LIST, encode(&maps)))
+    }
+
+    /// Returns a copy of the files in which `press` of `key` in the button map of `map` does
+    /// nothing. A key left without any press leaves the map, and the files stay as they are when
+    /// the press does nothing already.
+    fn unassign(&self, map: MapOwner, key: &str, press: Press) -> Result<Self, Error> {
+        let mut maps = document(self, MAP_LIST)?;
+        let buttons = map_buttons(&mut maps, map)?;
+        let Some(index) = buttons
+            .iter()
+            .position(|button| is_key(button, key) && does_something(button, press))
+        else {
+            return Ok(self.clone());
+        };
+        set(&mut buttons[index], press_field(press), Value::Null);
+        if PRESSES
+            .iter()
+            .all(|press| !does_something(&buttons[index], *press))
+        {
+            buttons.remove(index);
+        }
+        Ok(self.with(MAP_LIST, encode(&maps)))
+    }
+
+    /// Checks that a key of the button map of `map` may send commands of `device`: the device
+    /// plays a role in the map's activity, or is the map's own device.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::DeviceNotInMap`] when it may not, and [`Error::UnknownActivity`] when the
+    /// map's activity is not in `ActivityList.json`.
+    fn check_device_in_map(&self, map: MapOwner, device: DeviceId) -> Result<(), Error> {
+        let allowed = match map {
+            MapOwner::Device(owner) => owner == device,
+            MapOwner::Activity(activity) => {
+                let mut list = document(self, ACTIVITY_LIST)?;
+                let entry = items(&mut list, ACTIVITIES_KEY)
+                    .find(|entry| has_id(entry, ID_KEY, activity.0))
+                    .ok_or(Error::UnknownActivity(activity))?;
+                items(entry, ROLES_KEY).any(|role| has_id(role, DEVICE_ID_KEY, device.0))
+            }
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(Error::DeviceNotInMap(device))
+        }
+    }
+
+    /// Returns the action that sends `command` of `device` on `press`, in the form of the actions
+    /// of the measured configuration, with the function id of the command.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnknownDevice`] when `DeviceList.json` lacks the device, and
+    /// [`Error::UnknownCommand`] when the device lacks the command.
+    fn command_action(
+        &self,
+        press: Press,
+        device: DeviceId,
+        command: &str,
+    ) -> Result<Value, Error> {
+        let mut list = document(self, DEVICE_LIST)?;
+        let found = items(device_entry(&mut list, device)?, COMMANDS_KEY)
+            .find(|entry| entry.get(NAME_KEY).and_then(Value::as_str) == Some(command))
+            .ok_or_else(|| Error::UnknownCommand {
+                device,
+                command: command.to_owned(),
+            })?;
+        let (function_key, function_id) = match found.get(FUNCTION_ID_KEY) {
+            Some(function_id) => (FUNCTION_ID_KEY, function_id.clone()),
+            None => (NO_FUNCTION_ID_KEY, Value::Null),
+        };
+        let mut action = json!({
+            TYPE_KEY: COMMAND_ACTION_TYPE,
+            ACTION_ID_KEY: ACTION_ID_AND_ORDER,
+            ACTION_ORDER_KEY: ACTION_ID_AND_ORDER,
+            EVENT_TYPE_KEY: event_type(press),
+            DEVICE_ID_KEY: device.0,
+            COMMAND_NAME_KEY: command,
+        });
+        set(&mut action, function_key, function_id);
+        Ok(action)
     }
 
     /// Returns a copy of the files with the `Name` of `activity` in `ActivityList.json` set to
@@ -100,6 +350,75 @@ fn trimmed(name: &str) -> Result<&str, Error> {
     } else {
         Ok(name)
     }
+}
+
+/// Every kind of press, in the order of a button's fields.
+const PRESSES: [Press; 3] = [Press::Short, Press::Long, Press::Double];
+
+/// Returns the field of a button that says what `press` does.
+fn press_field(press: Press) -> &'static str {
+    match press {
+        Press::Short => PRESS_KEY,
+        Press::Long => LONG_PRESS_KEY,
+        Press::Double => DOUBLE_PRESS_KEY,
+    }
+}
+
+/// Returns the `EventType` of an action that answers `press`.
+fn event_type(press: Press) -> u64 {
+    match press {
+        Press::Short => PRESS_EVENT_TYPE,
+        Press::Long => LONG_PRESS_EVENT_TYPE,
+        Press::Double => DOUBLE_PRESS_EVENT_TYPE,
+    }
+}
+
+/// Returns whether `press` of `button` does something, which the remote's engine takes it to do
+/// when the field holds a JSON object.
+fn does_something(button: &Value, press: Press) -> bool {
+    button.get(press_field(press)).is_some_and(Value::is_object)
+}
+
+/// Returns whether `button` is the physical key `key`.
+fn is_key(button: &Value, key: &str) -> bool {
+    button.get(TYPE_KEY).and_then(Value::as_str) == Some(KEY_TYPE)
+        && button.get(BUTTON_KEY_KEY).and_then(Value::as_str) == Some(key)
+}
+
+/// Returns a new entry for the physical key `key` whose `press` does `action`.
+fn new_key(key: &str, press: Press, action: Value) -> Value {
+    let mut button = json!({
+        TYPE_KEY: KEY_TYPE,
+        BUTTON_ID_KEY: NO_BUTTON_ID,
+        BUTTON_KEY_KEY: key,
+        BUTTON_STATE_KEY: UNCHANGED_BUTTON_STATE,
+        FUNCTION_GROUP_TYPE_KEY: KEY_FUNCTION_GROUP_TYPE,
+        PRESS_KEY: null,
+        LONG_PRESS_KEY: null,
+        DOUBLE_PRESS_KEY: null,
+    });
+    set(&mut button, press_field(press), action);
+    button
+}
+
+/// Returns the buttons of the button map of `map` in the parsed `MapList.json`.
+///
+/// # Errors
+///
+/// Returns [`Error::NoButtonMap`] when the list holds no such map, or the map no list of buttons.
+fn map_buttons(maps: &mut Value, map: MapOwner) -> Result<&mut Vec<Value>, Error> {
+    let (kind, owner_key, owner) = match map {
+        MapOwner::Activity(activity) => (ACTIVITY_MAP_TYPE, ACTIVITY_ID_KEY, activity.0),
+        MapOwner::Device(device) => (DEVICE_MAP_TYPE, DEVICE_ID_KEY, device.0),
+    };
+    items(maps, MAPS_KEY)
+        .find(|entry| {
+            entry.get(TYPE_KEY).and_then(Value::as_str) == Some(kind)
+                && has_id(entry, owner_key, owner)
+        })
+        .and_then(|entry| entry.get_mut(BUTTONS_KEY))
+        .and_then(Value::as_array_mut)
+        .ok_or(Error::NoButtonMap(map))
 }
 
 /// Returns the entry of `device` in the parsed `DeviceList.json`, the object that holds its
@@ -161,8 +480,8 @@ fn set(object: &mut Value, key: &str, value: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{self, RECEIVER, TV, WATCH_TV};
-    use crate::model::Configuration;
+    use crate::fixtures::{self, LISTEN_TO_MUSIC, RECEIVER, TV, WATCH_TV};
+    use crate::model::{Action, Assignment, Button, Configuration};
 
     /// Applies `edit` to the fixtures, which must succeed.
     fn edited(edit: &Edit) -> ConfigurationFiles {
@@ -275,5 +594,231 @@ mod tests {
             unknown_device,
             Err(Error::UnknownDevice(DeviceId(7)))
         ));
+    }
+
+    /// Returns the edit that makes `press` of `key` in the map of Watch TV send `command` of
+    /// `device`.
+    fn assign_in_watch_tv(key: &str, press: Press, device: DeviceId, command: &str) -> Edit {
+        Edit::Assign {
+            map: MapOwner::Activity(WATCH_TV),
+            key: key.to_owned(),
+            press,
+            device,
+            command: command.to_owned(),
+        }
+    }
+
+    /// Returns the edit that makes `press` of `key` in the map of Watch TV do nothing.
+    fn unassign_in_watch_tv(key: &str, press: Press) -> Edit {
+        Edit::Unassign {
+            map: MapOwner::Activity(WATCH_TV),
+            key: key.to_owned(),
+            press,
+        }
+    }
+
+    /// Returns the assignment of the key `key` in the map of Watch TV in `files`, or `None` when
+    /// the map holds no entry for it.
+    fn watch_tv_key(files: &ConfigurationFiles, key: &str) -> Option<Assignment> {
+        parsed(files)
+            .activity(WATCH_TV)
+            .expect("Watch TV")
+            .buttons
+            .iter()
+            .find(|assignment| assignment.button == Button::Key(key.to_owned()))
+            .cloned()
+    }
+
+    /// Returns the raw entry of the key `key` in the first map of `MapList.json` in `files`, the
+    /// map of Watch TV.
+    fn raw_watch_tv_key(files: &ConfigurationFiles, key: &str) -> Value {
+        json(files, MAP_LIST)[MAPS_KEY][0][BUTTONS_KEY]
+            .as_array()
+            .expect("the map lists its buttons")
+            .iter()
+            .find(|button| button[BUTTON_KEY_KEY] == key)
+            .cloned()
+            .expect("the map holds the key")
+    }
+
+    /// An action that sends `command` to `device`.
+    fn send(device: DeviceId, command: &str) -> Action {
+        Action::Command {
+            device,
+            command: command.to_owned(),
+        }
+    }
+
+    /// A press of a key that already does something sends the new command, and its other presses
+    /// stay. The action is written as the Touch's files write a key's press: with `EventType` 1,
+    /// the `FunctionId-` of the command, and `Id` and `Order` 0.
+    #[test]
+    fn assigns_a_command_to_the_press_of_a_key() {
+        let files = edited(&assign_in_watch_tv(
+            "VolumeMute",
+            Press::Short,
+            RECEIVER,
+            "PowerToggle",
+        ));
+        let assignment = watch_tv_key(&files, "VolumeMute").expect("the key is assigned");
+        assert_eq!(assignment.press, Some(send(RECEIVER, "PowerToggle")));
+        assert_eq!(assignment.long_press, Some(send(RECEIVER, "VolumeDown")));
+        assert_eq!(
+            raw_watch_tv_key(&files, "VolumeMute")["ButtonAction"],
+            serde_json::json!({"__type": "ButtonCommandAction", "Id": 0, "Order": 0, "EventType": 1, "DeviceId-": 3_000_002, "CommandName": "PowerToggle", "FunctionId-": 11})
+        );
+    }
+
+    /// A long press and a double press carry `EventType` 2 and 3, as every long and double press
+    /// of the measured configuration does.
+    #[test]
+    fn assigns_a_long_and_a_double_press() {
+        let long = edited(&assign_in_watch_tv("VolumeUp", Press::Long, TV, "Guide"));
+        let double = long
+            .apply(&assign_in_watch_tv(
+                "VolumeUp",
+                Press::Double,
+                RECEIVER,
+                "Mute",
+            ))
+            .expect("the edit applies");
+        let assignment = watch_tv_key(&double, "VolumeUp").expect("the key is assigned");
+        assert_eq!(assignment.press, Some(send(RECEIVER, "VolumeUp")));
+        assert_eq!(assignment.long_press, Some(send(TV, "Guide")));
+        assert_eq!(assignment.double_press, Some(send(RECEIVER, "Mute")));
+        let raw = raw_watch_tv_key(&double, "VolumeUp");
+        assert_eq!(raw["ButtonLongPressAction"]["EventType"], 2);
+        assert_eq!(raw["ButtonDoublePressAction"]["EventType"], 3);
+    }
+
+    /// A key the map holds no entry for gets one, in the form the Touch gives a key it adds
+    /// itself: `ButtonState` 1, `FunctionGroupType` 0, and `ButtonId` 0 as the keys of a device's
+    /// map carry it.
+    #[test]
+    fn adds_a_key_the_map_does_not_hold() {
+        assert_eq!(watch_tv_key(&fixtures::files(), "Play"), None);
+        let files = edited(&assign_in_watch_tv("Play", Press::Long, TV, "ChannelUp"));
+        let assignment = watch_tv_key(&files, "Play").expect("the key is assigned");
+        assert_eq!(
+            (
+                assignment.press,
+                assignment.long_press,
+                assignment.double_press
+            ),
+            (None, Some(send(TV, "ChannelUp")), None)
+        );
+        let mut raw = raw_watch_tv_key(&files, "Play");
+        raw["ButtonLongPressAction"] = Value::Null;
+        assert_eq!(
+            raw,
+            serde_json::json!({"__type": "HardRemoteButton", "ButtonId": 0, "ButtonKey": "Play", "ButtonState": 1, "FunctionGroupType": 0, "ButtonAction": null, "ButtonLongPressAction": null, "ButtonDoublePressAction": null})
+        );
+    }
+
+    /// A command whose `FunctionId` is `null`, as on a device of the measured configuration, is
+    /// sent by an action that carries the same `"FunctionId": null`.
+    #[test]
+    fn copies_a_missing_function_id() {
+        let devices = fixtures::files()
+            .get(DEVICE_LIST)
+            .expect("the fixtures hold the device list")
+            .replace(
+                r#""Name":"Mute","CommandTypeId":"Mute","FunctionId-":22"#,
+                r#""Name":"Mute","CommandTypeId":"Mute","FunctionId":null"#,
+            );
+        let files = fixtures::files_with(DEVICE_LIST, &devices)
+            .apply(&assign_in_watch_tv(
+                "VolumeUp",
+                Press::Short,
+                RECEIVER,
+                "Mute",
+            ))
+            .expect("the edit applies");
+        let action = &raw_watch_tv_key(&files, "VolumeUp")["ButtonAction"];
+        assert_eq!(action.get("FunctionId"), Some(&Value::Null));
+        assert_eq!(action.get("FunctionId-"), None);
+    }
+
+    /// An activity's key sends only commands of the activity's devices, a device's key only the
+    /// device's own, and only commands the device has. A map the configuration lacks is reported.
+    #[test]
+    fn refuses_a_command_the_map_cannot_send() {
+        let listen = Edit::Assign {
+            map: MapOwner::Activity(LISTEN_TO_MUSIC),
+            key: "Play".to_owned(),
+            press: Press::Short,
+            device: TV,
+            command: "Guide".to_owned(),
+        };
+        assert!(matches!(
+            fixtures::files().apply(&listen),
+            Err(Error::DeviceNotInMap(TV))
+        ));
+        let tv = Edit::Assign {
+            map: MapOwner::Device(TV),
+            key: "Play".to_owned(),
+            press: Press::Short,
+            device: RECEIVER,
+            command: "Mute".to_owned(),
+        };
+        assert!(matches!(
+            fixtures::files().apply(&tv),
+            Err(Error::DeviceNotInMap(RECEIVER))
+        ));
+        let unknown = assign_in_watch_tv("Play", Press::Short, TV, "Mute");
+        assert!(matches!(
+            fixtures::files().apply(&unknown),
+            Err(Error::UnknownCommand { device: TV, ref command }) if command == "Mute"
+        ));
+        let receiver = Edit::Assign {
+            map: MapOwner::Device(RECEIVER),
+            key: "Play".to_owned(),
+            press: Press::Short,
+            device: RECEIVER,
+            command: "Mute".to_owned(),
+        };
+        assert!(matches!(
+            fixtures::files().apply(&receiver),
+            Err(Error::NoButtonMap(MapOwner::Device(RECEIVER)))
+        ));
+    }
+
+    /// Removing one press of a key leaves its other presses.
+    #[test]
+    fn removes_one_press_of_a_key() {
+        let files = edited(&unassign_in_watch_tv("VolumeMute", Press::Long));
+        let assignment = watch_tv_key(&files, "VolumeMute").expect("the key is assigned");
+        assert_eq!(assignment.press, Some(send(RECEIVER, "Mute")));
+        assert_eq!(assignment.long_press, None);
+        assert_eq!(
+            raw_watch_tv_key(&files, "VolumeMute")["ButtonLongPressAction"],
+            Value::Null
+        );
+    }
+
+    /// A key whose last press is removed leaves the map, since no key of the measured
+    /// configuration has an entry without an action.
+    #[test]
+    fn removes_a_key_without_presses_from_the_map() {
+        let files = edited(&unassign_in_watch_tv("VolumeUp", Press::Short));
+        assert_eq!(watch_tv_key(&files, "VolumeUp"), None);
+        let before = parsed(&fixtures::files())
+            .activity(WATCH_TV)
+            .map(|activity| activity.buttons.len());
+        let after = parsed(&files)
+            .activity(WATCH_TV)
+            .map(|activity| activity.buttons.len());
+        assert_eq!(after.zip(before), Some((5, 6)));
+    }
+
+    /// Removing a press that does nothing leaves the files as they are.
+    #[test]
+    fn removing_a_press_that_does_nothing_changes_nothing() {
+        for edit in [
+            unassign_in_watch_tv("VolumeUp", Press::Double),
+            unassign_in_watch_tv("Play", Press::Short),
+        ] {
+            assert_eq!(edited(&edit), fixtures::files());
+        }
     }
 }
