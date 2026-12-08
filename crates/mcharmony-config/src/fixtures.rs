@@ -51,7 +51,8 @@ pub const LOGO_ETAG: &str = "9c0d1e2f-0000-1111-2222-333344445555";
 /// Name of the file with an invented channel lineup, `CS_` and the lineup's id.
 pub const LINEUP: &str = "CS_0123456789abcdef01234567.json";
 
-/// Name of the file with the favorite channels of [`TV`], `CD_` and the device's id.
+/// Name of the file with the favorite channels of [`TV`], `CD_` and the `ContentProfileKey` of
+/// [`TV`], which equals its id.
 pub const FAVORITES: &str = "CD_3000001.json";
 
 /// Expands to the text of the fixture file `$name`, from the folder that holds every fixture.

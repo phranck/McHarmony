@@ -11,14 +11,20 @@ repository.workspace = true
 fixtures = []
 # Builds the hardware tests that write to a real Touch. Each run needs the owner's OK.
 touch-write-tests = []
+# Builds the binary `mcharmony-capture`, so that the library alone does not pull in the tools'
+# crate and its signal handling.
+capture-tool = ["dep:mcharmony-cli"]
 
 [dependencies]
 hidapi.workspace = true
 mcharmony-config.workspace = true
-# Only the binary `mcharmony-capture` uses it.
-mcharmony-cli.workspace = true
+mcharmony-cli = { workspace = true, optional = true }
 serde_json.workspace = true
 thiserror.workspace = true
+
+[[bin]]
+name = "mcharmony-capture"
+required-features = ["capture-tool"]
 
 [lints]
 workspace = true

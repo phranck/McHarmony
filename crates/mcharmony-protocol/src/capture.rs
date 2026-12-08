@@ -172,7 +172,8 @@ impl<W: Write, P: FnMut(&str)> ProxyHandler for Recorder<W, P> {
 /// Replaces every part of `text` that may name the account or the remote with [`MASK`]: each
 /// run of letters, digits and [`RUN_MARKS`] that contains [`EMAIL_MARK`], or that contains a
 /// digit and is at least [`MASK_MIN_LENGTH`] characters long.
-pub(crate) fn mask(text: &str) -> String {
+#[must_use]
+pub fn mask(text: &str) -> String {
     let mut masked = String::with_capacity(text.len());
     let mut run = String::new();
     for character in text.chars() {

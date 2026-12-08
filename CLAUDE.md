@@ -6,7 +6,7 @@ McHarmony programs a Logitech Harmony Touch from a desktop app on macOS and Linu
 
 | Path | What it holds |
 |------|---------------|
-| `crates/mcharmony-protocol` | The library crate: the MH frame codec, the USB HID transport, the handshake, file reads, `/sys/sysinfo`, the hlapi channel, the proxy loop of a sync, and the restore of a backup through a full sync. It has no user interface. Its binary `mcharmony-capture` stores a reverse sync in a file outside the repository. |
+| `crates/mcharmony-protocol` | The library crate: the MH frame codec, the USB HID transport, the handshake, file reads, `/sys/sysinfo`, the hlapi channel, the proxy loop of a sync, and the restore of a backup through a full sync. It has no user interface. Its binary `mcharmony-capture`, built with the feature `capture-tool`, stores a reverse sync in a file outside the repository. |
 | `crates/mcharmony-read-config` | The tool `mcharmony-read-config`, which stores the configuration files in a directory outside the repository or only clears the developer flag. |
 | `crates/mcharmony-cli` | The library crate the command line tools share: progress on standard output, the cancel that `ctrlc` makes of Ctrl-C, SIGTERM and SIGHUP, which the app's read of the remote uses as well, and the open of USB HID. It depends only on `hidapi` and `ctrlc`, so `mcharmony-capture` in the protocol crate can use it. |
 | `crates/mcharmony-restore` | The tool `mcharmony-restore`, which checks a backup file and, only with `--write`, restores it onto the connected Touch after saving the Touch's current configuration in a new backup file. It refuses to go on when that save fails. |
@@ -55,7 +55,7 @@ The tests in `crates/mcharmony-protocol/src/session/hardware_tests.rs` talk to a
 cargo test -p mcharmony-protocol --locked -- --ignored --nocapture --test-threads=1
 ```
 
-The tests behind the cargo feature `touch-write-tests` write to the Touch, so they are built only with that feature and need the owner's OK for each run. The one there writes a padded `getprovisioninfo` request in two posted bursts:
+The tests behind the cargo feature `touch-write-tests` write requests in a form the Touch is not measured to take, so they are built only with that feature and need the owner's OK for each run. The one there writes a padded read-only `getprovisioninfo` request in two posted bursts within one open:
 
 ```bash
 cargo test -p mcharmony-protocol --locked --features touch-write-tests -- --ignored --nocapture --test-threads=1 posted_write

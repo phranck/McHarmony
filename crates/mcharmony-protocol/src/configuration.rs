@@ -17,7 +17,7 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mcharmony_config::ConfigurationFiles;
+use mcharmony_config::{ConfigurationFiles, INDEX};
 use serde_json::Value;
 
 use crate::capture::mask;
@@ -42,9 +42,6 @@ const FILE_PARAMETER: &str = "file";
 /// The directory of the configuration files, as [`PATH_PARAMETER`] names it. The firmware keeps
 /// them in `/data/resources`.
 pub(crate) const RESOURCES_PATH: &str = "resources";
-
-// The file that lists every resource of the configuration.
-pub(crate) use mcharmony_config::INDEX as INDEX_FILE;
 
 /// The developer flag. While it holds [`FLAG_SET`], the firmware answers file requests.
 pub(crate) const FLAG_PATH: &str = "/tde/enable";
@@ -243,12 +240,9 @@ fn read_files<T: Transport>(
     cancel: &AtomicBool,
     progress: &mut impl FnMut(&str),
 ) -> Result<Vec<ConfigurationFile>, ConfigurationError> {
-    let index = read_file(session, cancel, INDEX_FILE)?;
+    let index = read_file(session, cancel, INDEX)?;
     let names = json_resources(&index.content)?;
-    progress(&format!(
-        "{INDEX_FILE} lists {} JSON resources",
-        names.len()
-    ));
+    progress(&format!("{INDEX} lists {} JSON resources", names.len()));
     let mut files = vec![index];
     for name in names {
         let file = read_file(session, cancel, &name)?;
@@ -463,6 +457,8 @@ pub(crate) mod tests {
 
     use serde_json::json;
 
+    use mcharmony_config::{ACTIVITY_LIST, SETTINGS};
+
     use super::*;
     use crate::capture::MASK;
     use crate::fake::FakeRemote;
@@ -496,12 +492,12 @@ pub(crate) mod tests {
 
     /// An invented `index.json` in the form the protocol document shows: three JSON resources,
     /// one of them named by an invented device id, and one image, whose entries are JSON texts.
-    const INDEX: &str = r#"{"Settings":"{\"type\":\"application\\\/json\",\"etag\":\"7a8b\"}","0123456789abcdef01234567":"{\"type\":\"image\\\/png\",\"etag\":\"5e6f\"}","CD_1234567":"{\"type\":\"application\\\/json\",\"etag\":\"9c0d\"}","ActivityList":"{\"etag\":\"1a2b\",\"type\":\"application\\\/json\"}"}"#;
+    const INDEX_TEXT: &str = r#"{"Settings":"{\"type\":\"application\\\/json\",\"etag\":\"7a8b\"}","0123456789abcdef01234567":"{\"type\":\"image\\\/png\",\"etag\":\"5e6f\"}","CD_1234567":"{\"type\":\"application\\\/json\",\"etag\":\"9c0d\"}","ActivityList":"{\"etag\":\"1a2b\",\"type\":\"application\\\/json\"}"}"#;
 
     /// An invented `ActivityList.json`.
-    const ACTIVITY_LIST: &str = r#"{"Activities":[]}"#;
+    const ACTIVITY_LIST_TEXT: &str = r#"{"Activities":[]}"#;
 
-    /// The file name of the resource of [`INDEX`] that holds the invented device id.
+    /// The file name of the resource of [`INDEX_TEXT`] that holds the invented device id.
     const DEVICE_FILE: &str = "CD_1234567.json";
 
     /// The invented device id in [`DEVICE_FILE`], which no progress line may show.
@@ -511,17 +507,17 @@ pub(crate) mod tests {
     const DEVICE: &str = r#"{"Device":{}}"#;
 
     /// An invented `Settings.json`.
-    const SETTINGS: &str = r#"{"Language":"en"}"#;
+    const SETTINGS_TEXT: &str = r#"{"Language":"en"}"#;
 
     /// The status code the Touch answers a file request with while the flag is not set.
     const PRODUCTION_MODE_CODE: &str = "594";
 
     /// The files the fake remote holds, by name, in the order a read requests them.
     const FILES: [(&str, &str); 4] = [
-        (INDEX_FILE, INDEX),
-        ("ActivityList.json", ACTIVITY_LIST),
+        (INDEX, INDEX_TEXT),
+        (ACTIVITY_LIST, ACTIVITY_LIST_TEXT),
         (DEVICE_FILE, DEVICE),
-        ("Settings.json", SETTINGS),
+        (SETTINGS, SETTINGS_TEXT),
     ];
 
     /// Returns the answer of a remote that holds [`FILES`] to the file `request`, with the file
@@ -622,7 +618,7 @@ pub(crate) mod tests {
     /// Freebeam's request had on the Touch.
     #[test]
     fn requests_the_index_with_the_bytes_the_touch_answered() {
-        let request = file_request(RESOURCES_PATH, INDEX_FILE);
+        let request = file_request(RESOURCES_PATH, INDEX);
         assert_eq!(request.len(), LOGGED_REQUEST_LENGTH);
         assert!(request.starts_with(LOGGED_FIRST_PACKET));
         assert_eq!(&request[PACKET_PAYLOAD..], LOGGED_SECOND_PACKET);
@@ -634,8 +630,8 @@ pub(crate) mod tests {
         let remote = FakeRemote::default()
             .with_hlapi(|request| format!("Response,{{\"seen\":\"{request}\"}}"));
         let mut session = Session::connect(remote).unwrap();
-        let answer = request_file(&mut session, INDEX_FILE).unwrap();
-        let request = file_request(RESOURCES_PATH, INDEX_FILE);
+        let answer = request_file(&mut session, INDEX).unwrap();
+        let request = file_request(RESOURCES_PATH, INDEX);
         assert_eq!(answer, format!("Response,{{\"seen\":\"{request}\"}}"));
         assert_eq!(
             session.transport().written,
@@ -660,10 +656,10 @@ pub(crate) mod tests {
             written(&session),
             [
                 entry(FLAG_PATH, FLAG_SET),
-                entry(HLAPI_PATH, INDEX_FILE),
-                entry(HLAPI_PATH, "ActivityList.json"),
+                entry(HLAPI_PATH, INDEX),
+                entry(HLAPI_PATH, ACTIVITY_LIST),
                 entry(HLAPI_PATH, DEVICE_FILE),
-                entry(HLAPI_PATH, "Settings.json"),
+                entry(HLAPI_PATH, SETTINGS),
                 entry(FLAG_PATH, FLAG_CLEARED),
             ]
         );
@@ -683,7 +679,7 @@ pub(crate) mod tests {
         };
         let mut session = flag_session(FakeRemote::default(), move |request| {
             let name = file_name(request);
-            let content = if name == INDEX_FILE {
+            let content = if name == INDEX {
                 TOUCH_INDEX.to_owned()
             } else {
                 json!({ "File": name }).to_string()
@@ -692,7 +688,7 @@ pub(crate) mod tests {
         });
         let files = read_with_flag(&mut session, &AtomicBool::new(false), |_| {}).unwrap();
         let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
-        assert_eq!(names[0], INDEX_FILE);
+        assert_eq!(names[0], INDEX);
         assert_eq!(names[1..], TOUCH_INDEX_JSON_FILES);
         assert_eq!(files[0].content, TOUCH_INDEX);
         assert_eq!(flag_opens(&session), CLEARED_OPENS);
@@ -703,7 +699,7 @@ pub(crate) mod tests {
     #[test]
     fn clears_the_flag_when_a_file_request_fails() {
         let mut session = flag_session(FakeRemote::default(), |request| {
-            if request.ends_with("Settings.json") {
+            if request.ends_with(SETTINGS) {
                 TOUCH_PRODUCTION_MODE_ANSWER.to_owned()
             } else {
                 answer_with_file(request)
@@ -752,7 +748,7 @@ pub(crate) mod tests {
             written(&session),
             [
                 entry(FLAG_PATH, FLAG_SET),
-                entry(HLAPI_PATH, INDEX_FILE),
+                entry(HLAPI_PATH, INDEX),
                 entry(FLAG_PATH, FLAG_CLEARED),
             ]
         );
@@ -955,7 +951,7 @@ pub(crate) mod tests {
             lines.push(line.to_owned());
         })
         .unwrap();
-        assert!(lines.iter().any(|line| line.contains("ActivityList.json")));
+        assert!(lines.iter().any(|line| line.contains(ACTIVITY_LIST)));
         assert!(
             lines
                 .iter()

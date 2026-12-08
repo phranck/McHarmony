@@ -35,7 +35,7 @@ mod store;
 mod sysinfo;
 mod transport;
 
-pub use capture::{CaptureError, CaptureSummary, capture_reverse_sync};
+pub use capture::{CaptureError, CaptureSummary, capture_reverse_sync, mask};
 pub use configuration::{
     ConfigurationError, ConfigurationFile, read_configuration, reset_developer_flag,
 };

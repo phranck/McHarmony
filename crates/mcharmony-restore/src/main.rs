@@ -24,8 +24,8 @@ use std::process::ExitCode;
 use mcharmony_cli::{catch_signals, open_usb, show};
 use mcharmony_config::{decode_backup, encode_backup};
 use mcharmony_protocol::{
-    AbortResult, ConfigurationFile, RestoreError, SaveError, check_backup, restore_configuration,
-    store_new_file,
+    AbortResult, ConfigurationFile, RestoreError, SaveError, check_backup, mask,
+    restore_configuration, store_new_file,
 };
 
 /// How the tool is called, shown when the arguments do not fit.
@@ -167,8 +167,8 @@ fn restore(backup: &[ConfigurationFile], current: &Path) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("restoring failed: {error}");
-            if let Some(warning) = abort_warning(&error, current) {
+            eprintln!("{}", failure_line(&error));
+            if let Some(warning) = unknown_state_warning(&error, current) {
                 eprintln!("{warning}");
             }
             ExitCode::FAILURE
@@ -176,18 +176,29 @@ fn restore(backup: &[ConfigurationFile], current: &Path) -> ExitCode {
     }
 }
 
-/// Returns the line that warns about an abort the remote did not confirm, which names the file
-/// at `current` the configuration before is saved in, or `None` when `error` asked for no abort
-/// or the remote confirmed it.
-fn abort_warning(error: &RestoreError, current: &Path) -> Option<String> {
-    match error.abort()? {
-        AbortResult::Confirmed => None,
-        abort => Some(format!(
-            "warning: {abort}, so the remote's configuration is not known; the configuration \
-             before is saved in {}",
-            current.display()
-        )),
-    }
+/// Returns the line that says the restore failed, with every part of `error` that may name the
+/// account or the remote masked.
+fn failure_line(error: &RestoreError) -> String {
+    mask(&format!("restoring failed: {error}"))
+}
+
+/// Returns the line that warns that the remote's configuration is not known after `error`, which
+/// names the file at `current` the configuration before is saved in. That is the case when the
+/// remote finished the sync after a refused request, or when it did not confirm the abort the
+/// restore asked for. Returns `None` for every other error.
+fn unknown_state_warning(error: &RestoreError, current: &Path) -> Option<String> {
+    let reason = match (error, error.abort()) {
+        (RestoreError::FinishedDespiteRefusal, _) => {
+            "the remote finished the sync after a refused request".to_owned()
+        }
+        (_, Some(AbortResult::Unconfirmed | AbortResult::Finished)) => error.abort()?.to_string(),
+        _ => return None,
+    };
+    Some(format!(
+        "warning: {reason}, so the remote's configuration is not known; the configuration before \
+         is saved in {}",
+        current.display()
+    ))
 }
 
 #[cfg(test)]
@@ -279,23 +290,41 @@ mod tests {
         assert!(new_file_place(&path).is_err());
     }
 
-    /// A confirmed abort and an error without an abort get no warning. An abort that is not
-    /// confirmed, and a remote that finished instead of aborting, each get a line that names the
-    /// saved file.
+    /// A confirmed abort and an error that leaves the remote as it was get no warning. An abort
+    /// that is not confirmed, a remote that finished instead of aborting, and a remote that
+    /// finished after a refused request each get a line that names the saved file.
     #[test]
-    fn warns_when_the_abort_is_not_confirmed() {
+    fn warns_when_the_remote_state_is_not_known() {
         let current = Path::new("now.mcharmony");
-        let error = |abort| RestoreError::NotFinished {
+        let not_finished = |abort| RestoreError::NotFinished {
             outcome: Outcome::Idle,
             abort,
         };
-        assert_eq!(abort_warning(&error(AbortResult::Confirmed), current), None);
-        assert_eq!(abort_warning(&RestoreError::Canceled, current), None);
-        for abort in [AbortResult::Unconfirmed, AbortResult::Finished] {
-            let warning = abort_warning(&error(abort), current).unwrap();
-            assert!(warning.contains(&abort.to_string()), "{warning}");
+        assert_eq!(
+            unknown_state_warning(&not_finished(AbortResult::Confirmed), current),
+            None
+        );
+        assert_eq!(
+            unknown_state_warning(&RestoreError::Canceled, current),
+            None
+        );
+        for error in [
+            not_finished(AbortResult::Unconfirmed),
+            not_finished(AbortResult::Finished),
+            RestoreError::FinishedDespiteRefusal,
+        ] {
+            let warning = unknown_state_warning(&error, current).unwrap();
             assert!(warning.contains("now.mcharmony"), "{warning}");
         }
+    }
+
+    /// The failure line masks what may name the account or the remote.
+    #[test]
+    fn masks_the_failure_line() {
+        let error = RestoreError::InvalidBackup {
+            reason: "owner@example.com".to_owned(),
+        };
+        assert!(!failure_line(&error).contains("owner@example.com"));
     }
 
     /// A bare file name is created in the current directory.

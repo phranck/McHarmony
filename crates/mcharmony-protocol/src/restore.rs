@@ -18,12 +18,14 @@ use std::error::Error as StdError;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mcharmony_config::{ACTIVITY_LIST, CONTEXT, DEVICE_LIST, MAP_LIST, PROTOCOL_LIST, SETTINGS};
+use mcharmony_config::{
+    ACTIVITY_LIST, CONTEXT, DEVICE_LIST, INDEX, MAP_LIST, PROTOCOL_LIST, SETTINGS,
+};
 use serde_json::Value;
 
 use crate::capture::mask;
 use crate::configuration::{
-    ConfigurationError, ConfigurationFile, INDEX_FILE, JSON_EXTENSION, JSON_TYPE, index_entries,
+    ConfigurationError, ConfigurationFile, JSON_EXTENSION, JSON_TYPE, index_entries,
     read_with_flag, stop_when_cancelled,
 };
 use crate::error::Error;
@@ -98,7 +100,10 @@ const DEVICE_ID_END: char = '-';
 /// The starts of the URIs the remote requests images with: its own images, such as station
 /// logos, and pictures on the web. The firmware does not abort a sync on a failed image answer,
 /// so an image request always gets [`answer_unchanged`].
-const IMAGE_PREFIXES: [&str; 3] = ["content-image://", "http://", "https://"];
+const IMAGE_PREFIXES: [&str; 3] = [CONTENT_IMAGE_PREFIX, "http://", "https://"];
+
+/// The start of a request for one of the remote's own images, such as a station logo.
+const CONTENT_IMAGE_PREFIX: &str = "content-image://";
 
 /// The progress line of a restore canceled after the remote's last request for a configuration
 /// resource, when no request got `500` and the remote then finishes the sync.
@@ -325,7 +330,6 @@ fn restore<T: Transport>(
         }
         Ok(Err(Started::Failed(error))) => {
             let abort = abort_in_new_session(session, settings);
-            progress(&mask(&format!("the sync failed ({error}), and {abort}")));
             Err(RestoreError::Sync { error, abort })
         }
         Err(payload) => {
@@ -468,9 +472,9 @@ impl BackupAnswers {
     fn from_backup(backup: &[ConfigurationFile]) -> Result<Self, RestoreError> {
         let entries = backup
             .iter()
-            .find(|file| file.name == INDEX_FILE)
+            .find(|file| file.name == INDEX)
             .and_then(|index| index_entries(&index.content).ok())
-            .ok_or_else(|| invalid(INDEX_FILE))?;
+            .ok_or_else(|| invalid(INDEX))?;
         let mut resources = HashMap::new();
         for entry in entries.into_iter().filter(|entry| entry.kind == JSON_TYPE) {
             let resource = BackupResource {
@@ -730,9 +734,15 @@ mod tests {
                 resource_of(PROTOCOL_LIST).to_owned(),
                 json!({"Protocols": []}),
             ),
-            ("ContentUser".to_owned(), json!({"user": activity})),
-            (format!("CD_{PROFILE_KEY}"), json!({"device": activity})),
-            (format!("CS_{SERVICE_ID}"), json!({"service": activity})),
+            (CONTENT_USER_RESOURCE.to_owned(), json!({"user": activity})),
+            (
+                format!("{CONTENT_DEVICE_RESOURCE_PREFIX}{PROFILE_KEY}"),
+                json!({"device": activity}),
+            ),
+            (
+                format!("{CONTENT_SERVICE_RESOURCE_PREFIX}{SERVICE_ID}"),
+                json!({"service": activity}),
+            ),
         ];
         let mut index = serde_json::Map::new();
         let mut files = Vec::new();
@@ -755,7 +765,7 @@ mod tests {
         files.insert(
             0,
             ConfigurationFile {
-                name: INDEX_FILE.to_owned(),
+                name: INDEX.to_owned(),
                 content: Value::Object(index).to_string(),
             },
         );
@@ -1145,7 +1155,7 @@ mod tests {
         assert!(check_backup(&backup()).is_ok());
         let without_index: Vec<ConfigurationFile> = backup()
             .into_iter()
-            .filter(|file| file.name != INDEX_FILE)
+            .filter(|file| file.name != INDEX)
             .collect();
         assert!(matches!(
             check_backup(&without_index),
@@ -1314,7 +1324,7 @@ mod tests {
             |_| Ok(()),
             &cancel,
             |line: &str| {
-                if line.contains("content-image://") {
+                if line.contains(CONTENT_IMAGE_PREFIX) {
                     cancel.store(true, Ordering::SeqCst);
                 }
                 lines.push(line.to_owned());
@@ -1324,7 +1334,7 @@ mod tests {
         assert!(!lines.iter().any(|line| line.ends_with(": 500")));
         assert_eq!(
             lines.iter().filter(|line| line.ends_with(": 304")).count(),
-            2
+            image_requests().len()
         );
         assert!(lines.iter().any(|line| line.contains(CANCELED_TOO_LATE)));
     }
@@ -1364,27 +1374,32 @@ mod tests {
         assert!(matches!(result, Err(RestoreError::Canceled)));
     }
 
-    /// A cancel during the read stops it, the developer flag is cleared when the read had set
-    /// it, and no sync starts.
+    /// A cancel once the read has set the developer flag stops the read, the flag is set and
+    /// then cleared, and no sync starts.
     #[test]
     fn starts_no_sync_when_canceled_during_the_read() {
         let cancel = AtomicBool::new(false);
+        let set_line = format!("{FLAG_PATH} set");
         let (result, session) = run_with(
             remote(backup(), SYNC_STARTED_ANSWER, finishing_polls()),
             |_| Ok(()),
             &cancel,
-            |_: &str| cancel.store(true, Ordering::SeqCst),
+            |line: &str| {
+                if line == set_line {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
         );
         assert!(matches!(result, Err(RestoreError::Canceled)));
         let remote = session.transport();
         assert!(!sync_started(remote));
-        let last_flag_write = remote
+        let flag_writes: Vec<&[u8]> = remote
             .written
             .iter()
-            .rev()
-            .find(|(path, _)| path == FLAG_PATH)
-            .map(|(_, content)| content.as_slice());
-        assert!(last_flag_write.is_none_or(|content| content == b"0"));
+            .filter(|(path, _)| path == FLAG_PATH)
+            .map(|(_, content)| content.as_slice())
+            .collect();
+        assert_eq!(flag_writes, [b"1".as_slice(), b"0".as_slice()]);
     }
 
     /// A cancel after the save and before the sync starts no sync.

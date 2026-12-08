@@ -570,12 +570,11 @@ pub(crate) mod tests {
     #[test]
     fn makes_session_ids_in_the_guid_form() {
         let id = new_session_id();
-        let groups: Vec<usize> = id.split('-').map(str::len).collect();
-        assert_eq!(groups, [8, 4, 4, 4, 12]);
-        assert!(
-            id.chars()
-                .all(|character| character == '-' || character.is_ascii_hexdigit())
-        );
+        let groups: Vec<usize> = id.split(SESSION_ID_SEPARATOR).map(str::len).collect();
+        assert_eq!(groups, SESSION_ID_GROUPS);
+        assert!(id.chars().all(
+            |character| character == SESSION_ID_SEPARATOR || character.is_ascii_hexdigit()
+        ));
         assert_ne!(id, new_session_id());
     }
 

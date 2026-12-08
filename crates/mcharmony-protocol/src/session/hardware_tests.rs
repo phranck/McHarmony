@@ -3,8 +3,9 @@
 //! plugged in.
 //!
 //! They send only the handshake, file reads, and the read-only file request of the hlapi
-//! channel. The tests in [`posted_write`] write a request to the hlapi channel, so they are built
-//! only with the feature `touch-write-tests` and need the owner's OK for each run.
+//! channel. The tests in [`posted_write`] write a request in two bursts, which the Touch is not
+//! measured to take, so they are built only with the feature `touch-write-tests` and need the
+//! owner's OK for each run.
 //!
 //! Each prints every report that crossed the wire. Of a data packet only its two header bytes are
 //! printed, so the serial number in `/sys/sysinfo` and the configuration never appear in the
@@ -14,12 +15,13 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
-use crate::configuration::{INDEX_FILE, request_file};
+use crate::configuration::request_file;
 use crate::frame::SERVICE;
 use crate::hid::HidTransport;
 use crate::hlapi::{ERROR_CODE_KEY, RESULT_KEY, form_of, parse_answer};
 use crate::store::store_new_file;
 use hidapi::HidApi;
+use mcharmony_config::INDEX;
 
 /// The environment variable naming the directory outside the repository where a test stores what
 /// the remote answered, because the answer holds the owner's configuration.
@@ -118,7 +120,7 @@ fn requests_the_index_on_a_real_touch() {
         std::env::var_os(CAPTURE_DIR_VARIABLE).expect("a capture directory outside the repository"),
     );
     let mut session = connect();
-    let answer = request_file(&mut session, INDEX_FILE).expect("file request");
+    let answer = request_file(&mut session, INDEX).expect("file request");
 
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -206,9 +208,9 @@ fn the_burst_answer_decides_how_many_packets_come() {
         .expect("close answer");
 }
 
-/// The test that writes a padded read-only request in two posted bursts. A write to the hlapi
-/// channel is not read-only, so it is built only with the feature `touch-write-tests` and runs
-/// only with the owner's OK for that run.
+/// The test that writes a padded read-only request in two posted bursts. The request itself is
+/// allowed, but how the Touch takes a write over two bursts is not measured, so the test is built
+/// only with the feature `touch-write-tests` and runs only with the owner's OK for that run.
 #[cfg(feature = "touch-write-tests")]
 mod posted_write {
     use super::*;
