@@ -95,14 +95,6 @@ pub enum ScreenIcon {
     Desktop,
     /// `play`, for an activity of any other kind.
     Play,
-    /// `battery-charging`, the battery in the header.
-    BatteryCharging,
-    /// `arrows-left-right`, the button in the footer that flips to the devices.
-    ArrowsLeftRight,
-    /// `caret-up`, the gesture arrow in the footer while an activity runs.
-    CaretUp,
-    /// `list`, the menu button in the footer.
-    List,
 }
 
 impl ScreenIcon {
@@ -117,10 +109,6 @@ impl ScreenIcon {
             Self::VideoCamera => include_bytes!(regular_file!("video-camera")),
             Self::Desktop => include_bytes!(regular_file!("desktop")),
             Self::Play => include_bytes!(regular_file!("play")),
-            Self::BatteryCharging => include_bytes!(regular_file!("battery-charging")),
-            Self::ArrowsLeftRight => include_bytes!(regular_file!("arrows-left-right")),
-            Self::CaretUp => include_bytes!(regular_file!("caret-up")),
-            Self::List => include_bytes!(regular_file!("list")),
         }
     }
 

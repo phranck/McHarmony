@@ -14,6 +14,7 @@ mod picture;
 mod remote_read;
 mod screen;
 mod screen_drawing;
+mod screen_symbols;
 mod texts;
 mod theme;
 mod thread_stream;

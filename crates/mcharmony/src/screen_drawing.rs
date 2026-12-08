@@ -17,6 +17,7 @@ use crate::app::Message;
 use crate::fonts;
 use crate::icons::ScreenIcon;
 use crate::screen::{HomeRow, NumpadKey, Page, Screen};
+use crate::screen_symbols::{Paint, Symbol};
 
 /// Width of the remote's screen.
 const SCREEN_WIDTH: f32 = 240.0;
@@ -51,11 +52,16 @@ const CLOCK_SIZE: f32 = 14.0;
 /// Width the clock takes, from its right edge to where the battery ends.
 const CLOCK_WIDTH: f32 = 36.0;
 
-/// Width and height of the battery symbol.
-const BATTERY_SIZE: f32 = 22.0;
-
 /// Top of the battery symbol, a pixel above the screen, so that it sits on the clock's middle.
 const BATTERY_TOP: f32 = -1.0;
+
+/// Color of the battery, the flip button and the menu button, white as the firmware's pictures of
+/// them.
+const SYMBOL_COLOR: Color = Color::WHITE;
+
+/// Color of the gesture tab, the light gray 226 of 255 of the firmware's picture
+/// `footer/pullup_arrow.png`.
+const GESTURE_COLOR: Color = Color::from_rgb(0.886, 0.886, 0.886);
 
 /// Height of the middle of the page dots.
 const DOT_MIDDLE: f32 = 25.0;
@@ -109,26 +115,21 @@ impl IconPlace {
     }
 }
 
-/// The button that flips to the devices, its top below the footer's top.
-const FLIP_BUTTON: IconPlace = IconPlace {
-    left: 21.0,
-    top: 11.0,
-    size: 24.0,
-};
+/// The top left corner of the button that flips to the devices, its top below the footer's top.
+/// `flipButton` in `juniper/style.lua:1052-1057` centers the picture of 24 by 24 in a button 66
+/// wide and 44 high, under the footer's line of 1.
+const FLIP_BUTTON: (f32, f32) = (21.0, 11.0);
 
-/// The gesture arrow, its top below the footer's top.
-const GESTURE_ARROW: IconPlace = IconPlace {
-    left: 107.5,
-    top: 23.0,
-    size: 25.0,
-};
+/// The top left corner of the gesture tab, its top below the footer's top. `newGestureButton` in
+/// `juniper/style.lua:3818-3826` sets the picture of 25 by 17 at the bottom of a button 76 wide
+/// and 44 high, which `newFooter` (`:873-887`) centers in the footer under its line of 1.
+const GESTURE_TAB: (f32, f32) = (107.5, 28.0);
 
-/// The menu button, its top below the footer's top.
-const MENU_BUTTON: IconPlace = IconPlace {
-    left: 188.0,
-    top: 9.0,
-    size: 26.0,
-};
+/// The top left corner of the menu button, its top below the footer's top. `newMenuButton` in
+/// `juniper/style.lua:3754-3760` centers the picture of 32 by 24 after a left padding of 10 in a
+/// button 66 wide and 44 high, which `newFooter` (`:873-887`) sets at the footer's right edge
+/// under its line of 1.
+const MENU_BUTTON: (f32, f32) = (196.0, 11.0);
 
 /// Height of a row of the home screen, without its divider.
 const HOME_ROW_HEIGHT: f32 = 68.0;
@@ -200,11 +201,19 @@ const FAVORITE_NUMBER_MIDDLE: f32 = 70.0;
 /// Font size of the dial number under the logo.
 const FAVORITE_NUMBER_SIZE: f32 = 10.0;
 
-/// Color of the lines between the cells of the favorites and the numpad.
+/// Color of the lines between the cells of the favorites, white at 107 of 255, the opacity of the
+/// firmware's pictures `favlinev.png` and `favlineh.png`.
 const CELL_LINE_COLOR: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.42);
 
 /// Height of the remote's numpad, the height of its outline image in `juniper/numpad.lua`.
 const NUMPAD_HEIGHT: f32 = 230.0;
+
+/// Heights of the numpad's lines across the screen below its top, the rows of the outline picture
+/// `numpad/numpad_outline.png` that `juniper/numpad.lua:123-128` lays under the keys.
+const NUMPAD_LINE_ROWS: [f32; 5] = [0.0, 59.0, 117.0, 175.0, 229.0];
+
+/// Color of the numpad's lines, white at 74 of 255, the opacity of the outline picture's lines.
+const NUMPAD_LINE_COLOR: Color = Color::from_rgba(1.0, 1.0, 1.0, 0.29);
 
 /// How many rows of keys the numpad has.
 const NUMPAD_ROWS: u8 = 4;
@@ -289,7 +298,8 @@ impl Painter<'_> {
     }
 
     /// Writes `text` in `font` at `size` and in `color`, its lines one under the other with their
-    /// middles centered on `middle`, aligned to `x` as `align` says.
+    /// middles centered on `middle`, aligned to `x` as `align` says. Each line moves up by
+    /// [`cap_lift`], so that its capitals sit where the remote's font sets them.
     fn text(
         &mut self,
         text: &str,
@@ -300,8 +310,9 @@ impl Painter<'_> {
         align: Alignment,
     ) {
         let lines: Vec<&str> = text.lines().collect();
+        let lift = cap_lift(font, size);
         for (line, offset) in lines.iter().zip(spread(lines.len(), size * LINE_SPACING)) {
-            let line_middle = middle + offset;
+            let line_middle = middle + offset - lift;
             self.frame.fill_text(canvas::Text {
                 content: (*line).to_owned(),
                 position: self.point(x, line_middle),
@@ -323,6 +334,34 @@ impl Painter<'_> {
         );
         self.frame
             .draw_svg(bounds, Svg::new(icon.handle()).color(Color::WHITE));
+    }
+
+    /// Paints `symbol` in `color` with the top left corner of its box at `left` and `top`.
+    fn symbol(&mut self, symbol: Symbol, (left, top): (f32, f32), color: Color) {
+        for shape in symbol.shapes() {
+            let path = Path::new(|builder| {
+                let mut points = shape
+                    .points
+                    .iter()
+                    .map(|(x, y)| self.point(left + x, top + y));
+                if let Some(first) = points.next() {
+                    builder.move_to(first);
+                    points.for_each(|point| builder.line_to(point));
+                }
+                if !matches!(shape.paint, Paint::Stroke { closed: false, .. }) {
+                    builder.close();
+                }
+            });
+            match shape.paint {
+                Paint::Fill => self.frame.fill(&path, color),
+                Paint::Stroke { width, .. } => self.frame.stroke(
+                    &path,
+                    canvas::Stroke::default()
+                        .with_color(color)
+                        .with_width(width * self.zoom),
+                ),
+            }
+        }
     }
 
     /// Fills a dot of `radius` around `x` and `y` with `color`.
@@ -408,13 +447,11 @@ fn header(painter: &mut Painter<'_>, screen: &Screen) {
         );
         right -= CLOCK_WIDTH;
     }
-    painter.icon(
-        ScreenIcon::BatteryCharging,
-        IconPlace {
-            left: right - BATTERY_SIZE,
-            top: BATTERY_TOP,
-            size: BATTERY_SIZE,
-        },
+    let (battery_width, _) = Symbol::Battery.size();
+    painter.symbol(
+        Symbol::Battery,
+        (right - battery_width, BATTERY_TOP),
+        SYMBOL_COLOR,
     );
     if screen.page_count > 1 {
         for (index, offset) in spread(screen.page_count, DOT_SPACING).enumerate() {
@@ -427,17 +464,22 @@ fn header(painter: &mut Painter<'_>, screen: &Screen) {
     }
 }
 
-/// Draws the footer: its band with the line on top, the flip button, the gesture arrow while an
+/// Returns the point `(left, top)` moved down by `distance`.
+fn below((left, top): (f32, f32), distance: f32) -> (f32, f32) {
+    (left, top + distance)
+}
+
+/// Draws the footer: its band with the line on top, the flip button, the gesture tab while an
 /// activity runs, and the menu button.
 fn footer(painter: &mut Painter<'_>, activity_running: bool) {
     let top = CONTENT_BOTTOM;
     painter.rectangle(0.0, top, SCREEN_WIDTH, FOOTER_HEIGHT, FOOTER_SHADE);
     painter.rectangle(0.0, top, SCREEN_WIDTH, LINE_WIDTH, FOOTER_LINE_COLOR);
-    painter.icon(ScreenIcon::ArrowsLeftRight, FLIP_BUTTON.below(top));
+    painter.symbol(Symbol::Flip, below(FLIP_BUTTON, top), SYMBOL_COLOR);
     if activity_running {
-        painter.icon(ScreenIcon::CaretUp, GESTURE_ARROW.below(top));
+        painter.symbol(Symbol::Gesture, below(GESTURE_TAB, top), GESTURE_COLOR);
     }
-    painter.icon(ScreenIcon::List, MENU_BUTTON.below(top));
+    painter.symbol(Symbol::Menu, below(MENU_BUTTON, top), SYMBOL_COLOR);
 }
 
 /// Draws the rows of the home screen, each with its picture, its name and a divider below.
@@ -485,6 +527,56 @@ fn commands(painter: &mut Painter<'_>, labels: &[String]) {
         );
         top += COMMAND_ROW_HEIGHT + LINE_WIDTH;
     }
+}
+
+/// A line of the numpad, as a rectangle of the remote's screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Line {
+    /// Left edge.
+    x: f32,
+    /// Top edge.
+    y: f32,
+    /// Width.
+    width: f32,
+    /// Height.
+    height: f32,
+}
+
+/// Returns the lines of the numpad as the firmware's outline picture draws them: across the
+/// screen at [`NUMPAD_LINE_ROWS`] below [`CONTENT_TOP`], and from top to bottom at the right edge
+/// of every cell but the last of a row.
+fn numpad_lines() -> impl Iterator<Item = Line> {
+    let rows = NUMPAD_LINE_ROWS.into_iter().map(|row| Line {
+        x: 0.0,
+        y: CONTENT_TOP + row,
+        width: SCREEN_WIDTH,
+        height: LINE_WIDTH,
+    });
+    let columns = (1..CELLS_PER_ROW).map(|column| Line {
+        x: f32::from(column) * CELL_WIDTH - LINE_WIDTH,
+        y: CONTENT_TOP,
+        width: LINE_WIDTH,
+        height: NUMPAD_HEIGHT,
+    });
+    rows.chain(columns)
+}
+
+/// Where the middle of the capital letters of Museo Sans, the remote's font, sits below the middle
+/// of its line, as a share of the font size. A negative value means above. Museo Sans 300 and 500
+/// of firmware 4.15.330 both have an ascender of 940, a descender of 260 and a cap height of 700
+/// in 1000 units, and iced lays out a line as [`fonts::SCREEN_CAP_CENTER_DROP`] says.
+const REMOTE_CAP_CENTER_DROP: f32 = -0.01;
+
+/// Returns how far a text in `font` at `size` moves up, so that the middle of its capitals sits
+/// where the remote's font puts it: the distance between the two fonts' middles of the
+/// capitals. `font` is [`fonts::SCREEN`] or [`fonts::SCREEN_MEDIUM`].
+fn cap_lift(font: Font, size: f32) -> f32 {
+    let drop = if font == fonts::SCREEN_MEDIUM {
+        *fonts::SCREEN_MEDIUM_CAP_CENTER_DROP
+    } else {
+        *fonts::SCREEN_CAP_CENTER_DROP
+    };
+    (drop - REMOTE_CAP_CENTER_DROP) * size
 }
 
 /// Returns `count` positions `spacing` apart, first to last, whose middle is at 0.
@@ -560,10 +652,12 @@ fn favorites(painter: &mut Painter<'_>, numbers: &[String]) {
     }
 }
 
-/// Draws the numpad as a grid of cells, each shown key with its digit and its letters below.
+/// Draws the numpad: its lines, and each shown key with its digit and its letters below.
 fn numpad(painter: &mut Painter<'_>, keys: &[NumpadKey]) {
-    for (key, ((left, top), ends_row)) in keys.iter().zip(cells(NUMPAD_ROW_HEIGHT)) {
-        cell_lines(painter, ends_row, (left, top), NUMPAD_ROW_HEIGHT);
+    for line in numpad_lines() {
+        painter.rectangle(line.x, line.y, line.width, line.height, NUMPAD_LINE_COLOR);
+    }
+    for (key, ((left, top), _)) in keys.iter().zip(cells(NUMPAD_ROW_HEIGHT)) {
         if !key.shown {
             continue;
         }
@@ -602,6 +696,32 @@ mod tests {
 
     /// Distance between the positions the spreading test asks for.
     const SPACING: f32 = 16.0;
+
+    /// The numpad's lines run across the screen at the heights of the firmware's outline picture,
+    /// its top line included.
+    #[test]
+    fn draws_the_numpad_lines_where_the_remote_does() {
+        let rows: Vec<f32> = numpad_lines()
+            .filter(|line| line.width > line.height)
+            .map(|line| line.y)
+            .collect();
+        assert_eq!(rows, [32.0, 91.0, 149.0, 207.0, 261.0]);
+        let columns: Vec<f32> = numpad_lines()
+            .filter(|line| line.height > line.width)
+            .map(|line| line.x)
+            .collect();
+        assert_eq!(columns, [79.0, 159.0]);
+    }
+
+    /// Barlow's capitals move up by 0.06 of the font size, so that they sit where Museo Sans,
+    /// whose capitals sit 0.01 above the middle of its line, puts them.
+    #[test]
+    fn lifts_the_capitals_to_where_the_remote_sets_them() {
+        for font in [fonts::SCREEN, fonts::SCREEN_MEDIUM] {
+            let lift = cap_lift(font, 16.0);
+            assert!((lift - 0.96).abs() < 0.001, "{font:?} {lift}");
+        }
+    }
 
     /// Positions spread evenly around 0, and a single one sits on it.
     #[test]

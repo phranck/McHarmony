@@ -76,8 +76,8 @@ pub const FILES: [&[u8]; 5] = [
     MEDIUM_FILE,
 ];
 
-/// How far the middle of [`BODY`]'s capital letters sits below the middle of its line, as a share
-/// of the font size.
+/// Returns how far the middle of the capital letters of the font in `file` sits below the middle
+/// of its line, as a share of the font size. A negative value means above.
 ///
 /// iced's text layout centers the box from the font's ascender down to its descender in the line,
 /// so the middle of that box is the line's middle. The capital letters reach from the baseline up
@@ -85,16 +85,35 @@ pub const FILES: [&[u8]; 5] = [
 /// ascender plus descender minus cap height (the descender counts negative). The value comes from
 /// the font file's own tables: `head` for the units per em, `hhea` or `OS/2` for the ascender and
 /// descender, the one the font marks for use, as iced's layout picks it, and `OS/2` for the cap
-/// height. A control shifts its text up by this share of the text size to center the capitals.
-pub static CAP_CENTER_DROP: LazyLock<f32> = LazyLock::new(|| {
-    let face = ttf_parser::Face::parse(REGULAR_FILE, 0).expect("the built-in Barlow file parses");
+/// height.
+///
+/// # Panics
+///
+/// Panics when `file` is not a font with a cap height, which no built-in Barlow file is.
+fn cap_center_drop_of(file: &[u8]) -> f32 {
+    let face = ttf_parser::Face::parse(file, 0).expect("the built-in Barlow file parses");
     let capital_height = face
         .capital_height()
         .expect("Barlow's OS/2 table names its cap height");
     let ascender = f32::from(face.ascender());
     let descender = f32::from(face.descender());
     ((ascender + descender - f32::from(capital_height)) / 2.0) / f32::from(face.units_per_em())
-});
+}
+
+/// How far the middle of [`BODY`]'s capital letters sits below the middle of its line, as a share
+/// of the font size. A control shifts its text up by this share of the text size to center the
+/// capitals.
+pub static CAP_CENTER_DROP: LazyLock<f32> = LazyLock::new(|| cap_center_drop_of(REGULAR_FILE));
+
+/// How far the middle of [`SCREEN`]'s capital letters sits below the middle of its line, as a
+/// share of the font size. The drawing of the remote's screen uses it to set the capitals where
+/// the remote's own font puts them.
+pub static SCREEN_CAP_CENTER_DROP: LazyLock<f32> = LazyLock::new(|| cap_center_drop_of(LIGHT_FILE));
+
+/// How far the middle of [`SCREEN_MEDIUM`]'s capital letters sits below the middle of its line, as
+/// a share of the font size, used as [`SCREEN_CAP_CENTER_DROP`] is.
+pub static SCREEN_MEDIUM_CAP_CENTER_DROP: LazyLock<f32> =
+    LazyLock::new(|| cap_center_drop_of(MEDIUM_FILE));
 
 #[cfg(test)]
 mod tests {
