@@ -426,8 +426,7 @@ fn rescaled(event: &Event) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content::{Detail, DetailRow, Section, SectionBody, SidebarRow};
-    use crate::folding::Fold;
+    use crate::content::{Detail, DetailRow, Disclosure, Section, SectionBody, SidebarRow};
     use crate::icons::Icon;
     use crate::texts::{ENGLISH, GERMAN};
     use iced::theme::{Base, Mode};
@@ -472,6 +471,23 @@ mod tests {
         match &section.body {
             SectionBody::Rows(rows) => rows,
             SectionBody::Note(note) => panic!("the section shows the note {note:?}"),
+            SectionBody::Collapsed => panic!("the section is collapsed"),
+        }
+    }
+
+    /// The disclosure of an open detail section of `kind`, whose caret points down.
+    fn open(kind: SectionKind) -> Disclosure {
+        Disclosure {
+            kind,
+            caret: Icon::CaretDown,
+        }
+    }
+
+    /// The disclosure of a collapsed detail section of `kind`, whose caret points right.
+    fn collapsed(kind: SectionKind) -> Disclosure {
+        Disclosure {
+            kind,
+            caret: Icon::CaretRight,
         }
     }
 
@@ -573,7 +589,7 @@ mod tests {
                             is_selected: false,
                         },
                     ]),
-                    fold: Fold::Fixed,
+                    disclosure: None,
                 },
                 Section {
                     icon: Icon::Play,
@@ -590,7 +606,7 @@ mod tests {
                             is_selected: false,
                         },
                     ]),
-                    fold: Fold::Fixed,
+                    disclosure: None,
                 },
             ])
         );
@@ -620,7 +636,7 @@ mod tests {
                             row(ENGLISH.model_label, &["TV-100"]),
                             row(ENGLISH.kind_label, &["Television"]),
                         ]),
-                        fold: Fold::Open(SectionKind::Device),
+                        disclosure: Some(open(SectionKind::Device)),
                     },
                     Section {
                         icon: Icon::ListBullets,
@@ -630,7 +646,7 @@ mod tests {
                                 .map(name_row)
                                 .into()
                         ),
-                        fold: Fold::Open(SectionKind::Commands),
+                        disclosure: Some(open(SectionKind::Commands)),
                     },
                     Section {
                         icon: Icon::Keyboard,
@@ -639,7 +655,7 @@ mod tests {
                             "ChannelUp",
                             &["Example TV · ChannelUp"]
                         )]),
-                        fold: Fold::Open(SectionKind::Keys),
+                        disclosure: Some(open(SectionKind::Keys)),
                     },
                 ],
             })
@@ -689,13 +705,13 @@ mod tests {
                         icon: Icon::Info,
                         title: ENGLISH.device_title,
                         body: SectionBody::Rows(vec![row(ENGLISH.model_label, &["TV-100"])]),
-                        fold: Fold::Open(SectionKind::Device),
+                        disclosure: Some(open(SectionKind::Device)),
                     },
                     Section {
                         icon: Icon::ListBullets,
                         title: ENGLISH.commands_title,
                         body: SectionBody::Note(ENGLISH.no_commands),
-                        fold: Fold::Open(SectionKind::Commands),
+                        disclosure: Some(open(SectionKind::Commands)),
                     },
                     Section {
                         icon: Icon::HandTap,
@@ -704,7 +720,7 @@ mod tests {
                             ENGLISH.image_button,
                             &["Unnamed device · Guide"]
                         )]),
-                        fold: Fold::Open(SectionKind::Screen),
+                        disclosure: Some(open(SectionKind::Screen)),
                     },
                 ],
             })
@@ -770,11 +786,30 @@ mod tests {
         );
     }
 
-    /// Returns whether each section of `app`'s detail can be collapsed and whether it is, top to
-    /// bottom.
-    fn folds(app: &App) -> Vec<Fold> {
+    /// Returns the disclosure of each section of `app`'s detail, top to bottom.
+    fn disclosures(app: &App) -> Vec<Option<Disclosure>> {
         let detail = app.content().detail.expect("a detail");
-        detail.sections.iter().map(|section| section.fold).collect()
+        detail
+            .sections
+            .iter()
+            .map(|section| section.disclosure)
+            .collect()
+    }
+
+    /// A collapsed detail section shows no body and a caret pointing right, while an open one
+    /// keeps its rows and its caret pointing down.
+    #[test]
+    fn shows_a_collapsed_section_as_its_title_only() {
+        let mut app = with_backup(Language::English);
+        send(&mut app, Message::Select(Selection::Device(TV)));
+        send(&mut app, Message::ToggleSection(SectionKind::Commands));
+        let detail = app.content().detail.expect("a detail");
+        let commands = &detail.sections[1];
+        assert_eq!(commands.body, SectionBody::Collapsed);
+        assert_eq!(commands.disclosure, Some(collapsed(SectionKind::Commands)));
+        let keys = &detail.sections[2];
+        assert_eq!(rows(keys), [row("ChannelUp", &["Example TV · ChannelUp"])]);
+        assert_eq!(keys.disclosure, Some(open(SectionKind::Keys)));
     }
 
     /// A kind of section collapsed on one device stays collapsed on an activity and on the next
@@ -787,22 +822,22 @@ mod tests {
         send(&mut app, Message::ToggleSection(SectionKind::Keys));
         send(&mut app, Message::Select(Selection::Activity(WATCH_TV)));
         assert_eq!(
-            folds(&app),
+            disclosures(&app),
             [
-                Fold::Open(SectionKind::Devices),
-                Fold::Collapsed(SectionKind::Keys),
-                Fold::Open(SectionKind::Screen),
-                Fold::Open(SectionKind::Gestures),
+                Some(open(SectionKind::Devices)),
+                Some(collapsed(SectionKind::Keys)),
+                Some(open(SectionKind::Screen)),
+                Some(open(SectionKind::Gestures)),
             ]
         );
         send(&mut app, Message::ToggleSection(SectionKind::Keys));
         send(&mut app, Message::Select(Selection::Device(TV)));
         assert_eq!(
-            folds(&app),
+            disclosures(&app),
             [
-                Fold::Open(SectionKind::Device),
-                Fold::Collapsed(SectionKind::Commands),
-                Fold::Open(SectionKind::Keys),
+                Some(open(SectionKind::Device)),
+                Some(collapsed(SectionKind::Commands)),
+                Some(open(SectionKind::Keys)),
             ]
         );
     }

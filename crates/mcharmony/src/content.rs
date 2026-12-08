@@ -8,7 +8,7 @@ use mcharmony_config::{
     Action, Activity, ActivityId, Assignment, Button, Configuration, Device, DeviceId, Press,
 };
 
-use crate::folding::{CollapsedSections, Fold, SectionKind};
+use crate::folding::{CollapsedSections, SectionKind};
 use crate::icons::Icon;
 use crate::keys::{self, TouchKey};
 use crate::picture::Picture;
@@ -74,9 +74,9 @@ pub struct Section<'a, Row> {
     pub title: &'a str,
     /// The section's rows, or the note that stands in for them.
     pub body: SectionBody<'a, Row>,
-    /// Whether the section can be collapsed and whether it is. [`Fold::Fixed`] for every section
-    /// of the sidebar, and the state of its kind for every section of the detail.
-    pub fold: Fold,
+    /// How a click on the section's title collapses or opens it, or `None` for a section that
+    /// cannot be collapsed, which every section of the sidebar is.
+    pub disclosure: Option<Disclosure>,
 }
 
 /// What a section shows below its title.
@@ -86,7 +86,27 @@ pub enum SectionBody<'a, Row> {
     Rows(Vec<Row>),
     /// A note that stands in for the rows of a section that has none.
     Note(&'a str),
+    /// Nothing, because the section is collapsed to its title.
+    Collapsed,
 }
+
+/// The caret at the end of a collapsible section's title, and the kind of section a click on the
+/// title collapses or opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Disclosure {
+    /// The kind of section, which [`Message::ToggleSection`](crate::app::Message::ToggleSection)
+    /// names.
+    pub kind: SectionKind,
+    /// The caret: [`OPEN_CARET`] while the section is open, [`COLLAPSED_CARET`] while it is
+    /// collapsed.
+    pub caret: Icon,
+}
+
+/// The caret of an open section, pointing down at the body below the title.
+const OPEN_CARET: Icon = Icon::CaretDown;
+
+/// The caret of a collapsed section, pointing right like a closed disclosure.
+const COLLAPSED_CARET: Icon = Icon::CaretRight;
 
 impl<'a, Row> Section<'a, Row> {
     /// A section that shows `rows`, or `empty_note` when there are none.
@@ -100,7 +120,7 @@ impl<'a, Row> Section<'a, Row> {
             icon,
             title,
             body,
-            fold: Fold::Fixed,
+            disclosure: None,
         }
     }
 
@@ -111,15 +131,30 @@ impl<'a, Row> Section<'a, Row> {
             icon,
             title,
             body: SectionBody::Rows(rows),
-            fold: Fold::Fixed,
+            disclosure: None,
         })
     }
 
     /// The section as an open section of `kind`, which a click on its title collapses.
     fn of_kind(self, kind: SectionKind) -> Self {
         Self {
-            fold: Fold::Open(kind),
+            disclosure: Some(Disclosure {
+                kind,
+                caret: OPEN_CARET,
+            }),
             ..self
+        }
+    }
+
+    /// Collapses the section to its title when it is of a kind `collapsed` holds: its body
+    /// becomes [`SectionBody::Collapsed`] and its caret [`COLLAPSED_CARET`]. A section that cannot
+    /// be collapsed stays as it is.
+    fn fold_by(&mut self, collapsed: &CollapsedSections) {
+        if let Some(disclosure) = &mut self.disclosure
+            && collapsed.is_collapsed(disclosure.kind)
+        {
+            disclosure.caret = COLLAPSED_CARET;
+            self.body = SectionBody::Collapsed;
         }
     }
 }
@@ -244,7 +279,7 @@ pub fn detail<'a>(
             .map(|activity| activity_detail(texts, configuration, activity)),
     }?;
     for section in &mut detail.sections {
-        section.fold = collapsed.apply(section.fold);
+        section.fold_by(collapsed);
     }
     Some(detail)
 }
