@@ -3,8 +3,9 @@
 //!
 //! A key's press sends a command of one of the activity's devices in an activity's map, and of the
 //! device itself in a device's map, as every action of the measured configuration does. The command
-//! is one the device lists in `DeviceList.json`, because the remote's engine looks every command
-//! up there by its name.
+//! is one the device lists in `DeviceList.json`, because the remote's engine knows a device's
+//! commands from that list only, each under its name. `docs/protocol/HARMONY-TOUCH-PROTOCOL.md`
+//! describes under `MapList.json` what the remote reads from a map.
 //!
 //! An edit changes the files as the Touch sent them, not the parsed [`Configuration`], so every
 //! value McHarmony does not read stays as it was. An edited file is written again from its parsed

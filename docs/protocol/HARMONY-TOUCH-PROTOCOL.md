@@ -699,6 +699,19 @@ What every key and every touch screen button does. `ButtonMaps` holds one map pe
 }
 ```
 
+What the remote reads from a map comes from its engine's loader, `opt/luaworks/tasks/harmonyengine/loader/userconfigreader.lua` in firmware 4.15.330. It names a key by `ButtonKey` and a touch screen button by `IndexInMenu`. It reads a press only when the field holds an object, and a `ButtonCommandAction` only by `DeviceId-` and `CommandName`, which it lowercases. It keeps the commands of `DeviceList.json` under their lowercased `Name` as well. Where a key has no press but a long press, the engine makes the long press its press. The engine does not read `ButtonId`, `ButtonState` or `EventType`. The screens in `opt/luadraws` show a command's icon by its `FunctionId-`, hide a button whose `ButtonState` is 4, and mark a button the remote's own editing adds, changes or removes with `ButtonState` 2, 3 or 4. A button they build themselves starts with `ButtonState` 1 and `FunctionGroupType` 0.
+
+The measured configuration shows what an edit keeps consistent:
+
+- An activity's name is its `Name` in `ActivityList.json`, and a device's name is the `Name` of its `Device` in `DeviceList.json`. No other file names either of them, because maps and menus refer to them by id.
+- Every action of an activity's map sends a command of a device that plays a role in the activity, and every action of a device's map a command of that device.
+- An action carries the `FunctionId-` of its command, or `"FunctionId": null` where the command has that instead. A device's map also held actions whose command is not among the device's `Commands`.
+- `EventType` is 1 in every press of a key, 2 in every long press and 3 in every double press. `Id` and `Order` are 0.
+- No button has all three presses `null`.
+- The keys of an activity's map carry their own `ButtonId` and `ButtonState` 1. Most keys of a device's map carry `ButtonId` 0 and `ButtonState` 0.
+
+`ConfigurationFiles::apply` in `crates/mcharmony-config/src/edit.rs` follows these rules. It writes an added key with `ButtonId` 0, `ButtonState` 1 and `FunctionGroupType` 0, and removes a key whose last press it removes. During a sync the remote stores every resource with `json.encode` again, so the order of keys in an edited file does not reach the remote.
+
 #### `ProtocolList.json`
 
 The IR protocols the commands use. A protocol has its `CarrierFrequency` in hertz and one or more `IRSegments`. A segment has a `Header`, a `Payload` and a `Trailer`. Header and trailer are lists of atoms, each a `Value`, which appears to be a duration in microseconds, with `Type` 1 for a pulse and 0 for a pause. The payload sends `NumberOfBits` bits, each encoded by the atoms of its `BitType` in `Encodings`. `CodeSegments` holds fixed sequences such as a repeat frame. `KeyCode` names the segments sent at the start of a key press, while it is held, and at its end.
