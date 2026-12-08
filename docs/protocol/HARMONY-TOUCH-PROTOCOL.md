@@ -316,7 +316,7 @@ These are the requests of one read and the sizes of their answers, in the order 
 | `MapList.json` | 100249 |
 | `Context.json` | 1103 |
 | `ProtocolList.json` | 7148 |
-| `CD_<device id>.json` | 3807 |
+| `CD_<ContentProfileKey>.json` | 3807 |
 | `DeviceList.json` | 63395 |
 | `Settings.json` | 1765 |
 | `ContentUser.json` | 2179 |
@@ -826,9 +826,9 @@ A channel lineup, the list of channels a TV service offers. The file name carrie
 }
 ```
 
-#### `CD_<device id>.json`
+#### `CD_<ContentProfileKey>.json`
 
-The favorite channels of one device. The file name carries the device's id. `services` maps a lineup id to its `dialPositions`, each a channel `number` as text, a `station` id, and `added`.
+The favorite channels of one device. The file name carries the `ContentProfileKey` the device has in `DeviceList.json`, which on the measured Touch equals the device's id. `services` maps a lineup id to its `dialPositions`, each a channel `number` as text, a `station` id, and `added`.
 
 ```json
 {
@@ -873,7 +873,7 @@ A backup is restored through a full sync. The remote asks for each resource of i
 
 The firmware handles `vnd.logitech.setup/vnd.logitech.sync` in `startSync`. While a sync is running it answers with the status `202` and the message `Sync in progress`. Otherwise it starts a sync, empties its queue of requests and answers with `200`.
 
-The sync then runs in two phases. In the first, a remote in the offline mode `0` or `1`, the mode `getprovisioninfo` reported on the measured Touch, queues one `get` for each of these resources, with the entity tag it holds for it.
+The sync then runs in two phases. In the first, a remote in the offline mode `0` or `1` queues one `get` for each of these resources, with the entity tag it holds for it.
 
 ```text
 harmony://Account/<account id>/ActivityList
@@ -926,6 +926,6 @@ The resources behind `content://`, `harmony://`, `/CommandList` and `/Context` t
 
 It is not known how the firmware takes a `get` answered without a resource.
 
-A restore has not run on a Touch. Not measured are the answer to `vnd.logitech.setup/vnd.logitech.sync`, the requests of a full sync and their order, whether the Touch takes the answers of "Restoring a backup" as its firmware's scripts suggest, and whether a sync that the host stops answering ends on the remote by itself. Each burst of the posted write of 510 data packets on 2026-12-08 got an answer, as "Writing a file" shows, but the Touch's answer to that request held no `errorCode` and no `result`, so whether the firmware took the whole request of a write in two bursts is not measured. The second phase asks for the content of a device with a URI that the scripts build in `favMgr`, which was not examined, so the form `/<device id>-` is taken from the firmware's pattern alone.
+A restore has not run on a Touch. Not measured are the mode the Touch syncs in, the answer to `vnd.logitech.setup/vnd.logitech.sync`, the requests of a full sync and their order, from which folder the firmware reloads its configuration once the first phase is answered, whether the Touch takes the answers of "Restoring a backup" as its firmware's scripts suggest, and whether a sync that the host stops answering ends on the remote by itself. Each burst of the posted write of 510 data packets on 2026-12-08 got an answer, as "Writing a file" shows, but the Touch's answer to that request held no `errorCode` and no `result`, so whether the firmware took the whole request of a write in two bursts is not measured. The second phase asks for the content of a device with a URI that the scripts build in `favMgr`, which was not examined, so the form `/<device id>-` is taken from the firmware's pattern alone.
 
 Access on Linux through libusb has not been tried with a Touch.
